@@ -147,23 +147,37 @@ export class AiConfigController {
       : [{ role: 'user' as const, content: prompt }];
     if (!messages.length) throw new BadRequestException('对话内容不能为空');
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。' },
-            ...messages,
-          ],
-        }),
-        signal: AbortSignal.timeout(60000),
-      } as any);
+      // 网关偶发 5xx（502/503/504）多为瞬时抖动，自动重试一次再判定失败。
+      let res: any = null;
+      let errText = '';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify({
+            model,
+            messages: [
+              { role: 'system', content: body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。' },
+              ...messages,
+            ],
+          }),
+          signal: AbortSignal.timeout(60000),
+        } as any);
+        if (res.ok || res.status < 500 || res.status > 504) break;
+        errText = await res.text().catch(() => '');
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 700));
+      }
       if (!res.ok) {
-        const err = await res.text().catch(() => '');
-        const hint = /aiporto\.net/i.test(url) && (res.status === 404 || /not found|no route/i.test(err))
-          ? '；Aiporto 报 404/Not Found 通常是模型别名无效：请到 https://www.aiporto.net/models 复制你账号可用的别名重新保存，不是填 GPT/DeepSeek 的真实模型名'
-          : '';
+        const err = errText || await res.text().catch(() => '');
+        const upstream = (res.status >= 500 && res.status <= 504) || /upstream unavailable|bad gateway/i.test(err);
+        let hint = '';
+        if (/aiporto\.net/i.test(url)) {
+          if (res.status === 404 || /not found|no route/i.test(err)) {
+            hint = '；Aiporto 报 404/Not Found 通常是模型别名无效：请到 https://www.aiporto.net/models 复制你账号可用的别名重新保存';
+          } else if (upstream) {
+            hint = '；Aiporto 网关上游故障（不是你本地配置问题）：点「拉取可用模型」换一个别名再试（ark-code-latest 是代码模型，可能不支持普通对话）；若所有别名都 502，请稍后重试或联系 Aiporto 运营方核查该别名的厂商通道';
+          }
+        }
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${model}】`);
       }
       const data: any = await res.json();
@@ -230,15 +244,26 @@ export class AiConfigController {
     try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存 Key'); }
     const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ model: cfg.model || 'deepseek-chat', messages: [{ role: 'user', content: 'ping' }], max_tokens: 4 }),
-        signal: AbortSignal.timeout(12000),
-      } as any);
+      let res: any = null;
+      let errText = '';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify({ model: cfg.model || 'deepseek-chat', messages: [{ role: 'user', content: 'ping' }], max_tokens: 4 }),
+          signal: AbortSignal.timeout(12000),
+        } as any);
+        if (res.ok || res.status < 500 || res.status > 504) break;
+        errText = await res.text().catch(() => '');
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 700));
+      }
       if (!res.ok) {
-        const err = await res.text().catch(() => '');
-        throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}【请求地址 ${url}，模型 ${cfg.model || ''}】`);
+        const err = errText || await res.text().catch(() => '');
+        const upstream = (res.status >= 500 && res.status <= 504) || /upstream unavailable|bad gateway/i.test(err);
+        const hint = /aiporto\.net/i.test(url) && upstream
+          ? '；Aiporto 网关上游故障，不是你的配置问题：换一个别名或稍后重试，持续失败请联系 Aiporto 运营方'
+          : '';
+        throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${cfg.model || ''}】`);
       }
       return { ok: true, provider: cfg.provider, model: cfg.model };
     } catch (e: any) {
