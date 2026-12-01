@@ -5,7 +5,7 @@
       <div class="grid g3">
         <el-form-item label="默认供应商"><el-select v-model="global.provider" style="width:100%" :disabled="!canEditGlobal"><el-option label="Aiporto 智港（推荐）" value="aiporto"/><el-option label="DeepSeek" value="deepseek"/><el-option label="方舟 Agent Plan" value="arkplan"/><el-option label="方舟 Ark（按量）" value="ark"/><el-option label="阿里百炼" value="bailian"/><el-option label="自定义接口" value="custom"/></el-select></el-form-item>
         <el-form-item label="默认模型"><el-input v-model="global.model" placeholder="如 deepseek-chat" :disabled="!canEditGlobal" /></el-form-item>
-        <el-form-item label="全局 API Key"><el-input v-model="global.apiKey" type="password" :placeholder="global.hasKey ? ('已配置 '+global.apiKeyMasked+'，留空不修改') : '粘贴 API Key'" show-password :disabled="!canEditGlobal" /></el-form-item>
+        <el-form-item label="全局 API Key"><el-input v-model="global.apiKey" type="password" :placeholder="global.hasKey ? ('已配置 '+global.apiKeyMasked+'，留空不修改') : '粘贴 API Key'" show-password :disabled="!canEditGlobal" /><div v-if="keyStale" class="mini-note" style="color:#D64545;margin-top:4px;font-weight:600">⚠️ 当前保存的是上一家供应商的 Key。切换供应商后必须在这里填入新厂家的 Key 再保存，留空会沿用旧 Key 导致 401 认证失败。</div></el-form-item>
       </div>
       <div class="grid g2">
         <el-form-item label="接口地址（OpenAI 兼容）"><el-input v-model="global.baseUrl" placeholder="https://api.deepseek.com" :disabled="!canEditGlobal" /></el-form-item>
@@ -65,6 +65,7 @@ const canEditGlobal = ref(false);
 const saving = ref(false); const testing = ref(false); const testingPersonal = ref(false);
 const modelsLoading = ref(false);
 const availableModels = ref<string[]>([]);
+const keyStale = ref(false); // 切换供应商后旧 Key 不再适用，提醒必须重新填入
 const modelMsg = ref('');
 const modelMsgType = ref('');
 const isAiporto = computed(() => global.value.provider === 'aiporto' || /aiporto\.net/i.test(global.value.baseUrl || ''));
@@ -102,12 +103,17 @@ async function load() {
 onMounted(load);
 
 function useProvider(p: any) {
+  const switched = global.value.provider !== p.id;
   global.value.provider = p.id;
   global.value.baseUrl = p.base;
   global.value.model = p.model || '';
   availableModels.value = [];
+  // 已有 Key 且换了厂家：旧 Key 不适用于新地址，必须重填，否则会 401
+  keyStale.value = switched && !!global.value.hasKey;
   window.scrollTo({ top: 0, behavior: 'smooth' });
-  if (p.id === 'aiporto') {
+  if (keyStale.value) {
+    ElMessage({ message: `已切换到 ${p.name}，上方保存的 Key 属于上一家供应商，请在「全局 API Key」填入 ${p.name} 的 Key 再保存（留空会沿用旧 Key 导致 401）`, type: 'warning', duration: 10000 });
+  } else if (p.id === 'aiporto') {
     ElMessage({ message: 'Aiporto：先注册并购买套餐 → 订单领取 Key → 填入上方并保存 → 拉取可用模型即可对接', duration: 6000 });
   } else {
     ElMessage.success(`已选用 ${p.name}，记得填 Key 并保存`);
@@ -140,6 +146,7 @@ async function saveAll() {
   try {
     await api.saveAiGlobal({ provider: global.value.provider, baseUrl: global.value.baseUrl, model: global.value.model, temperature: global.value.temperature, apiKey: global.value.apiKey });
     global.value.apiKey = '';
+    keyStale.value = false;
     ElMessage.success('全局配置已保存');
     await load();
   } catch (e: any) { ElMessage.error(e.message || '保存失败'); }

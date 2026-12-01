@@ -169,7 +169,17 @@ export class AiConfigController {
         const err = errText || await res.text().catch(() => '');
         const upstream = (res.status >= 500 && res.status <= 504) || /upstream unavailable|bad gateway/i.test(err);
         let hint = '';
-        if (/aiporto\.net/i.test(url)) {
+        // 401 最常见是「切换供应商后 Key 没换」：Aiporto 的 sk-wb- 拿去问 DeepSeek 必被拒。
+        if (res.status === 401 || /authentication|invalid.*key|unauthorized/i.test(err)) {
+          const looksAiportoKey = /^sk-wb-/i.test(apiKey);
+          if (/aiporto\.net/i.test(url) && !looksAiportoKey) {
+            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 Aiporto 领取 Key 并填入保存';
+          } else if (!/aiporto\.net/i.test(url) && looksAiportoKey) {
+            hint = '；当前保存的 Key 是 Aiporto 格式（sk-wb- 开头），不能用于当前供应商。切换供应商后必须在「全局 API Key」框填入对应厂家的 Key 再保存——Key 框留空会沿用旧 Key';
+          } else {
+            hint = '；API Key 无效、已过期或余额不足，请到供应商控制台核对 Key 状态并重新填入';
+          }
+        } else if (/aiporto\.net/i.test(url)) {
           if (res.status === 404 || /not found|no route/i.test(err)) {
             hint = '；Aiporto 报 404/Not Found 说明这个模型名在网关没有对应路由：点「拉取可用模型」重新选，或到 https://www.aiporto.net/models 复制你账号可用的模型名重新保存';
           } else if (upstream) {
@@ -258,9 +268,19 @@ export class AiConfigController {
       if (!res.ok) {
         const err = errText || await res.text().catch(() => '');
         const upstream = (res.status >= 500 && res.status <= 504) || /upstream unavailable|bad gateway/i.test(err);
-        const hint = /aiporto\.net/i.test(url) && upstream
-          ? '；Aiporto 网关上游故障，不是你的配置问题：换一个模型名或稍后重试，持续失败请联系 Aiporto 运营方'
-          : '';
+        let hint = '';
+        if (res.status === 401 || /authentication|invalid.*key|unauthorized/i.test(err)) {
+          const looksAiportoKey = /^sk-wb-/i.test(apiKey);
+          if (/aiporto\.net/i.test(url) && !looksAiportoKey) {
+            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请填入 Aiporto 的 Key 并保存';
+          } else if (!/aiporto\.net/i.test(url) && looksAiportoKey) {
+            hint = '；当前保存的 Key 是 Aiporto 格式（sk-wb- 开头），不能用于当前供应商。切换供应商后必须在「全局 API Key」框填入对应厂家的 Key 再保存——Key 框留空会沿用旧 Key';
+          } else {
+            hint = '；API Key 无效、已过期或余额不足，请到供应商控制台核对并重新填入';
+          }
+        } else if (/aiporto\.net/i.test(url) && upstream) {
+          hint = '；Aiporto 网关上游故障，不是你的配置问题：换一个模型名或稍后重试，持续失败请联系 Aiporto 运营方';
+        }
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${cfg.model || ''}】`);
       }
       return { ok: true, provider: cfg.provider, model: cfg.model };
