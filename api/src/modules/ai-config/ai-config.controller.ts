@@ -14,6 +14,18 @@ import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, normalizeBaseUrl } from '../../common/openai-url';
 
+/**
+ * 构造 chat 消息。部分网关/代码模型通道不接受 system role，会直接回 502。
+ * 兼容模式（degrade=true）把系统提示词并入首条 user 消息，并显式给 max_tokens。
+ */
+function buildChatMessages(system: string, messages: { role: string; content: string }[], degrade: boolean) {
+  const sys = (system || '').trim();
+  if (!degrade) return sys ? [{ role: 'system', content: sys }, ...messages] : messages;
+  const first = messages[0];
+  const merged = `${sys}${sys && first?.content ? '\n\n' : ''}${first?.content || ''}`.trim();
+  return [{ role: 'user', content: merged }, ...messages.slice(1)];
+}
+
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
 @Controller('api/ai-config')
 @UseGuards(AuthGuard)
@@ -155,25 +167,27 @@ export class AiConfigController {
       : [{ role: 'user' as const, content: prompt }];
     if (!messages.length) throw new BadRequestException('对话内容不能为空');
     try {
-      // 网关偶发 5xx（502/503/504）多为瞬时抖动，自动重试一次再判定失败。
+      // 5xx 时用「兼容模式」重试：把 system 提示词并入首条 user 消息并显式给 max_tokens。
+      // Aiporto 的 ark-code-latest 等代码模型通道不接受 system role，标准请求会 502。
+      const systemText = body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。';
       let res: any = null;
       let errText = '';
+      let degraded = false;
       for (let attempt = 0; attempt < 2; attempt++) {
+        degraded = attempt === 1;
         res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
           body: JSON.stringify({
             model,
-            messages: [
-              { role: 'system', content: body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。' },
-              ...messages,
-            ],
+            messages: buildChatMessages(systemText, messages, degraded),
+            ...(degraded ? { max_tokens: 2048 } : {}),
           }),
           signal: AbortSignal.timeout(60000),
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await res.text().catch(() => '');
-        if (attempt === 0) await new Promise((r) => setTimeout(r, 700));
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
       }
       if (!res.ok) {
         const err = errText || await res.text().catch(() => '');
@@ -195,7 +209,7 @@ export class AiConfigController {
           if (res.status === 404 || /not found|no route/i.test(err)) {
             hint = '；Aiporto 报 404/Not Found 说明这个模型名在网关没有对应路由：点「拉取可用模型」重新选，或到 https://www.aiporto.net/models 复制你账号可用的模型名重新保存';
           } else if (upstream) {
-            hint = '；Aiporto 网关上游故障（不是你本地配置问题）：点「拉取可用模型」换一个模型名再试（ark-code-latest 是代码模型，可能不支持普通对话）；若所有模型都 502，请稍后重试或联系 Aiporto 运营方核查该模型的厂商通道';
+            hint = '；上游 502：系统已自动用兼容模式重试仍失败。ark-code-latest 是代码模型，不适合写文案，请点「拉取可用模型」换一个通用对话别名，或到 https://www.aiporto.net/models 复制别名重新保存；若全部别名都 502，联系 Aiporto 运营方核查通道';
           }
         }
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
@@ -204,7 +218,7 @@ export class AiConfigController {
       const data: any = await res.json();
       const content = data?.choices?.[0]?.message?.content || '';
       await this.audit.log('AI 内容生成', 'social', { userId: user.id, ip: req.ip });
-      return { ok: true, content, model };
+      return { ok: true, content, model, degraded };
     } catch (e: any) {
       throw new BadRequestException(`生成失败：${e?.message || e}`);
     }
@@ -268,19 +282,28 @@ export class AiConfigController {
     const routeCfg = (cfg.scope === 'user' && globalCfg) ? globalCfg : cfg;
     const url = openAiUrl(routeCfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
     const testModel = routeCfg.model || 'deepseek-chat';
+    // 用真实中文对话测试，而不是 ping：ping 通但带 system 的文案请求 502 会让「测试通过」变成假象。
+    const testSystem = '你是运营助手。请用中文输出一句简洁、专业、可直接使用的宣传语。';
+    const testPrompt = '请写一句养生馆新店开业的宣传语。';
     try {
       let res: any = null;
       let errText = '';
+      let degraded = false;
       for (let attempt = 0; attempt < 2; attempt++) {
+        degraded = attempt === 1;
         res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-          body: JSON.stringify({ model: testModel, messages: [{ role: 'user', content: 'ping' }], max_tokens: 4 }),
-          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            model: testModel,
+            messages: buildChatMessages(testSystem, [{ role: 'user', content: testPrompt }], degraded),
+            ...(degraded ? { max_tokens: 64 } : {}),
+          }),
+          signal: AbortSignal.timeout(20000),
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await res.text().catch(() => '');
-        if (attempt === 0) await new Promise((r) => setTimeout(r, 700));
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
       }
       if (!res.ok) {
         const err = errText || await res.text().catch(() => '');
@@ -297,13 +320,19 @@ export class AiConfigController {
           } else {
             hint = '；API Key 无效、已过期或余额不足，请到供应商控制台核对并重新填入';
           }
-        } else if (/aiporto\.net/i.test(url) && upstream) {
-          hint = '；Aiporto 网关上游故障，不是你的配置问题：换一个模型名或稍后重试，持续失败请联系 Aiporto 运营方';
+        } else if (upstream) {
+          hint = '；上游 502：已自动用兼容模式重试仍失败。ark-code-latest 是代码模型，请换通用对话别名；若全部别名都失败，联系供应商核查通道';
         }
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${testModel}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);
       }
-      return { ok: true, provider: cfg.provider, model: cfg.model };
+      const codeLike = /code|coder|代码/i.test(testModel);
+      return {
+        ok: true, provider: cfg.provider, model: cfg.model, degraded,
+        hint: codeLike
+          ? '当前是代码模型别名，写文案可能不稳定/效果差，建议换通用对话别名'
+          : (degraded ? '已用兼容模式连通（该网关不接受 system role），AI 助手可正常使用' : ''),
+      };
     } catch (e: any) {
       throw new BadRequestException(`连接失败：${e?.message || e}`);
     }

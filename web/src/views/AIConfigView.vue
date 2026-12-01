@@ -192,7 +192,8 @@ async function test(which: 'global' | 'personal') {
     if (which === 'global' && global.value.apiKey) await saveAll();
     if (which === 'personal' && personal.value.apiKey) await savePersonal();
     const data = await api.testAi(which);
-    ElMessage.success(`连接成功 · ${data.provider || ''} ${data.model || ''}`);
+    const suffix = data?.hint ? ` · ${data.hint}` : '';
+    ElMessage.success({ message: `连接成功 · ${data.provider || ''} ${data.model || ''}${suffix}`, duration: data?.hint ? 8000 : 3000 });
   } catch (e: any) { ElMessage.error(e.message || '连接失败'); }
   finally { testing.value = false; testingPersonal.value = false; }
 }
