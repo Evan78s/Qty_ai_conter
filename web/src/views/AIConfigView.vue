@@ -19,6 +19,11 @@
         <div class="mini-note" style="margin:6px 0 0">若报 <b>HTTP 502 upstream unavailable</b>：地址没问题，是 Aiporto 转发上游失败。点「拉取可用模型」换一个别名重试——<code>ark-code-latest</code> 是代码模型，做小红书文案/客服对话请选通用对话别名；所有别名都 502 就联系 Aiporto 运营方。</div>
         <div class="mini-note" style="margin:6px 0 0">接口地址按官方指南填 <code>https://gw.aiporto.net</code>（或 <code>https://gw.aiporto.net/v1</code> 也可以）。<b>不要把 <code>/v1/models</code> 或 <code>/v1/chat/completions</code> 粘进来</b>——系统会自动纠正，但请以这里的写法为准。拉不到列表也能用：打开上面「<b>可用模型</b>」页，点击模型名复制，粘贴到模型框即可（支持手动输入）。</div>
       </div>
+      <div v-if="effectiveKey" class="effective-key" :class="effectiveKey.source === 'personal' ? 'warn' : ''">
+        <b>当前 AI 助手实际使用的密钥：{{ effectiveKey.source === 'personal' ? '个人自带 Key' : '全局 Key' }} <code>{{ effectiveKey.mask }}</code></b>
+        <span v-if="effectiveKey.source === 'personal'">个人 Key 优先级高于全局。如果这把 Key 失效（401），即使上面全局换了新 Key 也不会生效——到下方「个人自带密钥」清空它，或填入正确的新 Key。</span>
+        <span v-else>未配置个人 Key，正常走全局配置。</span>
+      </div>
       <div style="display:flex;gap:8px;align-items:center"><el-button size="small" :loading="testing" @click="test('global')">测试连接</el-button><span class="mini-note" style="margin:0">Key 以 AES-256-GCM 加密存储，前端仅显示掩码。</span></div>
     </div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>模型供应商接入</h3><span class="page-desc">OpenAI 兼容统一适配器 · 选「配置」会填入下方默认供应商</span></div><div class="card-b"><div class="grid g2">
@@ -34,7 +39,7 @@
       <el-input v-model="skillPrompt" type="textarea" :rows="8" placeholder="留空则使用系统内置默认提示词" :disabled="!canEditGlobal" />
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><el-button size="small" type="primary" :disabled="!canEditGlobal" @click="saveSkill">保存提示词</el-button><el-button size="small" :disabled="!canEditGlobal" @click="applyDefaultSkill">套用默认 Skill 模板</el-button><span class="mini-note" style="margin:0;align-self:center">点「套用默认 Skill 模板」会自动填入「对账核对 + AI 运营助理」双能力提示词，再点保存即可生效；留空则运行内置默认。</span></div>
     </div></div>
-    <div class="card" style="margin-top:16px"><div class="card-h"><h3>个人自带密钥</h3><span class="tag y">优先级高于全局</span></div><div class="card-b"><el-form label-position="top"><el-form-item label="我的 API Key（留空则使用全局配置）"><el-input v-model="personal.apiKey" type="password" :placeholder="personal.hasKey ? ('已配置 '+personal.apiKeyMasked+'，留空保持') : 'sk-...'" show-password /></el-form-item></el-form><div style="display:flex;gap:8px"><el-button size="small" @click="savePersonal">保存个人 Key</el-button><el-button size="small" :loading="testingPersonal" @click="test('personal')">测试连接</el-button></div><div class="mini-note">密钥优先级：个人自带 Key &gt; 全局默认 Key。留空保存会清空个人 Key。</div></div></div>
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>个人自带密钥</h3><span class="tag y">优先级高于全局</span></div><div class="card-b"><el-form label-position="top"><el-form-item label="我的 API Key（留空保存=清空，改用全局）"><el-input v-model="personal.apiKey" type="password" :placeholder="personal.hasKey ? ('已配置 '+personal.apiKeyMasked+'，留空并保存即清空') : 'sk-...'" show-password /></el-form-item></el-form><div style="display:flex;gap:8px;flex-wrap:wrap"><el-button size="small" @click="savePersonal">保存个人 Key</el-button><el-button size="small" type="danger" plain :disabled="!personal.hasKey" @click="clearPersonal">清空个人 Key（改用全局）</el-button><el-button size="small" :loading="testingPersonal" @click="test('personal')">测试连接</el-button></div><div class="mini-note">密钥优先级：个人自带 Key &gt; 全局默认 Key。<b>如果全局换了 Key 仍报 401，多半是这里留着旧 Key 顶住了全局</b>——点「清空个人 Key」即可让全局生效。</div></div></div>
   </div>
 </template>
 <script setup lang="ts">
@@ -66,6 +71,7 @@ const saving = ref(false); const testing = ref(false); const testingPersonal = r
 const modelsLoading = ref(false);
 const availableModels = ref<string[]>([]);
 const keyStale = ref(false); // 切换供应商后旧 Key 不再适用，提醒必须重新填入
+const effectiveKey = ref<any>(null); // 后端回显：AI 助手实际用的是个人还是全局 Key
 const modelMsg = ref('');
 const modelMsgType = ref('');
 const isAiporto = computed(() => global.value.provider === 'aiporto' || /aiporto\.net/i.test(global.value.baseUrl || ''));
@@ -96,6 +102,7 @@ async function load() {
     const data = await api.aiConfig();
     if (data.global) Object.assign(global.value, data.global);
     if (data.personal) Object.assign(personal.value, data.personal);
+    effectiveKey.value = data.effectiveKey || null;
     scenes.value = data.scenes || [];
     canEditGlobal.value = !!data.canEditGlobal;
   } catch (e: any) { ElMessage.error(e.message || '加载配置失败'); }
@@ -154,11 +161,21 @@ async function saveAll() {
 }
 async function savePersonal() {
   try {
+    const submitted = personal.value.apiKey?.trim();
     await api.saveAiPersonal({ apiKey: personal.value.apiKey });
     personal.value.apiKey = '';
-    ElMessage.success('个人 Key 已保存');
+    ElMessage.success(submitted ? '个人 Key 已更新' : '个人 Key 已清空，现改用全局 Key');
     await load();
   } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
+}
+/** 清空个人 Key，让全局配置生效（个人 Key 优先级更高，旧的失效 Key 会顶住全局）。 */
+async function clearPersonal() {
+  try {
+    await api.saveAiPersonal({ apiKey: '' });
+    personal.value.apiKey = '';
+    ElMessage.success('个人 Key 已清空，AI 助手现在走全局 Key');
+    await load();
+  } catch (e: any) { ElMessage.error(e.message || '清空失败'); }
 }
 async function saveScene(s: any) {
   try { await api.updateAiScene(s.code, { model: s.model, temperature: s.temperature, enabled: s.enabled, systemPrompt: s.systemPrompt || '' }); ElMessage.success(`${s.name} 已保存`); }
@@ -187,6 +204,12 @@ async function test(which: 'global' | 'personal') {
 .ag-links { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
 .ag-links a, .provider-link { color:#0B8E78; font-size:12px; text-decoration:none; border:1px solid #BFE8E1; background:#fff; border-radius:6px; padding:4px 9px; }
 .ag-links a:hover, .provider-link:hover { color:#fff; background:#0B8E78; }
+.effective-key { background:#F0FAF8; border:1px solid #BFE8E1; border-radius:8px; padding:10px 12px; margin-bottom:12px; font-size:12px; color:var(--ink2); display:flex; flex-direction:column; gap:4px; }
+.effective-key b { color:var(--ink); font-size:12px; }
+.effective-key code { font-family:monospace; color:#0E8F79; }
+.effective-key.warn { background:#FFF6E8; border-color:#F0D8A8; }
+.effective-key.warn b { color:#A86400; }
+.effective-key.warn code { color:#A86400; }
 .ag-model { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; color:var(--ink2); }
 .ag-tip { margin-top:10px; padding:8px 10px; border-radius:6px; font-size:12px; line-height:1.7; background:#F4F7F6; color:var(--ink2); }
 .ag-tip.ok { background:#EBF7F1; color:#0B7A55; }

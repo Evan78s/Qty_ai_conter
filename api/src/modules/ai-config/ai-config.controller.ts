@@ -31,10 +31,20 @@ export class AiConfigController {
       provider: c.provider, baseUrl: normalizeBaseUrl(c.baseUrl), model: c.model, temperature: c.temperature,
       apiKeyMasked: c.apiKeyEnc ? maskSecret(decrypt(c.apiKeyEnc)) : '', hasKey: !!c.apiKeyEnc,
     }) : null;
+    // AI 助手默认优先个人 Key：把「实际生效的是哪把」回显出来，避免用户改了全局却仍被旧个人 Key 顶掉
+    const effectiveCfg = personal?.apiKeyEnc ? personal : (global?.apiKeyEnc ? global : null);
+    const effectiveKey = effectiveCfg ? {
+      source: effectiveCfg.scope === 'user' ? 'personal' : 'global',
+      mask: maskSecret(decrypt(effectiveCfg.apiKeyEnc!)),
+      provider: effectiveCfg.provider,
+      baseUrl: normalizeBaseUrl(effectiveCfg.baseUrl || ''),
+      model: effectiveCfg.model || '',
+    } : null;
     return {
       ok: true,
       global: mask(global),
       personal: mask(personal),
+      effectiveKey,
       scenes: scenes.map((s: any) => ({
         code: s.sceneCode, name: s.name, model: s.modelOverride,
         temperature: s.temperature, enabled: s.enabled,
@@ -58,7 +68,7 @@ export class AiConfigController {
       provider: body.provider, baseUrl: normalizeBaseUrl(body.baseUrl || ''), model: body.model,
       temperature: body.temperature || '0.3', isDefault: true,
     };
-    if (body.apiKey) patch.apiKeyEnc = encrypt(body.apiKey);
+    if (body.apiKey?.trim()) patch.apiKeyEnc = encrypt(body.apiKey.trim());
     if (existing) await db.update(schema.aiConfigs).set(patch).where(eq(schema.aiConfigs.id, existing.id));
     else await db.insert(schema.aiConfigs).values({ id: newId('aic'), tenantId: user.tenantId || '', scope: 'platform', scopeId: '', ...patch, createdAt: Date.now() });
     await this.audit.log('保存全局 AI 配置', 'system', { userId: user.id, ip: req.ip });
@@ -74,7 +84,7 @@ export class AiConfigController {
     const existing = all.find((c) => c.scope === 'user' && c.scopeId === user.id);
     const patch: any = {
       provider: body.provider || 'deepseek', model: body.model || '', baseUrl: body.baseUrl || '',
-      apiKeyEnc: body.apiKey ? encrypt(body.apiKey) : null, isDefault: false,
+      apiKeyEnc: body.apiKey?.trim() ? encrypt(body.apiKey.trim()) : null, isDefault: false,
     };
     if (existing) await db.update(schema.aiConfigs).set(patch).where(eq(schema.aiConfigs.id, existing.id));
     else await db.insert(schema.aiConfigs).values({ id: newId('aic'), tenantId: user.tenantId || '', scope: 'user', scopeId: user.id, ...patch, createdAt: Date.now() });
@@ -119,18 +129,18 @@ export class AiConfigController {
     if (!prompt && !history.length) throw new BadRequestException('提示词不能为空');
     const all = await db.select().from(schema.aiConfigs);
     // 默认优先个人 Key；preferGlobal 用于「必须用系统全局默认模型」的场景（如自媒体 AI 助手）。
-    const cfg = body.preferGlobal
-      ? (all.find((c) => c.scope === 'platform' && c.apiKeyEnc) || all.find((c) => c.isDefault && c.apiKeyEnc))
-      : (all.find((c) => c.scope === 'user' && c.scopeId === user.id && c.apiKeyEnc)
-        || all.find((c) => c.scope === 'platform' && c.apiKeyEnc)
-        || all.find((c) => c.isDefault && c.apiKeyEnc));
+    const globalCfg = all.find((c) => c.scope === 'platform' && c.apiKeyEnc) || all.find((c) => c.isDefault && c.apiKeyEnc);
+    const personalCfg = all.find((c) => c.scope === 'user' && c.scopeId === user.id && c.apiKeyEnc);
+    const cfg = body.preferGlobal ? globalCfg : (personalCfg || globalCfg);
     if (!cfg?.apiKeyEnc) throw new BadRequestException(body.preferGlobal
       ? '系统尚未配置全局 AI 模型，请先到「AI 模型与密钥」页配置全局 Key'
       : '尚未配置 AI Key，请先到「AI 模型与密钥」页配置全局或个人 Key');
     let apiKey: string;
-    try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存 Key'); }
-    const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
-    let model = cfg.model || 'deepseek-chat';
+    try { apiKey = decrypt(cfg.apiKeyEnc).trim(); } catch { throw new BadRequestException('密钥解密失败，请重新保存 Key'); }
+    // 个人 Key 只提供密钥，供应商地址/模型一律跟随全局（个人保存时不会带这些字段，旧实现会退回写死 DeepSeek）
+    const routeCfg = (cfg.scope === 'user' && globalCfg) ? globalCfg : cfg;
+    const url = openAiUrl(routeCfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
+    let model = routeCfg.model || 'deepseek-chat';
     if (body.scene) {
       const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, body.scene)).limit(1);
       if (scene?.modelOverride) model = scene.modelOverride;
@@ -176,6 +186,8 @@ export class AiConfigController {
             hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 Aiporto 领取 Key 并填入保存';
           } else if (!/aiporto\.net/i.test(url) && looksAiportoKey) {
             hint = '；当前保存的 Key 是 Aiporto 格式（sk-wb- 开头），不能用于当前供应商。切换供应商后必须在「全局 API Key」框填入对应厂家的 Key 再保存——Key 框留空会沿用旧 Key';
+          } else if (cfg.scope === 'user') {
+            hint = '；当前用的是「个人自带 Key」（优先级高于全局）：它无效会顶住全局配置。到「AI 模型与密钥 → 个人自带密钥」点「清空个人 Key」改用全局，或填入正确的新 Key';
           } else {
             hint = '；API Key 无效、已过期或余额不足，请到供应商控制台核对 Key 状态并重新填入';
           }
@@ -186,7 +198,8 @@ export class AiConfigController {
             hint = '；Aiporto 网关上游故障（不是你本地配置问题）：点「拉取可用模型」换一个模型名再试（ark-code-latest 是代码模型，可能不支持普通对话）；若所有模型都 502，请稍后重试或联系 Aiporto 运营方核查该模型的厂商通道';
           }
         }
-        throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${model}】`);
+        const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
+        throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${model}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);
       }
       const data: any = await res.json();
       const content = data?.choices?.[0]?.message?.content || '';
@@ -244,13 +257,17 @@ export class AiConfigController {
   async test(@Req() req: Request, @Body() body: { which?: 'global' | 'personal' }) {
     const user = (req as any).authUser as AuthUser;
     const all = await db.select().from(schema.aiConfigs);
+    const globalCfg = all.find((c) => c.scope === 'platform') || all.find((c) => c.isDefault);
     const cfg = body.which === 'personal'
       ? all.find((c) => c.scope === 'user' && c.scopeId === user.id)
-      : (all.find((c) => c.scope === 'platform') || all.find((c) => c.isDefault));
+      : globalCfg;
     if (!cfg?.apiKeyEnc) throw new BadRequestException('尚未配置 API Key，请先在上方保存 Key 后再测试');
     let apiKey: string;
-    try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存 Key'); }
-    const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
+    try { apiKey = decrypt(cfg.apiKeyEnc).trim(); } catch { throw new BadRequestException('密钥解密失败，请重新保存 Key'); }
+    // 个人 Key 跟随全局的供应商地址与模型
+    const routeCfg = (cfg.scope === 'user' && globalCfg) ? globalCfg : cfg;
+    const url = openAiUrl(routeCfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
+    const testModel = routeCfg.model || 'deepseek-chat';
     try {
       let res: any = null;
       let errText = '';
@@ -258,7 +275,7 @@ export class AiConfigController {
         res = await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-          body: JSON.stringify({ model: cfg.model || 'deepseek-chat', messages: [{ role: 'user', content: 'ping' }], max_tokens: 4 }),
+          body: JSON.stringify({ model: testModel, messages: [{ role: 'user', content: 'ping' }], max_tokens: 4 }),
           signal: AbortSignal.timeout(12000),
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
@@ -275,13 +292,16 @@ export class AiConfigController {
             hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请填入 Aiporto 的 Key 并保存';
           } else if (!/aiporto\.net/i.test(url) && looksAiportoKey) {
             hint = '；当前保存的 Key 是 Aiporto 格式（sk-wb- 开头），不能用于当前供应商。切换供应商后必须在「全局 API Key」框填入对应厂家的 Key 再保存——Key 框留空会沿用旧 Key';
+          } else if (cfg.scope === 'user') {
+            hint = '；当前用的是「个人自带 Key」（优先级高于全局）：它无效会顶住全局配置。到「AI 模型与密钥 → 个人自带密钥」点「清空个人 Key」改用全局，或填入正确的新 Key';
           } else {
             hint = '；API Key 无效、已过期或余额不足，请到供应商控制台核对并重新填入';
           }
         } else if (/aiporto\.net/i.test(url) && upstream) {
           hint = '；Aiporto 网关上游故障，不是你的配置问题：换一个模型名或稍后重试，持续失败请联系 Aiporto 运营方';
         }
-        throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${cfg.model || ''}】`);
+        const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
+        throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${testModel}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);
       }
       return { ok: true, provider: cfg.provider, model: cfg.model };
     } catch (e: any) {
