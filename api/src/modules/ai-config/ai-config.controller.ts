@@ -135,10 +135,8 @@ export class AiConfigController {
       const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, body.scene)).limit(1);
       if (scene?.modelOverride) model = scene.modelOverride;
     }
-    // Aiporto 使用网关别名路由；若模型名仍是默认厂商名，直接给出可操作的提示，避免 404 黑盒
-    if (/aiporto\.net/i.test(url) && (/^deepseek-/i.test(model) || !model)) {
-      throw new BadRequestException(`当前模型「${model || '空'}」是厂商真实模型名，Aiporto 不认。请到「AI 模型与密钥」点「拉取可用模型」选别名，或到 https://www.aiporto.net/models 复制别名粘贴后保存。【请求地址 ${url}】`);
-    }
+    // 模型名直接透传给网关：Aiporto 允许别名与厂商官方模型名相同，不再按前缀猜测「真实模型名」提前拦截。
+    // 模型是否有效由网关实际响应判定；失败时在下方给出可操作的诊断提示。
     // 多轮对话：传入历史时原样转发（只保留 user/assistant），否则退回单轮 prompt。
     const messages = history.length
       ? history
@@ -173,9 +171,9 @@ export class AiConfigController {
         let hint = '';
         if (/aiporto\.net/i.test(url)) {
           if (res.status === 404 || /not found|no route/i.test(err)) {
-            hint = '；Aiporto 报 404/Not Found 通常是模型别名无效：请到 https://www.aiporto.net/models 复制你账号可用的别名重新保存';
+            hint = '；Aiporto 报 404/Not Found 说明这个模型名在网关没有对应路由：点「拉取可用模型」重新选，或到 https://www.aiporto.net/models 复制你账号可用的模型名重新保存';
           } else if (upstream) {
-            hint = '；Aiporto 网关上游故障（不是你本地配置问题）：点「拉取可用模型」换一个别名再试（ark-code-latest 是代码模型，可能不支持普通对话）；若所有别名都 502，请稍后重试或联系 Aiporto 运营方核查该别名的厂商通道';
+            hint = '；Aiporto 网关上游故障（不是你本地配置问题）：点「拉取可用模型」换一个模型名再试（ark-code-latest 是代码模型，可能不支持普通对话）；若所有模型都 502，请稍后重试或联系 Aiporto 运营方核查该模型的厂商通道';
           }
         }
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${model}】`);
@@ -189,7 +187,7 @@ export class AiConfigController {
     }
   }
 
-  /** 拉取 OpenAI 兼容网关的可用模型别名（Aiporto 等按别名路由的网关需要先查列表）。 */
+  /** 拉取 OpenAI 兼容网关的可用模型名（Aiporto 允许别名与厂商官方名相同）。 */
   @Post('models')
   @RequirePerm('system', PERM.EDIT)
   async models(@Req() req: Request, @Body() body: { which?: 'global' | 'personal'; apiKey?: string; baseUrl?: string }) {
@@ -223,7 +221,7 @@ export class AiConfigController {
       }).filter((x: any) => typeof x === 'string' && x.trim());
       return {
         ok: true, models, url,
-        hint: models.length ? '' : `网关已连通但未返回模型别名（返回字段：${Object.keys(data || {}).join(', ') || '空'}）。请确认已购买套餐、Key 有效；也可到 Aiporto「可用模型」页手动复制别名。`,
+        hint: models.length ? '' : `网关已连通但未返回模型列表（返回字段：${Object.keys(data || {}).join(', ') || '空'}）。请确认已购买套餐、Key 有效；也可到 Aiporto「可用模型」页手动复制模型名。`,
       };
     } catch (e: any) {
       throw new BadRequestException(`拉取失败（${url}）：${e?.message || e}`);
@@ -261,7 +259,7 @@ export class AiConfigController {
         const err = errText || await res.text().catch(() => '');
         const upstream = (res.status >= 500 && res.status <= 504) || /upstream unavailable|bad gateway/i.test(err);
         const hint = /aiporto\.net/i.test(url) && upstream
-          ? '；Aiporto 网关上游故障，不是你的配置问题：换一个别名或稍后重试，持续失败请联系 Aiporto 运营方'
+          ? '；Aiporto 网关上游故障，不是你的配置问题：换一个模型名或稍后重试，持续失败请联系 Aiporto 运营方'
           : '';
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${cfg.model || ''}】`);
       }
