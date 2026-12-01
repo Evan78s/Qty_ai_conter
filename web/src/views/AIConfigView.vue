@@ -3,7 +3,7 @@
     <div class="page-head"><div><div class="page-title">AI 模型与密钥</div><div class="page-desc">全局默认密钥（总管理员配置）+ 个人自带密钥 · 统一适配器多厂商接入</div></div><el-button type="primary" :loading="saving" @click="saveAll">保存配置</el-button></div>
     <div class="card"><div class="card-h"><h3>🔑 全局默认模型（所有用户回退使用）</h3><span class="tag g">总管理员可配置</span></div><div class="card-b">
       <div class="grid g3">
-        <el-form-item label="默认供应商"><el-select v-model="global.provider" style="width:100%" :disabled="!canEditGlobal"><el-option label="DeepSeek" value="deepseek"/><el-option label="方舟 Agent Plan" value="arkplan"/><el-option label="方舟 Ark（按量）" value="ark"/><el-option label="阿里百炼" value="bailian"/><el-option label="自定义接口" value="custom"/></el-select></el-form-item>
+        <el-form-item label="默认供应商"><el-select v-model="global.provider" style="width:100%" :disabled="!canEditGlobal"><el-option label="Aiporto 智港（推荐）" value="aiporto"/><el-option label="DeepSeek" value="deepseek"/><el-option label="方舟 Agent Plan" value="arkplan"/><el-option label="方舟 Ark（按量）" value="ark"/><el-option label="阿里百炼" value="bailian"/><el-option label="自定义接口" value="custom"/></el-select></el-form-item>
         <el-form-item label="默认模型"><el-input v-model="global.model" placeholder="如 deepseek-chat" :disabled="!canEditGlobal" /></el-form-item>
         <el-form-item label="全局 API Key"><el-input v-model="global.apiKey" type="password" :placeholder="global.hasKey ? ('已配置 '+global.apiKeyMasked+'，留空不修改') : '粘贴 API Key'" show-password :disabled="!canEditGlobal" /></el-form-item>
       </div>
@@ -16,7 +16,7 @@
         <div class="ag-links"><a href="https://www.aiporto.net/register" target="_blank" rel="noopener">① 免费注册 ↗</a><a href="https://www.aiporto.net/plans" target="_blank" rel="noopener">② 选择套餐 ↗</a><a href="https://www.aiporto.net/workbench" target="_blank" rel="noopener">③ 模型配置 / 创建Key ↗</a><a href="https://www.aiporto.net/models" target="_blank" rel="noopener">可用模型（复制别名）↗</a><a href="https://www.aiporto.net/orders" target="_blank" rel="noopener">订单领 Key ↗</a><a href="https://www.aiporto.net/docs" target="_blank" rel="noopener">接入指南 ↗</a></div>
         <div class="ag-model"><span>模型别名：</span><el-select v-model="global.model" filterable allow-create default-first-option placeholder="可直接输入别名，或点右侧拉取" style="width:280px" :disabled="!canEditGlobal"><el-option v-for="m in availableModels" :key="m" :label="m" :value="m" /></el-select><el-button size="small" :loading="modelsLoading" :disabled="!canEditGlobal" @click="loadModels">拉取可用模型</el-button><span class="mini-note" style="margin:0">Key 形如 sk-wb-xxx；模型填网关别名，填厂商真实模型名会报 no route for model。</span></div>
         <div class="ag-tip" :class="modelMsgType">{{ modelMsg }}</div>
-        <div class="mini-note" style="margin:6px 0 0">拉不到列表也能用：打开上面「<b>可用模型</b>」页，点击别名复制，粘贴到模型框即可（支持手动输入）。</div>
+        <div class="mini-note" style="margin:6px 0 0">接口地址按官方指南填 <code>https://gw.aiporto.net</code>（或 <code>https://gw.aiporto.net/v1</code> 也可以）。<b>不要把 <code>/v1/models</code> 或 <code>/v1/chat/completions</code> 粘进来</b>——系统会自动纠正，但请以这里的写法为准。拉不到列表也能用：打开上面「<b>可用模型</b>」页，点击别名复制，粘贴到模型框即可（支持手动输入）。</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center"><el-button size="small" :loading="testing" @click="test('global')">测试连接</el-button><span class="mini-note" style="margin:0">Key 以 AES-256-GCM 加密存储，前端仅显示掩码。</span></div>
     </div></div>
@@ -42,7 +42,7 @@ import { ElMessage } from 'element-plus';
 import { api } from '../api';
 
 const providers = [
-  { id: 'aiporto', name: 'Aiporto 智港', desc: '一个 Key 接入多家大模型 · 注册购买套餐后领取 Key 即可对接', base: 'https://gw.aiporto.net/v1', model: '', tag: '推荐', color: '#12B39A',
+  { id: 'aiporto', name: 'Aiporto 智港', desc: '一个 Key 接入多家大模型 · 注册购买套餐后领取 Key 即可对接', base: 'https://gw.aiporto.net', model: '', tag: '推荐', color: '#12B39A',
     links: [
       { label: '免费注册', href: 'https://www.aiporto.net/register' },
       { label: '选择套餐', href: 'https://www.aiporto.net/plans' },

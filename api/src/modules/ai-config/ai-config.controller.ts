@@ -12,7 +12,7 @@ import { AuditService } from '../../common/audit.service';
 import { newId } from '../../db/schema';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
-import { openAiUrl } from '../../common/openai-url';
+import { openAiUrl, normalizeBaseUrl } from '../../common/openai-url';
 
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
 @Controller('api/ai-config')
@@ -28,7 +28,7 @@ export class AiConfigController {
     const personal = all.find((c) => c.scope === 'user' && c.scopeId === user.id);
     const scenes = await db.select().from(schema.aiScenes);
     const mask = (c: any) => c ? ({
-      provider: c.provider, baseUrl: c.baseUrl, model: c.model, temperature: c.temperature,
+      provider: c.provider, baseUrl: normalizeBaseUrl(c.baseUrl), model: c.model, temperature: c.temperature,
       apiKeyMasked: c.apiKeyEnc ? maskSecret(decrypt(c.apiKeyEnc)) : '', hasKey: !!c.apiKeyEnc,
     }) : null;
     return {
@@ -55,7 +55,7 @@ export class AiConfigController {
     const all = await db.select().from(schema.aiConfigs);
     const existing = all.find((c) => c.scope === 'platform');
     const patch: any = {
-      provider: body.provider, baseUrl: body.baseUrl || '', model: body.model,
+      provider: body.provider, baseUrl: normalizeBaseUrl(body.baseUrl || ''), model: body.model,
       temperature: body.temperature || '0.3', isDefault: true,
     };
     if (body.apiKey) patch.apiKeyEnc = encrypt(body.apiKey);
