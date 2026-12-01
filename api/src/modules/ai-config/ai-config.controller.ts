@@ -12,7 +12,7 @@ import { AuditService } from '../../common/audit.service';
 import { newId } from '../../db/schema';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
-import { openAiUrl, normalizeBaseUrl } from '../../common/openai-url';
+import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-url';
 import { parseAiResponse, buildChatMessages } from '../../common/openai-response';
 
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
@@ -192,7 +192,7 @@ export class AiConfigController {
           } else if (cfg.scope === 'user') {
             hint = '；当前用的是「个人自带 Key」（优先级高于全局）：它无效会顶住全局配置。到「AI 模型与密钥 → 个人自带密钥」点「清空个人 Key」改用全局，或填入正确的新 Key';
           } else {
-            hint = '；API Key 无效、已过期或余额不足，请到供应商控制台核对 Key 状态并重新填入';
+            hint = `；当前生效的这把 Key 本身无效/已过期/余额不足，请到 ${keyConsoleUrl(url)} 重新生成一把新 Key，填入「全局 API Key」保存后重试`;
           }
         } else if (/aiporto\.net/i.test(url)) {
           if (res.status === 404 || /not found|no route/i.test(err)) {

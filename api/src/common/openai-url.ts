@@ -25,3 +25,12 @@ export function openAiUrl(baseUrl: string, path: '/chat/completions' | '/models'
   if (base.endsWith(path)) return base;
   return `${base}${path}`;
 }
+
+/** 根据请求地址给出「重新生成 API Key」的控制台直达链接，避免用户不知道去哪弄 Key。 */
+export function keyConsoleUrl(url: string): string {
+  if (/aiporto\.net/i.test(url)) return 'https://www.aiporto.net/orders';
+  if (/deepseek\.com/i.test(url)) return 'https://platform.deepseek.com/api_keys';
+  if (/volces\.com|volcengine/i.test(url)) return 'https://console.volcengine.com/ark';
+  if (/dashscope|aliyuncs\.com/i.test(url)) return 'https://dashscope.console.aliyun.com/apiKey';
+  return '供应商控制台';
+}
