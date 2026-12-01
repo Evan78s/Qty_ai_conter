@@ -12,19 +12,7 @@ import { AuditService } from '../../common/audit.service';
 import { newId } from '../../db/schema';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
-
-/**
- * OpenAI 兼容端点拼接。Aiporto 官方文档写的是 https://gw.aiporto.net（不含 /v1），
- * 而实际接口是 /v1/chat/completions、/v1/models，所以它要智能补 /v1；
- * 其他供应商保持原有「base + path」行为，避免影响已配好的 Key。
- */
-function openAiUrl(baseUrl: string, path: '/chat/completions' | '/models') {
-  const base = (baseUrl || '').trim().replace(/\/+$/, '');
-  if (!base) return '';
-  if (base.endsWith(path)) return base;
-  if (/aiporto\.net/i.test(base) && !/\/v\d+$/i.test(base)) return `${base}/v1${path}`;
-  return `${base}${path}`;
-}
+import { openAiUrl } from '../../common/openai-url';
 
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
 @Controller('api/ai-config')
@@ -147,6 +135,10 @@ export class AiConfigController {
       const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, body.scene)).limit(1);
       if (scene?.modelOverride) model = scene.modelOverride;
     }
+    // Aiporto 使用网关别名路由；若模型名仍是默认厂商名，直接给出可操作的提示，避免 404 黑盒
+    if (/aiporto\.net/i.test(url) && (/^deepseek-/i.test(model) || !model)) {
+      throw new BadRequestException(`当前模型「${model || '空'}」是厂商真实模型名，Aiporto 不认。请到「AI 模型与密钥」点「拉取可用模型」选别名，或到 https://www.aiporto.net/models 复制别名粘贴后保存。【请求地址 ${url}】`);
+    }
     // 多轮对话：传入历史时原样转发（只保留 user/assistant），否则退回单轮 prompt。
     const messages = history.length
       ? history
@@ -169,7 +161,10 @@ export class AiConfigController {
       } as any);
       if (!res.ok) {
         const err = await res.text().catch(() => '');
-        throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}`);
+        const hint = /aiporto\.net/i.test(url) && (res.status === 404 || /not found|no route/i.test(err))
+          ? '；Aiporto 报 404/Not Found 通常是模型别名无效：请到 https://www.aiporto.net/models 复制你账号可用的别名重新保存，不是填 GPT/DeepSeek 的真实模型名'
+          : '';
+        throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${model}】`);
       }
       const data: any = await res.json();
       const content = data?.choices?.[0]?.message?.content || '';
@@ -241,7 +236,10 @@ export class AiConfigController {
         body: JSON.stringify({ model: cfg.model || 'deepseek-chat', messages: [{ role: 'user', content: 'ping' }], max_tokens: 4 }),
         signal: AbortSignal.timeout(12000),
       } as any);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const err = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}【请求地址 ${url}，模型 ${cfg.model || ''}】`);
+      }
       return { ok: true, provider: cfg.provider, model: cfg.model };
     } catch (e: any) {
       throw new BadRequestException(`连接失败：${e?.message || e}`);

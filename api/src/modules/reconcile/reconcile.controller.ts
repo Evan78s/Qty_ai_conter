@@ -13,6 +13,7 @@ import { decrypt } from '../../common/crypto';
 import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
+import { openAiUrl } from '../../common/openai-url';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
 
@@ -87,8 +88,7 @@ export class ReconcileController {
     if (!cfg?.apiKeyEnc) throw new BadRequestException('尚未配置系统全局 AI Key，请到「AI 模型与密钥」页配置');
     let apiKey: string;
     try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存全局 Key'); }
-    const base = (cfg.baseUrl || 'https://api.deepseek.com').replace(/\/$/, '');
-    const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+    const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
     const messages = history.length ? history : [{ role: 'user' as const, content: text }];
     try {
       const res = await fetch(url, {
