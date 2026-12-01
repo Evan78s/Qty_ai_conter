@@ -13,18 +13,7 @@ import { newId } from '../../db/schema';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, normalizeBaseUrl } from '../../common/openai-url';
-
-/**
- * 构造 chat 消息。部分网关/代码模型通道不接受 system role，会直接回 502。
- * 兼容模式（degrade=true）把系统提示词并入首条 user 消息，并显式给 max_tokens。
- */
-function buildChatMessages(system: string, messages: { role: string; content: string }[], degrade: boolean) {
-  const sys = (system || '').trim();
-  if (!degrade) return sys ? [{ role: 'system', content: sys }, ...messages] : messages;
-  const first = messages[0];
-  const merged = `${sys}${sys && first?.content ? '\n\n' : ''}${first?.content || ''}`.trim();
-  return [{ role: 'user', content: merged }, ...messages.slice(1)];
-}
+import { parseAiResponse, buildChatMessages } from '../../common/openai-response';
 
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
 @Controller('api/ai-config')
@@ -215,10 +204,13 @@ export class AiConfigController {
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${model}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);
       }
-      const data: any = await res.json();
-      const content = data?.choices?.[0]?.message?.content || '';
+      const raw = await res.text();
+      const parsed = parseAiResponse(raw);
+      if (!parsed.content) {
+        throw new Error(`网关返回空内容（格式 ${parsed.format}）：${raw.slice(0, 200)}【请求地址 ${url}，模型 ${model}】`);
+      }
       await this.audit.log('AI 内容生成', 'social', { userId: user.id, ip: req.ip });
-      return { ok: true, content, model, degraded };
+      return { ok: true, content: parsed.content, model, degraded, format: parsed.format };
     } catch (e: any) {
       throw new BadRequestException(`生成失败：${e?.message || e}`);
     }
@@ -326,12 +318,20 @@ export class AiConfigController {
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${testModel}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);
       }
+      const raw = await res.text();
+      const parsed = parseAiResponse(raw);
+      if (!parsed.content) {
+        throw new Error(`网关返回空内容：${raw.slice(0, 200)}【模型 ${testModel}】，请换一个模型别名再试`);
+      }
       const codeLike = /code|coder|代码/i.test(testModel);
+      const formatHint = parsed.format === 'text'
+        ? '网关返回纯文本（非标准 JSON），系统已自动兼容，AI 助手可正常使用'
+        : (degraded ? '已用兼容模式连通（该网关不接受 system role），AI 助手可正常使用' : '');
       return {
-        ok: true, provider: cfg.provider, model: cfg.model, degraded,
+        ok: true, provider: cfg.provider, model: cfg.model, degraded, format: parsed.format,
         hint: codeLike
           ? '当前是代码模型别名，写文案可能不稳定/效果差，建议换通用对话别名'
-          : (degraded ? '已用兼容模式连通（该网关不接受 system role），AI 助手可正常使用' : ''),
+          : formatHint,
       };
     } catch (e: any) {
       throw new BadRequestException(`连接失败：${e?.message || e}`);

@@ -14,6 +14,7 @@ import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl } from '../../common/openai-url';
+import { parseAiResponse, buildChatMessages } from '../../common/openai-response';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
 
@@ -90,21 +91,32 @@ export class ReconcileController {
     try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存全局 Key'); }
     const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
     const messages = history.length ? history : [{ role: 'user' as const, content: text }];
+    const model = (scene as any)?.modelOverride || cfg.model || 'deepseek-chat';
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          model: (scene as any)?.modelOverride || cfg.model || 'deepseek-chat',
-          messages: [{ role: 'system', content: system }, ...messages],
-        }),
-        signal: AbortSignal.timeout(60000),
-      } as any);
-      const data: any = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${data?.error?.message || ''}`);
-      const content = data?.choices?.[0]?.message?.content || '（模型未返回内容）';
+      // 与 AI 助手一致：5xx 自动用兼容模式重试，响应兼容 JSON / SSE / 纯文本
+      let res: any = null;
+      let errText = '';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify({
+            model,
+            messages: buildChatMessages(system, messages, attempt === 1),
+            ...(attempt === 1 ? { max_tokens: 2048 } : {}),
+          }),
+          signal: AbortSignal.timeout(60000),
+        } as any);
+        if (res.ok || res.status < 500 || res.status > 504) break;
+        errText = await res.text().catch(() => '');
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
+      }
+      const raw = await res.text();
+      const parsed = parseAiResponse(raw);
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${errText || raw.slice(0, 200)}`);
+      const content = parsed.content || '（模型未返回内容）';
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
-      return { ok: true, content, model: (scene as any)?.modelOverride || cfg.model };
+      return { ok: true, content, model };
     } catch (e: any) {
       throw new BadRequestException(`AI 处理失败：${e?.message || e}`);
     }
