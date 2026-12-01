@@ -13,8 +13,10 @@
       </div>
       <div v-if="isAiporto" class="aiporto-guide">
         <div class="ag-head"><b>🛳 Aiporto 智港 · 开通三步</b><span>一个 Key 接入多家大模型，统一额度与账单</span></div>
-        <div class="ag-links"><a href="https://www.aiporto.net/register" target="_blank" rel="noopener">① 免费注册 ↗</a><a href="https://www.aiporto.net/plans" target="_blank" rel="noopener">② 选择套餐 ↗</a><a href="https://www.aiporto.net/orders" target="_blank" rel="noopener">③ 订单领取 API Key ↗</a><a href="https://www.aiporto.net/docs" target="_blank" rel="noopener">接入指南 ↗</a></div>
-        <div class="ag-model"><span>模型别名：</span><el-select v-model="global.model" filterable allow-create default-first-option placeholder="保存 Key 后点右侧按钮拉取" style="width:280px" :disabled="!canEditGlobal"><el-option v-for="m in availableModels" :key="m" :label="m" :value="m" /></el-select><el-button size="small" :loading="modelsLoading" :disabled="!canEditGlobal" @click="loadModels">拉取可用模型</el-button><span class="mini-note" style="margin:0">Key 形如 sk-wb-xxx；模型填网关别名，填厂商真实模型名会报 no route for model。</span></div>
+        <div class="ag-links"><a href="https://www.aiporto.net/register" target="_blank" rel="noopener">① 免费注册 ↗</a><a href="https://www.aiporto.net/plans" target="_blank" rel="noopener">② 选择套餐 ↗</a><a href="https://www.aiporto.net/workbench" target="_blank" rel="noopener">③ 模型配置 / 创建Key ↗</a><a href="https://www.aiporto.net/models" target="_blank" rel="noopener">可用模型（复制别名）↗</a><a href="https://www.aiporto.net/orders" target="_blank" rel="noopener">订单领 Key ↗</a><a href="https://www.aiporto.net/docs" target="_blank" rel="noopener">接入指南 ↗</a></div>
+        <div class="ag-model"><span>模型别名：</span><el-select v-model="global.model" filterable allow-create default-first-option placeholder="可直接输入别名，或点右侧拉取" style="width:280px" :disabled="!canEditGlobal"><el-option v-for="m in availableModels" :key="m" :label="m" :value="m" /></el-select><el-button size="small" :loading="modelsLoading" :disabled="!canEditGlobal" @click="loadModels">拉取可用模型</el-button><span class="mini-note" style="margin:0">Key 形如 sk-wb-xxx；模型填网关别名，填厂商真实模型名会报 no route for model。</span></div>
+        <div class="ag-tip" :class="modelMsgType">{{ modelMsg }}</div>
+        <div class="mini-note" style="margin:6px 0 0">拉不到列表也能用：打开上面「<b>可用模型</b>」页，点击别名复制，粘贴到模型框即可（支持手动输入）。</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center"><el-button size="small" :loading="testing" @click="test('global')">测试连接</el-button><span class="mini-note" style="margin:0">Key 以 AES-256-GCM 加密存储，前端仅显示掩码。</span></div>
     </div></div>
@@ -44,6 +46,8 @@ const providers = [
     links: [
       { label: '免费注册', href: 'https://www.aiporto.net/register' },
       { label: '选择套餐', href: 'https://www.aiporto.net/plans' },
+      { label: '模型配置/创建Key', href: 'https://www.aiporto.net/workbench' },
+      { label: '可用模型', href: 'https://www.aiporto.net/models' },
       { label: '订单领 Key', href: 'https://www.aiporto.net/orders' },
       { label: '接入指南', href: 'https://www.aiporto.net/docs' },
     ] },
@@ -60,6 +64,8 @@ const canEditGlobal = ref(false);
 const saving = ref(false); const testing = ref(false); const testingPersonal = ref(false);
 const modelsLoading = ref(false);
 const availableModels = ref<string[]>([]);
+const modelMsg = ref('');
+const modelMsgType = ref('');
 const isAiporto = computed(() => global.value.provider === 'aiporto' || /aiporto\.net/i.test(global.value.baseUrl || ''));
 const skillScene = ref('reconcile');
 const skillPrompt = computed({
@@ -109,16 +115,22 @@ function useProvider(p: any) {
 /** 用已保存的 Key 向网关查询可用模型别名（Aiporto 按别名路由，必须先查）。 */
 async function loadModels() {
   modelsLoading.value = true;
+  modelMsg.value = '正在从 Aiporto 网关拉取模型别名…'; modelMsgType.value = '';
   try {
     if (global.value.apiKey) await saveAll();
     const data: any = await api.aiModels({ which: 'global', baseUrl: global.value.baseUrl, apiKey: global.value.apiKey || undefined });
     availableModels.value = Array.isArray(data?.models) ? data.models : [];
     if (availableModels.value.length) {
-      ElMessage.success(`已获取 ${availableModels.value.length} 个模型别名，选择一个后点「保存配置」`);
+      modelMsg.value = `✅ 已获取 ${availableModels.value.length} 个模型别名：${availableModels.value.slice(0, 8).join('、')}${availableModels.value.length > 8 ? ' …' : ''}。选一个后点「保存配置」。详情也可看「可用模型」页。`;
+      modelMsgType.value = 'ok';
     } else {
-      ElMessage.warning('网关未返回可用模型，请确认套餐已开通、Key 有效');
+      modelMsg.value = `⚠️ ${data?.hint || '网关未返回可用模型'}。也可直接到「可用模型」页手动复制别名粘贴。`;
+      modelMsgType.value = 'warn';
     }
-  } catch (e: any) { ElMessage.error(e.message || '拉取模型列表失败'); }
+  } catch (e: any) {
+    modelMsg.value = `❌ ${e?.message || '拉取模型列表失败'}。请检查 Key 是否正确、套餐是否生效；或到「可用模型」页手动复制别名。`;
+    modelMsgType.value = 'err';
+  }
   finally { modelsLoading.value = false; }
 }
 async function saveAll() {
@@ -168,4 +180,8 @@ async function test(which: 'global' | 'personal') {
 .ag-links a, .provider-link { color:#0B8E78; font-size:12px; text-decoration:none; border:1px solid #BFE8E1; background:#fff; border-radius:6px; padding:4px 9px; }
 .ag-links a:hover, .provider-link:hover { color:#fff; background:#0B8E78; }
 .ag-model { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; color:var(--ink2); }
+.ag-tip { margin-top:10px; padding:8px 10px; border-radius:6px; font-size:12px; line-height:1.7; background:#F4F7F6; color:var(--ink2); }
+.ag-tip.ok { background:#EBF7F1; color:#0B7A55; }
+.ag-tip.warn { background:#FFF7E6; color:#A86A00; }
+.ag-tip.err { background:#FEF0F0; color:#B42318; }
 </style>

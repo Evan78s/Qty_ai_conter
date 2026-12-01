@@ -13,6 +13,19 @@ import { newId } from '../../db/schema';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
 
+/**
+ * OpenAI 兼容端点拼接。Aiporto 官方文档写的是 https://gw.aiporto.net（不含 /v1），
+ * 而实际接口是 /v1/chat/completions、/v1/models，所以它要智能补 /v1；
+ * 其他供应商保持原有「base + path」行为，避免影响已配好的 Key。
+ */
+function openAiUrl(baseUrl: string, path: '/chat/completions' | '/models') {
+  const base = (baseUrl || '').trim().replace(/\/+$/, '');
+  if (!base) return '';
+  if (base.endsWith(path)) return base;
+  if (/aiporto\.net/i.test(base) && !/\/v\d+$/i.test(base)) return `${base}/v1${path}`;
+  return `${base}${path}`;
+}
+
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
 @Controller('api/ai-config')
 @UseGuards(AuthGuard)
@@ -128,8 +141,7 @@ export class AiConfigController {
       : '尚未配置 AI Key，请先到「AI 模型与密钥」页配置全局或个人 Key');
     let apiKey: string;
     try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存 Key'); }
-    const base = (cfg.baseUrl || 'https://api.deepseek.com').replace(/\/$/, '');
-    const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+    const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
     let model = cfg.model || 'deepseek-chat';
     if (body.scene) {
       const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, body.scene)).limit(1);
@@ -180,21 +192,32 @@ export class AiConfigController {
     let apiKey = (body.apiKey || '').trim();
     if (!apiKey && cfg?.apiKeyEnc) { try { apiKey = decrypt(cfg.apiKeyEnc); } catch { /* 重新录入 */ } }
     if (!apiKey) throw new BadRequestException('请先保存 API Key 再拉取模型列表');
-    const base = (body.baseUrl || '').trim().replace(/\/$/, '') || (cfg?.baseUrl || '').replace(/\/$/, '') || 'https://gw.aiporto.net/v1';
-    const url = base.endsWith('/models') ? base : `${base}/models`;
+    const base = (body.baseUrl || '').trim() || (cfg?.baseUrl || '') || 'https://gw.aiporto.net';
+    const url = openAiUrl(base, '/models');
     try {
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(15000),
       } as any);
       const text = await res.text();
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${text.slice(0, 160)}`);
-      const data: any = JSON.parse(text);
-      const items = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
-      const models = items.map((m: any) => (typeof m === 'string' ? m : m?.id || m?.name)).filter(Boolean);
-      return { ok: true, models };
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${text.slice(0, 200)}`);
+      let data: any;
+      try { data = JSON.parse(text); } catch { throw new Error(`网关返回的不是 JSON：${text.slice(0, 120)}`); }
+      // 兼容 OpenAI 标准 {data:[{id}]} 与 Aiporto 控制台 {models:[{alias}]} 两种结构
+      const items: any[] = Array.isArray(data) ? data
+        : Array.isArray(data?.data) ? data.data
+        : Array.isArray(data?.models) ? data.models
+        : [];
+      const models = items.map((m: any) => {
+        if (typeof m === 'string') return m;
+        return m?.id || m?.alias || m?.model || m?.name || '';
+      }).filter((x: any) => typeof x === 'string' && x.trim());
+      return {
+        ok: true, models, url,
+        hint: models.length ? '' : `网关已连通但未返回模型别名（返回字段：${Object.keys(data || {}).join(', ') || '空'}）。请确认已购买套餐、Key 有效；也可到 Aiporto「可用模型」页手动复制别名。`,
+      };
     } catch (e: any) {
-      throw new BadRequestException(`拉取模型列表失败：${e?.message || e}`);
+      throw new BadRequestException(`拉取失败（${url}）：${e?.message || e}`);
     }
   }
 
@@ -210,8 +233,7 @@ export class AiConfigController {
     if (!cfg?.apiKeyEnc) throw new BadRequestException('尚未配置 API Key，请先在上方保存 Key 后再测试');
     let apiKey: string;
     try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存 Key'); }
-    const base = (cfg.baseUrl || 'https://api.deepseek.com').replace(/\/$/, '');
-    const url = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+    const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
     try {
       const res = await fetch(url, {
         method: 'POST',
