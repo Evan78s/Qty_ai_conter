@@ -157,14 +157,14 @@
           <template v-else>
             <div class="upgrade-grid">
               <div><span>当前版本</span><b>{{ upgradeInfo?.version || '—' }}</b></div>
+              <div><span>最新版本</span><b :class="upgradeInfo?.hasUpdate ? 'warn' : ''" :title="upgradeInfo?.remoteCommit || ''">{{ upgradeInfo?.remoteVersion || (upgradeInfo?.checkError ? '检测失败' : '检测中…') }}</b></div>
               <div><span>本地提交</span><b>{{ upgradeInfo?.commit || '—' }}</b></div>
-              <div><span>远程最新</span><b :title="upgradeInfo?.checkError || ''">{{ upgradeInfo?.remoteCommit || (upgradeInfo?.checkError ? '检测失败' : '检测中…') }}</b></div>
               <div><span>组件状态</span><b :class="upgradeInfo?.hasUpdate ? 'warn' : (upgradeInfo?.hasUpdate === false ? 'ok' : '')">{{ upgradeInfo?.hasUpdate ? '● 有新版本' : (upgradeInfo?.hasUpdate === false ? '● 已是最新' : '● 无法确认') }}</b></div>
             </div>
 
             <div v-if="upgradeInfo?.checkError" class="help-box" style="border-color:#e6a23c">
               <b>版本检测未成功</b>
-              <p>{{ upgradeInfo.checkError }}。「重新拉取并升级」不受影响，可直接点右侧按钮升级；升级后版本号以左下角显示为准。</p>
+              <p>{{ upgradeInfo.checkError }}。点「检查更新」重试；「重新拉取并升级」不受影响，可直接点右侧按钮升级，升级后版本号以左下角显示为准。</p>
             </div>
 
             <div v-if="upgradeInfo && upgradeInfo.state !== 'idle'" class="upgrade-progress" :class="upgradeInfo.state">
@@ -173,6 +173,7 @@
             </div>
 
             <div style="display:flex;gap:8px;margin:16px 0;flex-wrap:wrap">
+              <el-button size="small" :loading="checking" @click="checkUpdate">检查更新</el-button>
               <el-button size="small" :loading="upgrading" @click="refreshUpgrade(false, true)">刷新状态</el-button>
               <el-button size="small" @click="openUpgradeLog">查看日志</el-button>
               <el-button v-if="app.isSuper" type="primary" size="small" :disabled="upgradeInfo?.state === 'running'" :loading="upgrading" @click="doUpgrade">
@@ -232,7 +233,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted } from 'vue';
+import { ref, reactive, onMounted, onUnmounted, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
@@ -358,6 +359,7 @@ async function saveBrand() {
 /* 系统升级 */
 const upgradeInfo = ref<any>(null);
 const upgrading = ref(false);
+const checking = ref(false);
 const logDialog = ref(false);
 const upgradeLog = ref('');
 let upgradeTimer: any = null;
@@ -367,6 +369,18 @@ function upgradeStagePercent(stage: string) { return stageMap[stage] || (stage ?
 async function refreshUpgrade(silent = false, force = false) {
   try { upgradeInfo.value = await api.upgradeStatus(force); }
   catch (e: any) { if (!silent) ElMessage.error(e.message || '状态获取失败'); }
+}
+/** 手动检查更新：强制绕过 3 分钟缓存，直接问 GitHub 最新版本。 */
+async function checkUpdate() {
+  checking.value = true;
+  try {
+    await refreshUpgrade(true, true);
+    const v = upgradeInfo.value;
+    if (!v) return;
+    if (v.hasUpdate) ElMessage({ message: `发现新版本：${v.version || '当前'} → ${v.remoteVersion || v.remoteCommit || '最新'}，点「一键升级到最新版」即可`, duration: 7000 });
+    else if (v.hasUpdate === false) ElMessage.success(`已是最新版本 ${v.version || ''}`);
+    else ElMessage.warning(`暂时无法确认版本（${v.checkError || '远端未返回'}），可点「重新拉取并升级」`);
+  } finally { checking.value = false; }
 }
 
 async function doUpgrade() {
@@ -409,7 +423,9 @@ async function loadUpgradeLog() {
 }
 
 // 进入页面时加载状态；若后台正在升级则自动续上轮询
-onMounted(async () => { await refreshUpgrade(true); if (upgradeInfo.value?.state === 'running') startPolling(); });
+onMounted(async () => { await refreshUpgrade(true, true); if (upgradeInfo.value?.state === 'running') startPolling(); });
+// 每次切到「系统升级」标签都强制查一次，避免 3 分钟缓存导致看不到新版本提示
+watch(tab, (t) => { if (t === 'upgrade' && upgradeInfo.value?.state !== 'running') void refreshUpgrade(true, true); });
 onUnmounted(stopPolling);
 </script>
 <style scoped>

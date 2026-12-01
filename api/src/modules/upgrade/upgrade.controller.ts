@@ -79,23 +79,43 @@ export class UpgradeController {
   }
 
   /** 远端检测结果带缓存：前端轮询时避免每次都打 GitHub。 */
-  private remoteCache: { commit: string; error: string; at: number } = { commit: '', error: '', at: 0 };
+  private remoteCache: { commit: string; version: string; error: string; at: number } = { commit: '', version: '', error: '', at: 0 };
 
-  /** 获取远端最新提交号：优先 GitHub API（15 秒），失败退回 git ls-remote（20 秒）。 */
-  private async remoteCommit(force = false): Promise<{ commit: string; error: string; at: number }> {
+  /**
+   * 版本号比较：v2.3.6 > v2.3.5 > v2.10.0 > v2.3.10，按数字段逐段比。
+   * 返回 1 表示 a 新，-1 表示 b 新，0 相等；无法解析返回 null。
+   */
+  private compareVersion(a: string, b: string): number | null {
+    const nums = (s: string) => (s || '').replace(/^v/i, '').split(/[.\-]/).map((x) => parseInt(x, 10));
+    const na = nums(a); const nb = nums(b);
+    if (!na.length || !nb.length || na.some((n) => isNaN(n)) || nb.some((n) => isNaN(n))) return null;
+    for (let i = 0; i < Math.max(na.length, nb.length); i++) {
+      const x = na[i] || 0; const y = nb[i] || 0;
+      if (x > y) return 1;
+      if (x < y) return -1;
+    }
+    return 0;
+  }
+
+  /**
+   * 获取远端最新提交号与版本号。
+   * 主通道 GitHub API：一次拿 commit，再用同一个 API 读 version.ts（raw 域名在国内常不通，
+   * 所以走 api.github.com/contents 拿 base64），版本号比 commit 更直观、也不受 root 属主影响。
+   * 失败退回 git ls-remote（20 秒）。
+   */
+  private async remoteCommit(force = false): Promise<{ commit: string; version: string; error: string; at: number }> {
     const now = Date.now();
     if (!force && this.remoteCache.at && now - this.remoteCache.at < 3 * 60 * 1000) {
       return this.remoteCache;
     }
     let commit = '';
+    let version = '';
     let error = '';
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
+    const headers = { 'User-Agent': 'quetaiyi-upgrade-check', Accept: 'application/vnd.github+json' };
     try {
-      const res = await fetch('https://api.github.com/repos/Evan78s/Qty_ai_conter/commits/master', {
-        headers: { 'User-Agent': 'quetaiyi-upgrade-check', Accept: 'application/vnd.github+json' },
-        signal: controller.signal,
-      } as any);
+      const res = await fetch('https://api.github.com/repos/Evan78s/Qty_ai_conter/commits/master', { headers, signal: controller.signal } as any);
       if (res.ok) {
         const data: any = await res.json();
         commit = String(data?.sha || '').slice(0, 7);
@@ -107,6 +127,18 @@ export class UpgradeController {
     } finally {
       clearTimeout(timer);
     }
+    // 用同一个 API 读远端版本号（raw.githubusercontent.com 在国内经常连不上）
+    if (!error) {
+      try {
+        const res = await fetch('https://api.github.com/repos/Evan78s/Qty_ai_conter/contents/web/src/version.ts', { headers, signal: AbortSignal.timeout(15000) } as any);
+        if (res.ok) {
+          const data: any = await res.json();
+          const src = Buffer.from(String(data?.content || '').replace(/\s/g, ''), 'base64').toString('utf8');
+          const m = src.match(/APP_VERSION\s*=\s*['"]([^'"]+)['"]/);
+          version = m ? m[1] : '';
+        }
+      } catch { /* 版本号拿不到不影响 commit 判断 */ }
+    }
     if (!commit) {
       try {
         const out = execFileSync('git', ['-c', 'safe.directory=*', '-C', this.appDir, 'ls-remote', 'origin', 'refs/heads/master'], { encoding: 'utf8', timeout: 20000 });
@@ -114,7 +146,7 @@ export class UpgradeController {
         if (commit) error = '';
       } catch { /* 保留上面的错误信息 */ }
     }
-    this.remoteCache = { commit, error, at: now };
+    this.remoteCache = { commit, version, error, at: now };
     return this.remoteCache;
   }
 
@@ -123,11 +155,15 @@ export class UpgradeController {
   async status(@Query('force') force?: string) {
     const st = this.readJson();
     const local = this.currentCommit();
+    const localVersion = this.currentVersion();
     const remote = await this.remoteCommit(force === '1');
-    const hasUpdate = remote.commit && local ? remote.commit !== local : null;
+    // 优先用版本号判断（直观、不受 .git 属主影响）；版本号拿不到再退回 commit 号比对
+    const vc = this.compareVersion(remote.version, localVersion);
+    const hasUpdate = vc !== null ? vc > 0 : (remote.commit && local ? remote.commit !== local : null);
     return {
       ok: true,
-      version: this.currentVersion(),
+      version: localVersion,
+      remoteVersion: remote.version,
       commit: st.commit || local,
       remoteCommit: remote.commit,
       checkError: remote.error,
