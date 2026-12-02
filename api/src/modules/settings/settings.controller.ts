@@ -1,11 +1,12 @@
 import { Controller, Get, Post, Delete, Body, Param, Query, Req, UseGuards, HttpCode } from '@nestjs/common';
 import { Request } from 'express';
 import { AuthGuard } from '../../common/guards/auth.guard';
+import { SuperOnlyGuard } from '../../common/guards/super-only.guard';
 import { SettingsService } from './settings.service';
 import type { AuditCtx } from '../../common/audit.service';
 
 @Controller('api/settings')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, SuperOnlyGuard)
 export class SettingsController {
   constructor(private readonly settings: SettingsService) {}
 

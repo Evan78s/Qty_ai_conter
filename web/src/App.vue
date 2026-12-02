@@ -109,7 +109,7 @@ const navGroups = [
   ]},
   { title: '系统设置', items: [
     { label: '权限管理', path: '/permission', icon: Lock, mod: 'system' },
-    { label: '系统设置', path: '/settings', icon: Setting, mod: 'system' },
+    { label: '系统设置', path: '/settings', icon: Setting, mod: 'system', superOnly: true },
     { label: 'AI 模型与密钥', path: '/aiconfig', icon: Setting, mod: 'system' },
     { label: '小程序预览', path: '/miniapp', icon: Phone, mod: '' },
   ]},
@@ -126,6 +126,7 @@ const roleName = computed(() => ({ super_admin: '公司总管理员', store_mana
 const roleShort = computed(() => roleName.value[0]);
 
 function canShow(it: any) {
+  if (it.superOnly && !app.isSuper) return false;
   return !it.mod || app.can(it.mod, 1);
 }
 function go(path: string) { router.push(path); sideOpen.value = false; }

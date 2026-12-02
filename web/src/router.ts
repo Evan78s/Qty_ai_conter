@@ -16,7 +16,7 @@ const routes = [
   { path: '/permission', name: 'permission', component: () => import('./views/PermissionView.vue') },
   { path: '/aiconfig', name: 'aiconfig', component: () => import('./views/AIConfigView.vue') },
   { path: '/miniapp', name: 'miniapp', component: () => import('./views/MiniAppView.vue') },
-  { path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue') },
+  { path: '/settings', name: 'settings', component: () => import('./views/SettingsView.vue'), meta: { superOnly: true } },
 ];
 
 const router = createRouter({ history: createWebHistory(), routes });
@@ -24,6 +24,8 @@ router.beforeEach((to) => {
   const app = useAppStore();
   if (!to.meta.public && !app.user) return { name: 'login' };
   if ((to.name === 'login' || to.name === 'setup') && app.user) return { name: 'overview' };
+  // 系统设置（含表格绑定/飞书凭证/品牌）整块仅公司总管理员可见可达
+  if (to.meta.superOnly && !app.isSuper) return { name: 'overview' };
   return true;
 });
 export default router;
