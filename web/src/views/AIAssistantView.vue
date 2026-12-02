@@ -5,19 +5,31 @@
         <div class="page-title">AI 助手</div>
         <div class="page-desc">每个账号独立保存对话 · 新建会话、随时回看历史 · 数据存服务器，多端一致</div>
       </div>
-      <el-button type="primary" @click="newConversation">
-        <el-icon><Plus /></el-icon>新建会话
-      </el-button>
+      <div class="head-actions">
+        <el-button v-if="currentId && messages.length" @click="copyAll">
+          <el-icon><DocumentCopy /></el-icon>复制全文
+        </el-button>
+        <el-button v-if="currentId && messages.length" @click="exportConversation">
+          <el-icon><Download /></el-icon>导出对话
+        </el-button>
+        <el-button type="primary" @click="newConversation">
+          <el-icon><Plus /></el-icon>新建会话
+        </el-button>
+      </div>
     </div>
 
     <div class="assistant-wrap">
       <!-- 左侧：会话列表 -->
       <aside class="conv-panel">
-        <div class="conv-panel-head">历史会话（{{ conversations.length }}）</div>
+        <div class="conv-panel-head">
+          <div class="conv-head-title">历史会话（{{ conversations.length }}）</div>
+          <el-input v-model="search" size="small" clearable placeholder="搜索会话标题" class="conv-search" />
+        </div>
         <div class="conv-list">
           <div v-if="!conversations.length" class="conv-empty">还没有会话<br />点「新建会话」开始</div>
+          <div v-else-if="!filteredConversations.length" class="conv-empty">没有匹配的会话</div>
           <div
-            v-for="c in conversations"
+            v-for="c in filteredConversations"
             :key="c.id"
             class="conv-item"
             :class="{ active: c.id === currentId }"
@@ -58,7 +70,10 @@
           <div v-for="m in messages" :key="m.id || m.createdAt" class="msg" :class="m.role">
             <div class="avatar">{{ m.role === 'user' ? '我' : m.role === 'error' ? '!' : 'AI' }}</div>
             <div class="bubble">
-              <div class="role">{{ m.role === 'user' ? '你' : m.role === 'error' ? '提示' : 'AI 助手' }}</div>
+              <div class="msg-head">
+                <span class="role">{{ m.role === 'user' ? '你' : m.role === 'error' ? '提示' : 'AI 助手' }}</span>
+                <button class="copy-one" title="复制这条" @click="copyText(m.content)">复制</button>
+              </div>
               <div class="content">{{ m.content }}</div>
             </div>
           </div>
@@ -91,7 +106,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Plus } from '@element-plus/icons-vue';
+import { Plus, DocumentCopy, Download } from '@element-plus/icons-vue';
 import { api } from '../api';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
@@ -104,11 +119,16 @@ const conversations = ref<Conv[]>([]);
 const currentId = ref('');
 const messages = ref<Msg[]>([]);
 const input = ref('');
+const search = ref('');
 const sending = ref(false);
 const bodyRef = ref<HTMLElement | null>(null);
 
 const currentTitle = computed(() => conversations.value.find((c) => c.id === currentId.value)?.title || '');
 const currentModel = computed(() => messages.value.slice().reverse().find((m) => m.model)?.model || '');
+const filteredConversations = computed(() => {
+  const kw = search.value.trim().toLowerCase();
+  return kw ? conversations.value.filter((c) => c.title.toLowerCase().includes(kw)) : conversations.value;
+});
 
 function scrollBottom() {
   nextTick(() => { if (bodyRef.value) bodyRef.value.scrollTop = bodyRef.value.scrollHeight; });
@@ -163,6 +183,60 @@ async function renameConversation(c: Conv) {
   } catch (e: any) { ElMessage.error(e?.message || '重命名失败'); }
 }
 
+/** 复制到剪贴板：优先 Clipboard API，非安全上下文回退到 textarea + execCommand。 */
+async function copyText(text: string) {
+  if (!text) return;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    ElMessage.success('已复制');
+  } catch { ElMessage.warning('复制失败，请手动选择文本'); }
+}
+
+/** 复制整段对话为纯文本。 */
+async function copyAll() {
+  const text = messages.value.map((m) => {
+    const who = m.role === 'user' ? '你' : m.role === 'error' ? '提示' : 'AI 助手';
+    return `${who}：${m.content}`;
+  }).join('\n\n');
+  await copyText(text);
+}
+
+/** 导出当前会话为 .txt 文件下载。 */
+function exportConversation() {
+  const title = currentTitle.value || 'AI助手对话';
+  const lines = [
+    `${title}`,
+    `导出时间：${new Date().toLocaleString('zh-CN')}`,
+    `模型：${currentModel.value || '系统全局默认模型'}`,
+    '----------------------------------------',
+    ...messages.value.flatMap((m) => {
+      const who = m.role === 'user' ? '你' : m.role === 'error' ? '提示' : 'AI 助手';
+      return [`【${who}】`, m.content, ''];
+    }),
+  ];
+  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 40)}_${new Date().toISOString().slice(0, 10)}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  ElMessage.success('已导出');
+}
+
 async function removeConversation(c: Conv) {
   try {
     await ElMessageBox.confirm(`删除会话「${c.title}」及其全部对话？删除后无法恢复。`, '删除会话', { type: 'warning' });
@@ -188,7 +262,6 @@ async function send() {
       currentId.value = created.id;
       messages.value = [{ role: 'user', content: text }];
       await loadConversations();
-      await openConversation(currentId.value);
     } catch (e: any) {
       input.value = text;
       ElMessage.error(e?.message || '新建会话失败');
@@ -235,10 +308,13 @@ onMounted(loadConversations);
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .page-title { font-size: 20px; font-weight: 700; color: var(--ink); }
 .page-desc { font-size: 12px; color: var(--ink2); margin-top: 4px; }
+.head-actions { display: flex; gap: 8px; flex-shrink: 0; }
 .assistant-wrap { display: flex; gap: 14px; flex: 1; min-height: 0; }
 
 .conv-panel { width: 250px; flex: 0 0 250px; border: 1px solid var(--line2); border-radius: 10px; background: #fff; display: flex; flex-direction: column; overflow: hidden; }
-.conv-panel-head { padding: 13px 14px; font-size: 13px; font-weight: 700; color: var(--ink); border-bottom: 1px solid var(--line2); }
+.conv-panel-head { padding: 10px 12px; border-bottom: 1px solid var(--line2); }
+.conv-head-title { font-size: 13px; font-weight: 700; color: var(--ink); margin-bottom: 8px; }
+.conv-search { width: 100%; }
 .conv-list { flex: 1; overflow-y: auto; padding: 6px; }
 .conv-empty { text-align: center; color: var(--ink2); font-size: 12px; line-height: 1.8; padding: 30px 10px; }
 .conv-item { display: flex; align-items: center; gap: 6px; padding: 9px 10px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; }
@@ -274,7 +350,11 @@ onMounted(loadConversations);
 .bubble { max-width: 78%; background: var(--green-l); border: 1px solid var(--line2); border-radius: 10px; padding: 9px 12px; }
 .msg.user .bubble { background: #f2f4f7; }
 .msg.error .bubble { background: #fdf0ee; border-color: #f0c8c2; }
-.role { font-size: 11px; color: var(--ink2); margin-bottom: 4px; }
+.msg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.role { font-size: 11px; color: var(--ink2); }
+.copy-one { border: none; background: transparent; color: var(--ink2); font-size: 11px; cursor: pointer; padding: 1px 4px; border-radius: 4px; opacity: 0; }
+.msg:hover .copy-one { opacity: 1; }
+.copy-one:hover { background: #fff; color: var(--green-d); }
 .content { font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
 .typing { font-size: 13px; color: var(--ink2); }
 .chat-input { border-top: 1px solid var(--line2); padding: 12px 16px; }
@@ -286,5 +366,7 @@ onMounted(loadConversations);
   .assistant-wrap { flex-direction: column; }
   .conv-panel { width: 100%; flex: 0 0 auto; max-height: 180px; }
   .chat-body { height: 50vh; }
+  .copy-one, .conv-actions { opacity: 1; }
+  .head-actions { flex-wrap: wrap; }
 }
 </style>
