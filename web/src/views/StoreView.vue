@@ -1,20 +1,34 @@
 <template>
   <div>
     <div class="page-head">
-      <div><div class="page-title">店铺业绩看板</div><div class="page-desc">日 / 周 / 月多维业绩，基于「每日对账录入」的真实记录</div></div>
+      <div><div class="page-title">店铺业绩看板</div><div class="page-desc">按绑定的飞书子表字段汇总，支持日 / 周 / 月切换</div></div>
       <div style="display:flex;gap:10px">
         <el-radio-group v-model="period"><el-radio-button value="day">日</el-radio-button><el-radio-button value="week">周</el-radio-button><el-radio-button value="month">月</el-radio-button></el-radio-group>
         <el-button type="primary" @click="openAi"><el-icon><Sparkles /></el-icon>AI 对账核对</el-button>
       </div>
     </div>
-    <div v-if="!filtered.length" style="margin-bottom:14px;padding:14px;background:var(--gold-l);border-radius:8px;font-size:13px;color:var(--ink2)">暂无对账数据。先到「每日对账录入」添加，看板会自动汇总。</div>
+    <div v-if="!filtered.length" style="margin-bottom:14px;padding:14px;background:var(--gold-l);border-radius:8px;font-size:13px;color:var(--ink2)">暂无业绩数据。先在「系统设置 → 门店表格绑定」把本店多维表格的「店铺业绩」子表选好，再到飞书填入数据，看板会自动汇总。</div>
+    <div v-if="detected.length" class="field-hint">已识别字段：{{ detected.join('、') }}　<span v-if="missingHint">· {{ missingHint }}</span></div>
+
     <div class="grid g4">
       <div v-for="k in kpis" :key="k.lb" class="card kpi"><div class="top"><span class="lb">{{ k.lb }}</span><span class="ic">📊</span></div><div class="val num">{{ k.v }}</div><div class="ft"><span class="chip flat">{{ k.ft }}</span></div></div>
     </div>
+
     <div class="grid g2" style="margin-top:16px">
-      <div class="card"><div class="card-h"><h3>营业额与耗卡趋势</h3><span class="page-desc">按对账日期</span></div><div class="card-b"><div ref="trendEl" class="chart"></div></div></div>
-      <div class="card"><div class="card-h"><h3>对账字段构成</h3></div><div class="card-b"><div ref="projEl" class="chart"></div></div></div>
+      <div class="card"><div class="card-h">
+        <h3>业绩 K 线图</h3>
+        <el-radio-group v-model="klineUnit" size="small"><el-radio-button value="week">按周</el-radio-button><el-radio-button value="month">按月</el-radio-button></el-radio-group>
+      </div><div class="card-b"><div ref="klineEl" class="chart"></div>
+        <div class="chart-note">每根 K 线 = 一个周期内每日营业额的开 / 收 / 低 / 高；<span style="color:#C0392B">红涨</span> / <span style="color:#2E7D6B">绿跌</span></div>
+      </div></div>
+      <div class="card"><div class="card-h"><h3>新增人数构成</h3><span class="page-desc">{{ periodLabel }}汇总</span></div><div class="card-b"><div ref="addEl" class="chart"></div></div></div>
     </div>
+
+    <div class="grid g2" style="margin-top:16px">
+      <div class="card"><div class="card-h"><h3>好评占比</h3><span class="page-desc">好评合计 ÷ 到店人数</span></div><div class="card-b"><div ref="goodEl" class="chart"></div></div></div>
+      <div class="card"><div class="card-h"><h3>营业额与耗卡趋势</h3><span class="page-desc">{{ periodLabel }}走势</span></div><div class="card-b"><div ref="trendEl" class="chart"></div></div></div>
+    </div>
+
     <div class="grid g2" style="margin-top:16px">
       <div class="card"><div class="card-h"><h3>各门店业绩对比</h3><el-select v-model="metric" size="small" style="width:130px"><el-option label="总营业额" value="revenue"/><el-option label="耗卡金额" value="card"/><el-option label="充值金额" value="recharge"/></el-select></div><div class="card-b">
         <div v-for="(s,i) in ranked" :key="s.name" style="display:flex;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--line2)">
@@ -47,29 +61,79 @@ import { api } from '../api';
 import { useChart, axis } from '../composables';
 
 const app = useAppStore();
-const period = ref('day'); const metric = ref('revenue'); const aiOpen = ref(false);
-const aiLoading = ref(false); const aiResult = ref('');
+const period = ref('day'); const klineUnit = ref('week'); const metric = ref('revenue');
+const aiOpen = ref(false); const aiLoading = ref(false); const aiResult = ref('');
 const all = ref<any[]>([]);
-function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
-function fmt(n: number) { return n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n); }
-function numOf(r: any, key: string) {
-  const f = (r.payload?.fields || []).find((x: any) => String(x.label).includes(key));
-  return f ? Number(String(f.value).replace(/,/g, '')) || 0 : 0;
-}
-const filtered = computed(() => app.currentStore === 'all' ? all.value : all.value.filter((r) => r.storeId === app.currentStore));
-const latest = computed(() => [...filtered.value].sort((a, b) => String(b.payload?.date).localeCompare(String(a.payload?.date))));
-const current = computed(() => latest.value[0]);
 
+// 字段别名：按精确优先、包含兜底匹配飞书子表列名。越具体的名字放越前。
+const F: Record<string, string[]> = {
+  revenue: ['总营业额', '营业额合计', '营业额', '营收', '业绩'],
+  card: ['耗卡金额', '耗卡合计', '耗卡'],
+  visit: ['到店人数', '到店客数', '到店', '客流量'],
+  good: ['好评合计', '好评数', '好评'],
+  renew: ['老客续卡人数', '老客续卡', '续卡人数', '续卡'],
+  meituan: ['美团充值新增人数', '美团充值新增', '美团新增', '美团充值', '美团'],
+  overseas: ['境外充值新增人数', '境外充值新增', '境外新增', '境外充值', '境外'],
+  recharge: ['充值金额', '充值合计', '充值总额', '充值收入'],
+};
+const LABEL: Record<string, string> = {
+  revenue: '总营业额', card: '耗卡', visit: '到店人数', good: '好评合计',
+  renew: '老客续卡人数', meituan: '美团充值新增人数', overseas: '境外充值新增人数', recharge: '充值金额',
+};
+function toNum(v: any): number { return Number(String(v ?? '').replace(/[,，¥\s]/g, '')) || 0; }
+function fieldVal(r: any, names: string[]): number {
+  const fs = r.payload?.fields || [];
+  for (const n of names) { const f = fs.find((x: any) => String(x.label).trim() === n); if (f) return toNum(f.value); }
+  for (const n of names) { const f = fs.find((x: any) => String(x.label).includes(n)); if (f) return toNum(f.value); }
+  for (const n of names) { const v = r.payload?.[n]; if (v !== undefined && v !== null && v !== '') return toNum(v); }
+  return 0;
+}
+const sumF = (rows: any[], key: string) => rows.reduce((s, r) => s + fieldVal(r, F[key]), 0);
+function dateOf(r: any): string { return String(r.payload?.date || '').slice(0, 10); }
+function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
+function fmt(n: number) { return Math.abs(n) >= 10000 ? (n / 10000).toFixed(1) + '万' : String(Math.round(n)); }
+function weekKey(d: string): string {
+  const dt = new Date(d); if (isNaN(dt.getTime())) return d;
+  const day = (dt.getDay() + 6) % 7; dt.setDate(dt.getDate() - day);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+const monthKey = (d: string) => d.slice(0, 7);
+
+// 已识别字段（便于核对列名是否对上）
+const detected = computed(() => {
+  const f = all.value.find((r) => (r.payload?.fields || []).length)?.payload?.fields || [];
+  return f.map((x: any) => String(x.label).trim()).filter(Boolean).slice(0, 24);
+});
+const missingHint = computed(() => {
+  if (!detected.value.length) return '';
+  const miss = Object.keys(F).filter((k) => !detected.value.some((d: string) => F[k].some((n) => d.includes(n) || n.includes(d))));
+  return miss.length ? `未匹配到：${miss.map((k) => LABEL[k]).join('、')}（列名不同可告诉我调整）` : '';
+});
+
+const filtered = computed(() => app.currentStore === 'all' ? all.value : all.value.filter((r) => r.storeId === app.currentStore));
+const periodLabel = computed(() => period.value === 'day' ? '今日' : period.value === 'week' ? '本周' : '本月');
+function bucketOf(d: string): string {
+  if (period.value === 'month') return monthKey(d);
+  if (period.value === 'week') return weekKey(d);
+  return d;
+}
+const currentBucket = computed(() => {
+  const sorted = [...filtered.value].sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
+  const latest = dateOf(sorted[0] || {}); if (!latest) return [];
+  const key = bucketOf(latest);
+  return filtered.value.filter((r) => bucketOf(dateOf(r)) === key);
+});
+const goodRate = computed(() => {
+  const v = sumF(currentBucket.value, 'visit');
+  return v > 0 ? Math.round(sumF(currentBucket.value, 'good') / v * 1000) / 10 : 0;
+});
 const kpis = computed(() => {
-  const r = current.value;
-  const sum = (key: string) => filtered.value.reduce((s, x) => s + numOf(x, key), 0);
-  const p = period.value === 'day' ? '今日' : period.value === 'week' ? '本周' : '本月';
-  const label = p + (r?.payload?.date ? `(${r.payload.date})` : '');
+  const rows = currentBucket.value;
   return [
-    { lb: label + '总营业额', v: '¥' + fmt(period.value === 'day' ? (r ? numOf(r, '总营业额') : 0) : sum('总营业额')), ft: `${filtered.value.length} 条记录` },
-    { lb: '耗卡金额', v: '¥' + fmt(sum('耗卡')), ft: '累计' },
-    { lb: '充值金额', v: '¥' + fmt(sum('充值')), ft: '累计' },
-    { lb: '对账门店', v: String(new Set(filtered.value.map((r) => r.storeId)).size), ft: '家' },
+    { lb: periodLabel.value + '总营业额', v: '¥' + fmt(sumF(rows, 'revenue')), ft: `${rows.length} 条记录` },
+    { lb: periodLabel.value + '耗卡', v: '¥' + fmt(sumF(rows, 'card')), ft: '耗卡金额' },
+    { lb: periodLabel.value + '到店人数', v: String(Math.round(sumF(rows, 'visit'))), ft: '人' },
+    { lb: periodLabel.value + '好评率', v: goodRate.value + '%', ft: '好评/到店' },
   ];
 });
 const ranked = computed(() => {
@@ -77,7 +141,7 @@ const ranked = computed(() => {
   for (const r of filtered.value) {
     const name = storeNameOf(r.storeId);
     if (!m[name]) m[name] = { name, revenue: 0, card: 0, recharge: 0 };
-    m[name].revenue += numOf(r, '总营业额'); m[name].card += numOf(r, '耗卡'); m[name].recharge += numOf(r, '充值');
+    m[name].revenue += fieldVal(r, F.revenue); m[name].card += fieldVal(r, F.card); m[name].recharge += fieldVal(r, F.recharge);
   }
   return Object.values(m).sort((a: any, b: any) => b.revenue - a.revenue);
 });
@@ -92,47 +156,101 @@ const channels = computed(() => {
   }
   return Object.entries(m).map(([name, value]) => ({ name, value }));
 });
+const klineData = computed(() => {
+  const g: Record<string, number[]> = {};
+  for (const r of filtered.value) {
+    const d = dateOf(r); if (!d) continue;
+    const k = klineUnit.value === 'month' ? monthKey(d) : weekKey(d);
+    (g[k] ||= []).push(fieldVal(r, F.revenue));
+  }
+  return Object.keys(g).sort().map((k) => {
+    const a = g[k]; return { key: k, o: a[0], c: a[a.length - 1], l: Math.min(...a), h: Math.max(...a) };
+  }).slice(-14);
+});
 
-const trendEl = ref<HTMLElement|null>(null); const projEl = ref<HTMLElement|null>(null);
-const { render: rt } = useChart(trendEl, () => {
-  const data = [...latest.value].reverse().slice(0, 14);
+const klineEl = ref<HTMLElement|null>(null); const addEl = ref<HTMLElement|null>(null);
+const goodEl = ref<HTMLElement|null>(null); const trendEl = ref<HTMLElement|null>(null);
+const renders: Array<() => void> = [];
+const rKline = useChart(klineEl, () => {
+  const d = klineData.value;
+  return {
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+    grid: { left: 56, right: 16, top: 20, bottom: 30 },
+    xAxis: { type: 'category', data: d.length ? d.map((x) => x.key) : ['无数据'], ...axis },
+    yAxis: { type: 'value', scale: true, ...axis },
+    series: [{ type: 'candlestick', data: d.length ? d.map((x) => [x.o, x.c, x.l, x.h]) : [],
+      itemStyle: { color: '#C0392B', color0: '#2E7D6B', borderColor: '#C0392B', borderColor0: '#2E7D6B' } }],
+  };
+});
+const rAdd = useChart(addEl, () => {
+  const rows = currentBucket.value;
+  const data = [
+    { name: '老客续卡', value: sumF(rows, 'renew') },
+    { name: '美团充值新增', value: sumF(rows, 'meituan') },
+    { name: '境外充值新增', value: sumF(rows, 'overseas') },
+  ];
+  const has = data.some((x) => x.value > 0);
+  return {
+    tooltip: { trigger: 'item', formatter: '{b}: {c} 人 ({d}%)' },
+    legend: { bottom: 0, textStyle: { fontSize: 11, color: '#6B7B74' } },
+    series: [{ type: 'pie', radius: '62%', center: ['50%', '44%'], label: { formatter: '{b}\n{d}%', fontSize: 11 },
+      data: has ? data : [{ name: '暂无数据', value: 1 }], itemStyle: { borderColor: '#fff', borderWidth: 2 } }],
+    color: ['#2E7D6B', '#C9A227', '#5B8FF9'],
+  };
+});
+const rGood = useChart(goodEl, () => {
+  const rows = currentBucket.value;
+  const good = sumF(rows, 'good'); const visit = sumF(rows, 'visit'); const rest = Math.max(0, visit - good);
+  const has = good > 0 || visit > 0;
+  return {
+    tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
+    legend: { bottom: 0, textStyle: { fontSize: 11, color: '#6B7B74' } },
+    title: { text: goodRate.value + '%', left: 'center', top: '34%', subtext: '好评率', itemGap: 2,
+      textStyle: { fontSize: 26, color: '#2E7D6B' }, subtextStyle: { fontSize: 11, color: '#6B7B74' } },
+    series: [{ type: 'pie', radius: ['48%', '68%'], center: ['50%', '46%'], label: { show: false },
+      data: has ? [{ name: '好评', value: good }, { name: '其它', value: rest }] : [{ name: '暂无数据', value: 1 }],
+      itemStyle: { borderColor: '#fff', borderWidth: 2 } }],
+    color: ['#2E7D6B', '#E6EBE8'],
+  };
+});
+const rTrend = useChart(trendEl, () => {
+  const data = [...filtered.value].sort((a, b) => dateOf(a).localeCompare(dateOf(b))).slice(-14);
   const byDate: Record<string, { rev: number; card: number }> = {};
   for (const r of data) {
-    const d = String(r.payload?.date || '');
-    if (!byDate[d]) byDate[d] = { rev: 0, card: 0 };
-    byDate[d].rev += numOf(r, '总营业额'); byDate[d].card += numOf(r, '耗卡');
+    const d = dateOf(r); if (!byDate[d]) byDate[d] = { rev: 0, card: 0 };
+    byDate[d].rev += fieldVal(r, F.revenue); byDate[d].card += fieldVal(r, F.card);
   }
   const dates = Object.keys(byDate);
-  return { tooltip:{trigger:'axis'}, legend:{data:['营业额','耗卡'],right:0,textStyle:{fontSize:11,color:'#6B7B74'}}, grid:{left:50,right:16,top:30,bottom:24}, xAxis:{type:'category',data:dates.length?dates:['无数据'],...axis}, yAxis:{type:'value',...axis},
-    series:[{name:'营业额',type:'bar',data:dates.map((d)=>byDate[d].rev),itemStyle:{color:'#2E7D6B',borderRadius:[4,4,0,0]},barMaxWidth:22},{name:'耗卡',type:'bar',data:dates.map((d)=>byDate[d].card),itemStyle:{color:'#C9A227',borderRadius:[4,4,0,0]},barMaxWidth:22}] };
+  return {
+    tooltip: { trigger: 'axis' }, legend: { data: ['营业额', '耗卡'], right: 0, textStyle: { fontSize: 11, color: '#6B7B74' } },
+    grid: { left: 50, right: 16, top: 30, bottom: 24 }, xAxis: { type: 'category', data: dates.length ? dates : ['无数据'], ...axis }, yAxis: { type: 'value', ...axis },
+    series: [
+      { name: '营业额', type: 'bar', data: dates.map((d) => byDate[d].rev), itemStyle: { color: '#2E7D6B', borderRadius: [4, 4, 0, 0] }, barMaxWidth: 22 },
+      { name: '耗卡', type: 'bar', data: dates.map((d) => byDate[d].card), itemStyle: { color: '#C9A227', borderRadius: [4, 4, 0, 0] }, barMaxWidth: 22 },
+    ],
+  };
 });
-useChart(projEl, () => {
-  const r = current.value;
-  const data = r
-    ? (r.payload?.fields || []).filter((f: any) => !/总营业额|渠道合计/.test(f.label)).slice(0, 6).map((f: any) => ({ name: f.label, value: Number(String(f.value).replace(/,/g, '')) || 0 }))
-    : [];
-  return {tooltip:{trigger:'item'},legend:{orient:'vertical',right:0,top:'center',textStyle:{fontSize:11,color:'#6B7B74'}},series:[{type:'pie',radius:'65%',center:['35%','52%'],data:data.length?data:[{name:'无数据',value:1}],label:{show:false},itemStyle:{borderColor:'#fff',borderWidth:2}}],color:['#2E7D6B','#4A9C86','#C9A227','#E0BE4F','#7FB69F','#B8CFC4']};
-});
-watch([period, metric, () => app.currentStore], () => nextTick(rt));
+renders.push(rKline.render, rAdd.render, rGood.render, rTrend.render);
+function redrawAll() { nextTick(() => renders.forEach((r) => r())); }
+watch([period, klineUnit, metric, () => app.currentStore], redrawAll);
 
 async function load() {
   try {
-    // 优先读该门店配置的飞书「店铺业绩」子表；未配置/读取失败时降级到本地对账记录
     try { all.value = await api.bizRemote('performance', app.currentStore); }
     catch { all.value = await api.bizList('reconcile', app.currentStore); }
-    await nextTick(); rt();
+    redrawAll();
   } catch (e: any) { ElMessage.error(e.message || '加载失败'); }
 }
 onMounted(load);
 
 function openAi() { aiOpen.value = true; }
 async function runAi() {
-  if (!filtered.value.length) return ElMessage.warning('请先录入对账数据');
+  if (!filtered.value.length) return ElMessage.warning('请先录入业绩/对账数据');
   aiLoading.value = true; aiResult.value = '';
   try {
-    const detail = latest.value.slice(0, 5).map((r) => `${r.payload?.date}：${(r.payload?.fields || []).map((f: any) => f.label + f.value).join('、')}`).join('\n');
+    const detail = filtered.value.slice(0, 10).map((r) => `${dateOf(r)}：${(r.payload?.fields || []).map((f: any) => f.label + f.value).join('、')}`).join('\n');
     const data = await api.aiChat({
-      prompt: `请核对以下每日对账记录中各字段是否自洽（如渠道之和是否等于总营业额），指出异常：\n${detail}`,
+      prompt: `请核对以下业绩记录中各字段是否自洽（如到店人数与好评合计、各渠道与总营业额），指出异常：\n${detail}`,
       system: '你是财务对账助手，基于给定数据核对，明确指出不一致之处，中文，简洁。',
       scene: 'reconcile',
     });
@@ -150,3 +268,8 @@ async function writeFeishu() {
   } catch (e: any) { ElMessage.error(e.message || '检查配置失败'); }
 }
 </script>
+<style scoped>
+.field-hint { font-size: 11px; color: var(--ink2); background: #FAFBF9; border: 1px solid var(--line2); border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; line-height: 1.6; }
+.chart-note { font-size: 11px; color: var(--ink2); text-align: center; margin-top: -4px; }
+.card-h :deep(.el-radio-button__inner) { font-size: 11px; padding: 5px 9px; }
+</style>
