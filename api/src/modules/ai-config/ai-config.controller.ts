@@ -146,7 +146,7 @@ export class AiConfigController {
       const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, body.scene)).limit(1);
       if (scene?.modelOverride) model = scene.modelOverride;
     }
-    // 模型名直接透传给网关：Aiporto 允许别名与厂商官方模型名相同，不再按前缀猜测「真实模型名」提前拦截。
+    // 模型名直接透传给网关：Aiporto 的模型名通常与厂商官方名相同，不再按前缀猜测「真实模型名」提前拦截。
     // 模型是否有效由网关实际响应判定；失败时在下方给出可操作的诊断提示。
     // 多轮对话：传入历史时原样转发（只保留 user/assistant），否则退回单轮 prompt。
     const messages = history.length
@@ -186,7 +186,7 @@ export class AiConfigController {
         if (res.status === 401 || /authentication|invalid.*key|unauthorized/i.test(err)) {
           const looksAiportoKey = /^sk-wb-/i.test(apiKey);
           if (/aiporto\.net/i.test(url) && !looksAiportoKey) {
-            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 Aiporto 领取 Key 并填入保存';
+            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 https://www.aiporto.net/workbench 模型配置页创建 Key 并填入保存';
           } else if (!/aiporto\.net/i.test(url) && looksAiportoKey) {
             hint = '；当前保存的 Key 是 Aiporto 格式（sk-wb- 开头），不能用于当前供应商。切换供应商后必须在「全局 API Key」框填入对应厂家的 Key 再保存——Key 框留空会沿用旧 Key';
           } else if (/\/api\/plan\//i.test(url) && !/^ak-/i.test(apiKey)) {
@@ -198,9 +198,9 @@ export class AiConfigController {
           }
         } else if (/aiporto\.net/i.test(url)) {
           if (res.status === 404 || /not found|no route/i.test(err)) {
-            hint = '；Aiporto 报 404/Not Found 说明这个模型名在网关没有对应路由：点「拉取可用模型」重新选，或到 https://www.aiporto.net/models 复制你账号可用的模型名重新保存';
+            hint = '；Aiporto 报 no route for model 说明这个模型名未配置或厂商密钥未就绪：到 https://www.aiporto.net/workbench 模型配置页一键复制模型名，或点「拉取可用模型」重新选后保存；仍失败请点「接入指南」联系运营方核查';
           } else if (upstream) {
-            hint = '；上游 502：系统已自动用兼容模式重试仍失败。ark-code-latest 是代码模型，不适合写文案，请点「拉取可用模型」换一个通用对话别名，或到 https://www.aiporto.net/models 复制别名重新保存；若全部别名都 502，联系 Aiporto 运营方核查通道';
+            hint = '；上游 502：系统已自动用兼容模式重试仍失败。到 https://www.aiporto.net/workbench 模型配置页换一个模型名重试（ark-code-latest 是代码模型，写文案请换通用对话模型）；若全部模型都 502，联系 Aiporto 运营方核查通道';
           }
         }
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
@@ -218,7 +218,7 @@ export class AiConfigController {
     }
   }
 
-  /** 拉取 OpenAI 兼容网关的可用模型名（Aiporto 允许别名与厂商官方名相同）。 */
+  /** 拉取 OpenAI 兼容网关的可用模型名（Aiporto 的模型名通常与厂商官方名相同）。 */
   @Post('models')
   @RequirePerm('system', PERM.EDIT)
   async models(@Req() req: Request, @Body() body: { which?: 'global' | 'personal'; apiKey?: string; baseUrl?: string }) {
@@ -230,7 +230,7 @@ export class AiConfigController {
     let apiKey = (body.apiKey || '').trim();
     if (!apiKey && cfg?.apiKeyEnc) { try { apiKey = decrypt(cfg.apiKeyEnc); } catch { /* 重新录入 */ } }
     if (!apiKey) throw new BadRequestException('请先保存 API Key 再拉取模型列表');
-    const base = (body.baseUrl || '').trim() || (cfg?.baseUrl || '') || 'https://gw.aiporto.net';
+    const base = (body.baseUrl || '').trim() || (cfg?.baseUrl || '') || 'https://gw.aiporto.net/v1';
     const url = openAiUrl(base, '/models');
     try {
       const res = await fetch(url, {
@@ -306,16 +306,16 @@ export class AiConfigController {
         if (res.status === 401 || /authentication|invalid.*key|unauthorized/i.test(err)) {
           const looksAiportoKey = /^sk-wb-/i.test(apiKey);
           if (/aiporto\.net/i.test(url) && !looksAiportoKey) {
-            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请填入 Aiporto 的 Key 并保存';
+            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 https://www.aiporto.net/workbench 模型配置页创建 Key 并填入保存';
           } else if (!/aiporto\.net/i.test(url) && looksAiportoKey) {
             hint = '；当前保存的 Key 是 Aiporto 格式（sk-wb- 开头），不能用于当前供应商。切换供应商后必须在「全局 API Key」框填入对应厂家的 Key 再保存——Key 框留空会沿用旧 Key';
           } else if (cfg.scope === 'user') {
             hint = '；当前用的是「个人自带 Key」（优先级高于全局）：它无效会顶住全局配置。到「AI 模型与密钥 → 个人自带密钥」点「清空个人 Key」改用全局，或填入正确的新 Key';
           } else {
-            hint = '；API Key 无效、已过期或余额不足，请到供应商控制台核对并重新填入';
+            hint = `；当前生效的这把 Key 本身无效/已过期/余额不足，请到 ${keyConsoleUrl(url)} 重新生成一把新 Key，填入「全局 API Key」保存后重试`;
           }
         } else if (upstream) {
-          hint = '；上游 502：已自动用兼容模式重试仍失败。ark-code-latest 是代码模型，请换通用对话别名；若全部别名都失败，联系供应商核查通道';
+          hint = '；上游 502：已自动用兼容模式重试仍失败。ark-code-latest 是代码模型，请换通用对话模型名；若全部模型都失败，联系供应商核查通道';
         }
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${testModel}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);
@@ -323,8 +323,9 @@ export class AiConfigController {
       const raw = await res.text();
       const parsed = parseAiResponse(raw);
       if (!parsed.content) {
-        throw new Error(`网关返回空内容：${raw.slice(0, 200)}【模型 ${testModel}】，请换一个模型别名再试`);
+        throw new Error(`网关返回空内容：${raw.slice(0, 200)}【模型 ${testModel}】，请换一个模型名再试`);
       }
+      // 仅作提示用，不拦截任何模型名：Aiporto 模型名按「模型配置」页原样填写即可。
       const codeLike = /code|coder|代码/i.test(testModel);
       const formatHint = parsed.format === 'text'
         ? '网关返回纯文本（非标准 JSON），系统已自动兼容，AI 助手可正常使用'
@@ -332,7 +333,7 @@ export class AiConfigController {
       return {
         ok: true, provider: cfg.provider, model: cfg.model, degraded, format: parsed.format,
         hint: codeLike
-          ? '当前是代码模型别名，写文案可能不稳定/效果差，建议换通用对话别名'
+          ? '当前是代码模型名，写文案可能不稳定/效果差，建议换通用对话模型名'
           : formatHint,
       };
     } catch (e: any) {

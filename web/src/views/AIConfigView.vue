@@ -13,11 +13,11 @@
       </div>
       <div v-if="isAiporto" class="aiporto-guide">
         <div class="ag-head"><b>🛳 Aiporto 智港 · 开通三步</b><span>一个 Key 接入多家大模型，统一额度与账单</span></div>
-        <div class="ag-links"><a href="https://www.aiporto.net/register" target="_blank" rel="noopener">① 免费注册 ↗</a><a href="https://www.aiporto.net/plans" target="_blank" rel="noopener">② 选择套餐 ↗</a><a href="https://www.aiporto.net/workbench" target="_blank" rel="noopener">③ 模型配置 / 创建Key ↗</a><a href="https://www.aiporto.net/models" target="_blank" rel="noopener">可用模型（复制别名）↗</a><a href="https://www.aiporto.net/orders" target="_blank" rel="noopener">订单领 Key ↗</a><a href="https://www.aiporto.net/docs" target="_blank" rel="noopener">接入指南 ↗</a></div>
-        <div class="ag-model"><span>模型名：</span><el-select v-model="global.model" filterable allow-create default-first-option placeholder="可从下拉选，也可直接输入模型名" style="width:280px" :disabled="!canEditGlobal"><el-option v-for="m in availableModels" :key="m" :label="m" :value="m" /></el-select><el-button size="small" :loading="modelsLoading" :disabled="!canEditGlobal" @click="loadModels">拉取可用模型</el-button><span class="mini-note" style="margin:0">Key 形如 sk-wb-xxx；模型名填「拉取可用模型」返回的名字即可。Aiporto 允许模型名与厂商官方名相同（如 deepseek-flash），按页面显示填写即可。</span></div>
+        <div class="ag-links"><a href="https://www.aiporto.net/register" target="_blank" rel="noopener">① 免费注册 ↗</a><a href="https://www.aiporto.net/plans" target="_blank" rel="noopener">② 选择套餐 ↗</a><a href="https://www.aiporto.net/workbench" target="_blank" rel="noopener">③ 模型配置 / 创建Key ↗</a><a href="https://www.aiporto.net/models" target="_blank" rel="noopener">可用模型（复制模型名）↗</a><a href="https://www.aiporto.net/orders" target="_blank" rel="noopener">订单领 Key ↗</a><a href="https://www.aiporto.net/docs" target="_blank" rel="noopener">接入指南 ↗</a></div>
+        <div class="ag-model"><span>模型名：</span><el-select v-model="global.model" filterable allow-create default-first-option placeholder="可从下拉选，也可直接输入模型名" style="width:280px" :disabled="!canEditGlobal"><el-option v-for="m in availableModels" :key="m" :label="m" :value="m" /></el-select><el-button size="small" :loading="modelsLoading" :disabled="!canEditGlobal" @click="loadModels">拉取可用模型</el-button><span class="mini-note" style="margin:0">Key 形如 sk-wb-xxx；模型名到「模型配置」页一键复制，通常就是 <code>deepseek-chat</code> 这类官方名，按页面显示原样填写即可。</span></div>
         <div class="ag-tip" :class="modelMsgType">{{ modelMsg }}</div>
-        <div class="mini-note" style="margin:6px 0 0">若报 <b>HTTP 502 upstream unavailable</b>：地址没问题，是 Aiporto 转发上游失败。点「拉取可用模型」换一个别名重试——<code>ark-code-latest</code> 是代码模型，做小红书文案/客服对话请选通用对话别名；所有别名都 502 就联系 Aiporto 运营方。</div>
-        <div class="mini-note" style="margin:6px 0 0">接口地址按官方指南填 <code>https://gw.aiporto.net</code>（或 <code>https://gw.aiporto.net/v1</code> 也可以）。<b>不要把 <code>/v1/models</code> 或 <code>/v1/chat/completions</code> 粘进来</b>——系统会自动纠正，但请以这里的写法为准。拉不到列表也能用：打开上面「<b>可用模型</b>」页，点击模型名复制，粘贴到模型框即可（支持手动输入）。</div>
+        <div class="mini-note" style="margin:6px 0 0">若报 <b>HTTP 502 upstream unavailable</b>：地址没问题，是 Aiporto 转发上游失败。到「模型配置」页换一个模型名重试——<code>ark-code-latest</code> 是代码模型，做小红书文案/客服对话请选通用对话模型；所有模型都 502 就联系 Aiporto 运营方。</div>
+        <div class="mini-note" style="margin:6px 0 0">接口地址按官方指南填 <code>https://gw.aiporto.net/v1</code>（<b>必须带 /v1</b>）。<b>不要把 <code>/v1/models</code> 或 <code>/v1/chat/completions</code> 粘进来</b>——系统会自动纠正，但请以这里的写法为准。拉不到列表也能用：打开「模型配置」页一键复制模型名，粘贴到模型框即可（支持手动输入）。</div>
       </div>
       <div v-if="effectiveKey" class="effective-key" :class="effectiveKey.source === 'personal' ? 'warn' : ''">
         <b>当前 AI 助手实际使用的密钥：{{ effectiveKey.source === 'personal' ? '个人自带 Key' : '全局 Key' }} <code>{{ effectiveKey.mask }}</code></b>
@@ -48,7 +48,7 @@ import { ElMessage } from 'element-plus';
 import { api } from '../api';
 
 const providers = [
-  { id: 'aiporto', name: 'Aiporto 智港', desc: '一个 Key 接入多家大模型 · 注册购买套餐后领取 Key 即可对接', base: 'https://gw.aiporto.net', model: '', tag: '推荐', color: '#12B39A',
+  { id: 'aiporto', name: 'Aiporto 智港', desc: '一个 Key 接入多家大模型 · 注册购买套餐后领取 Key 即可对接', base: 'https://gw.aiporto.net/v1', model: '', tag: '推荐', color: '#12B39A',
     links: [
       { label: '免费注册', href: 'https://www.aiporto.net/register' },
       { label: '选择套餐', href: 'https://www.aiporto.net/plans' },
@@ -125,12 +125,12 @@ function useProvider(p: any) {
   if (keyStale.value) {
     ElMessage({ message: `已切换到 ${p.name}，上方保存的 Key 属于上一家供应商，请在「全局 API Key」填入 ${p.name} 的 Key 再保存（留空会沿用旧 Key 导致 401）`, type: 'warning', duration: 10000 });
   } else if (p.id === 'aiporto') {
-    ElMessage({ message: 'Aiporto：先注册并购买套餐 → 订单领取 Key → 填入上方并保存 → 拉取可用模型即可对接', duration: 6000 });
+    ElMessage({ message: 'Aiporto：注册购买套餐 → 模型配置页创建 Key → 填入上方保存 → 拉取可用模型即可对接', duration: 6000 });
   } else {
     ElMessage.success(`已选用 ${p.name}，记得填 Key 并保存`);
   }
 }
-/** 用已保存的 Key 向网关查询可用模型名（Aiporto 允许别名与厂商官方名相同）。 */
+/** 用已保存的 Key 向网关查询可用模型名（Aiporto 的模型名通常与厂商官方名相同）。 */
 async function loadModels() {
   modelsLoading.value = true;
   modelMsg.value = '正在从 Aiporto 网关拉取可用模型…'; modelMsgType.value = '';
@@ -142,11 +142,11 @@ async function loadModels() {
       modelMsg.value = `✅ 已获取 ${availableModels.value.length} 个可用模型：${availableModels.value.slice(0, 8).join('、')}${availableModels.value.length > 8 ? ' …' : ''}。选一个后点「保存配置」。详情也可看「可用模型」页。`;
       modelMsgType.value = 'ok';
     } else {
-      modelMsg.value = `⚠️ ${data?.hint || '网关未返回可用模型'}。也可直接到「可用模型」页手动复制别名粘贴。`;
+      modelMsg.value = `⚠️ ${data?.hint || '网关未返回可用模型'}。也可直接到「模型配置」页一键复制模型名粘贴。`;
       modelMsgType.value = 'warn';
     }
   } catch (e: any) {
-    modelMsg.value = `❌ ${e?.message || '拉取模型列表失败'}。请检查 Key 是否正确、套餐是否生效；或到「可用模型」页手动复制别名。`;
+    modelMsg.value = `❌ ${e?.message || '拉取模型列表失败'}。请检查 Key 是否正确、套餐是否生效；或到「模型配置」页一键复制模型名。`;
     modelMsgType.value = 'err';
   }
   finally { modelsLoading.value = false; }

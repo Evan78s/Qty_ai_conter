@@ -14,7 +14,7 @@ export function buildChatMessages(system: string, messages: { role: string; cont
 
 /**
  * 解析 OpenAI 兼容网关的响应。
- * 部分网关（如 Aiporto 的某些模型别名）返回的是纯文本而非标准 JSON，
+ * 部分网关（如 Aiporto 的某些模型）返回的是纯文本而非标准 JSON，
  * 直接 res.json() 会抛 "Unexpected token ... is not valid JSON"。
  * 依次兼容：①标准 JSON ②SSE 流 data:{...} ③纯文本。
  */
