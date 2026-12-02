@@ -1,12 +1,13 @@
 <template>
   <div>
     <div class="page-head">
-      <div><div class="page-title">总览驾驶舱</div><div class="page-desc">{{ storeLabel }} · 数据来自「每日对账录入」的真实记录</div></div>
+      <div><div class="page-title">总览驾驶舱</div><div class="page-desc">{{ storeLabel }} · 汇总门店业绩/对账的真实记录</div></div>
       <div style="display:flex;gap:10px">
         <el-button @click="exportReport"><el-icon><Download /></el-icon>导出日报</el-button>
         <el-button type="primary" @click="openAi"><el-icon><Sparkles /></el-icon>AI 经营解读</el-button>
       </div>
     </div>
+    <div class="source-bar" :class="sourceOk ? 'ok' : 'warn'"><span class="dot"></span><span>{{ sourceText }}</span></div>
     <div class="grid g4">
       <div v-for="k in kpis" :key="k.lb" class="card kpi">
         <div class="top"><span class="lb">{{ k.lb }}</span><span class="ic">{{ k.ic }}</span></div>
@@ -29,7 +30,7 @@
     <div class="grid g2" style="margin-top:16px">
       <div class="card"><div class="card-h"><h3>对账记录（最近 {{ visibleReconciles.length }} 条）</h3></div><div class="card-b" style="padding:0">
         <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['日期','门店','营业额','字段数']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
-          <tr v-for="r in visibleReconciles" :key="r.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{r.payload?.date}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{storeNameOf(r.storeId)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{r.payload?.revenue||'—'}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{(r.payload?.fields||[]).length}}</td></tr>
+          <tr v-for="r in visibleReconciles" :key="r.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{r.payload?.date}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{storeNameOf(r.storeId)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{numOf(r,'总营业额')}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{(r.payload?.fields||[]).length}}</td></tr>
         </tbody></table>
         <div v-if="!visibleReconciles.length" style="padding:20px;text-align:center;color:var(--ink2)">暂无对账记录</div>
       </div></div>
@@ -60,12 +61,27 @@ const router = useRouter(); const app = useAppStore();
 const range = ref('7'); const aiOpen = ref(false); const aiLoading = ref(false); const aiResult = ref('');
 const reconciles = ref<any[]>([]);
 const queueCount = ref(0); const materialCount = ref(0); const postCount = ref(0);
+const remoteOk = ref(false); const remoteError = ref('');
+const sourceOk = computed(() => remoteOk.value && reconciles.value.length > 0);
+const sourceText = computed(() => {
+  if (remoteOk.value) return reconciles.value.length ? `数据源：飞书子表（${reconciles.value.length} 条）` : '数据源：飞书子表已连通，但暂无数据';
+  return `数据源：本地记录${remoteError.value ? '（飞书：' + remoteError.value.slice(0, 50) + '）' : ''}`;
+});
 const storeLabel = computed(() => app.currentStore === 'all' ? '全部门店' : app.stores.find(s=>s.id===app.currentStore)?.name || '全部门店');
 function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
 function fmt(n: number) { return n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n); }
+const FIELD_ALIAS: Record<string, string[]> = {
+  '总营业额': ['总营业额', '营业额', '营收', '业绩'],
+  '耗卡': ['耗卡', '耗卡金额', '耗卡合计'],
+  '充值': ['充值金额', '充值合计', '充值'],
+};
 function numOf(r: any, key: string) {
-  const f = (r.payload?.fields || []).find((x: any) => String(x.label).includes(key));
-  return f ? Number(String(f.value).replace(/,/g, '')) || 0 : 0;
+  const names = FIELD_ALIAS[key] || [key];
+  const fs = r.payload?.fields || [];
+  for (const n of names) { const f = fs.find((x: any) => String(x.label).trim() === n); if (f) return Number(String(f.value).replace(/[,，¥\s]/g, '')) || 0; }
+  for (const n of names) { const f = fs.find((x: any) => String(x.label).includes(n)); if (f) return Number(String(f.value).replace(/[,，¥\s]/g, '')) || 0; }
+  for (const n of names) { const v = r.payload?.[n]; if (v !== undefined && v !== null && v !== '') return Number(String(v).replace(/[,，¥\s]/g, '')) || 0; }
+  return 0;
 }
 
 const visibleReconciles = computed(() => {
@@ -120,11 +136,21 @@ watch(range, () => nextTick(renderTrend));
 watch(() => app.currentStore, () => nextTick(renderTrend));
 
 async function load() {
+  remoteOk.value = false; remoteError.value = '';
   try {
-    const [rec, q, mat, posts] = await Promise.all([
-      api.bizList('reconcile'), api.bizList('service_queue'), api.bizList('material'), api.bizList('social_post'),
+    // 业绩/对账数据优先读飞书（与店铺业绩看板同源），失败降级本地记录
+    try {
+      reconciles.value = await api.bizRemote('performance', app.currentStore);
+      remoteOk.value = true;
+    } catch (e: any) {
+      remoteError.value = e?.message || '飞书读取失败';
+      try { reconciles.value = await api.bizList('reconcile', app.currentStore); }
+      catch { reconciles.value = []; }
+    }
+    const [q, mat, posts] = await Promise.all([
+      api.bizList('service_queue'), api.bizList('material'), api.bizList('social_post'),
     ]);
-    reconciles.value = rec; queueCount.value = q.filter((x: any) => x.status !== 'done').length;
+    queueCount.value = q.filter((x: any) => x.status !== 'done').length;
     materialCount.value = mat.length; postCount.value = posts.length;
     await nextTick(); renderTrend();
   } catch (e: any) { ElMessage.error(e.message || '加载数据失败'); }
@@ -160,3 +186,9 @@ function exportReport() {
   ElMessage.success('已导出经营日报 CSV');
 }
 </script>
+<style scoped>
+.source-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 9px 12px; border-radius: 7px; margin-bottom: 14px; }
+.source-bar .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+.source-bar.ok { background: var(--green-l); color: #2E7D6B; } .source-bar.ok .dot { background: #2E7D6B; }
+.source-bar.warn { background: #FDF3E7; color: #9A6B12; } .source-bar.warn .dot { background: #D98A1F; }
+</style>

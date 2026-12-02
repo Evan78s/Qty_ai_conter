@@ -29,6 +29,55 @@ export class BizRemoteController {
     return { binding: hit, sid: '' };
   }
 
+  /**
+   * 数据源诊断：一次返回绑定、子表解析、字段、记录数、样本与真实错误。
+   * 任一环节失败都记进 errors 而不抛出，便于前端"照出"到底哪一步断了。
+   */
+  @Get('diagnose')
+  async diagnose(@Query('storeId') storeId?: string) {
+    const sid = !storeId || storeId === 'all' ? '' : String(storeId);
+    const rows = await db.select().from(schema.storeFeishuBindings);
+    const stores = await db.select().from(schema.stores);
+    const storeMap = new Map(stores.map((s) => [s.id, s.name]));
+    const mask = (t: string) => t ? `${t.slice(0, 6)}…${t.slice(-4)}` : '';
+    const bindings = rows.map((r) => ({
+      id: r.id, storeId: r.storeId, storeName: storeMap.get(r.storeId) || r.storeId,
+      appToken: mask(r.appToken), tableIds: this.feishu.tableIds(r), status: r.status, lastError: r.lastError || '',
+    }));
+    const errors: string[] = [];
+    const binding = sid ? rows.find((r) => r.storeId === sid) : rows.find((r) => r.status === 'active');
+    const result: any = { scope: sid || 'all(第一个启用绑定)', bindings, binding: null, performance: null, ledger: null, errors };
+    if (!binding) {
+      errors.push(sid ? `门店「${storeMap.get(sid) || sid}」尚未绑定飞书表格` : '尚无任何启用的飞书表格绑定');
+      return result;
+    }
+    result.binding = { storeId: binding.storeId, storeName: storeMap.get(binding.storeId) || binding.storeId, appToken: mask(binding.appToken), status: binding.status };
+    const inspect = async (label: string, resolve: () => Promise<string>) => {
+      try {
+        const tables = await this.feishu.listTables(binding);
+        let tableId: string;
+        try { tableId = await resolve(); }
+        catch (e: any) {
+          // 未配置且名称匹配失败：列出候选子表供选择，不直接判死
+          errors.push(`${label}：${e.message || '子表未配置/未匹配'}。可选子表：${tables.map((t) => t.name).join('、') || '无'}`);
+          return { tableId: '', tableName: '', fields: [], recordCount: 0, sample: [], candidateTables: tables };
+        }
+        const tableName = tables.find((t) => t.tableId === tableId)?.name || '';
+        const fields = await this.feishu.listFields(binding, tableId);
+        const records = await this.feishu.listRecords(binding, tableId, 5);
+        const sample = records.slice(0, 3).map((r: any) => r.fields || {});
+        const all = await this.feishu.listRecords(binding, tableId, 500);
+        return { tableId, tableName, fields, recordCount: all.length, sample, candidateTables: tables };
+      } catch (e: any) {
+        errors.push(`${label}：${e.message || '读取失败'}`);
+        return { tableId: '', tableName: '', fields: [], recordCount: 0, sample: [], candidateTables: [] };
+      }
+    };
+    result.performance = await inspect('店铺业绩', () => this.feishu.resolvePerformanceTable(binding));
+    result.ledger = await inspect('每日对账', () => this.feishu.resolveLedgerTable(binding));
+    return result;
+  }
+
   /** 按模块读取：type = performance(店铺业绩) / store(门店档案) / price(价目表)。 */
   @Get(':type')
   async read(@Req() req: Request, @Param('type') type: string, @Query('storeId') storeId?: string) {

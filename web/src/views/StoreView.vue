@@ -4,10 +4,15 @@
       <div><div class="page-title">店铺业绩看板</div><div class="page-desc">按绑定的飞书子表字段汇总，支持日 / 周 / 月切换</div></div>
       <div style="display:flex;gap:10px">
         <el-radio-group v-model="period"><el-radio-button value="day">日</el-radio-button><el-radio-button value="week">周</el-radio-button><el-radio-button value="month">月</el-radio-button></el-radio-group>
+        <el-button @click="openDiagnose"><el-icon><Tools /></el-icon>数据源诊断</el-button>
         <el-button type="primary" @click="openAi"><el-icon><Sparkles /></el-icon>AI 对账核对</el-button>
       </div>
     </div>
-    <div v-if="!filtered.length" style="margin-bottom:14px;padding:14px;background:var(--gold-l);border-radius:8px;font-size:13px;color:var(--ink2)">暂无业绩数据。先在「系统设置 → 门店表格绑定」把本店多维表格的「店铺业绩」子表选好，再到飞书填入数据，看板会自动汇总。</div>
+    <div class="source-bar" :class="sourceOk ? 'ok' : 'warn'">
+      <span class="dot"></span>
+      <span>{{ sourceText }}</span>
+      <el-button link type="primary" size="small" @click="openDiagnose" style="margin-left:auto">查看诊断</el-button>
+    </div>
     <div v-if="detected.length" class="field-hint">已识别字段：{{ detected.join('、') }}　<span v-if="missingHint">· {{ missingHint }}</span></div>
 
     <div class="grid g4">
@@ -51,11 +56,56 @@
       <div v-else style="background:var(--green-l);padding:14px;border-radius:10px;line-height:1.8;font-size:13px;white-space:pre-wrap">{{ aiResult || '点「开始核对」让 AI 检查近期对账记录的一致性。' }}</div>
       <template #footer><el-button @click="runAi" :loading="aiLoading">开始核对</el-button><el-button type="primary" @click="writeFeishu">确认写入飞书</el-button></template>
     </el-drawer>
+
+    <el-drawer v-model="diagOpen" title="数据源诊断" size="560px">
+      <div v-if="diagLoading" style="padding:32px;text-align:center;color:var(--ink2)">诊断中…</div>
+      <div v-else-if="diag">
+        <div class="diag-section">
+          <h4>① 门店表格绑定</h4>
+          <div v-if="!diag.bindings?.length" class="diag-bad">没有任何飞书表格绑定。请先到「系统设置 → 门店表格绑定」添加。</div>
+          <div v-for="b in diag.bindings" :key="b.id" class="diag-row">
+            <b>{{ b.storeName }}</b> · {{ b.appToken }} · 状态：{{ b.status }}
+            <div class="diag-sub">子表映射：{{ Object.keys(b.tableIds||{}).length ? b.tableIds : '（未单独选子表）' }}</div>
+            <div v-if="b.lastError" class="diag-bad">上次错误：{{ b.lastError }}</div>
+          </div>
+        </div>
+        <div class="diag-section">
+          <h4>② 店铺业绩子表</h4>
+          <template v-if="diag.performance">
+            <div :class="diag.performance.tableId ? 'diag-good' : 'diag-bad'">
+              {{ diag.performance.tableId ? `已选子表「${diag.performance.tableName}」(${diag.performance.tableId})` : '未解析到子表' }}
+            </div>
+            <div class="diag-sub">记录数：{{ diag.performance.recordCount }} 条</div>
+            <div class="diag-sub">字段：{{ (diag.performance.fields||[]).join('、') || '（无）' }}</div>
+            <div v-if="diag.performance.sample?.length" class="diag-sub">样本：{{ JSON.stringify(diag.performance.sample[0]).slice(0,240) }}</div>
+            <div v-if="diag.performance.candidateTables?.length" class="diag-sub">可选子表：{{ diag.performance.candidateTables.map((t:any)=>t.name).join('、') }}</div>
+          </template>
+        </div>
+        <div class="diag-section">
+          <h4>③ 每日对账子表</h4>
+          <template v-if="diag.ledger">
+            <div :class="diag.ledger.tableId ? 'diag-good' : 'diag-bad'">
+              {{ diag.ledger.tableId ? `已选子表「${diag.ledger.tableName}」(${diag.ledger.tableId})` : '未解析到子表' }}
+            </div>
+            <div class="diag-sub">记录数：{{ diag.ledger.recordCount }} 条 · 字段：{{ (diag.ledger.fields||[]).join('、') || '（无）' }}</div>
+          </template>
+        </div>
+        <div v-if="diag.errors?.length" class="diag-section">
+          <h4>④ 问题与建议</h4>
+          <div v-for="(e,i) in diag.errors" :key="i" class="diag-bad">{{ e }}</div>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="openDiagnose" :loading="diagLoading">重新诊断</el-button>
+        <el-button type="primary" @click="diagOpen=false">关闭</el-button>
+      </template>
+    </el-drawer>
   </div>
 </template>
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, nextTick } from 'vue';
 import { ElMessage } from 'element-plus';
+import { Tools } from '@element-plus/icons-vue';
 import { useAppStore } from '../stores/app';
 import { api } from '../api';
 import { useChart, axis } from '../composables';
@@ -64,6 +114,13 @@ const app = useAppStore();
 const period = ref('day'); const klineUnit = ref('week'); const metric = ref('revenue');
 const aiOpen = ref(false); const aiLoading = ref(false); const aiResult = ref('');
 const all = ref<any[]>([]);
+const remoteOk = ref(false); const remoteError = ref('');
+const diagOpen = ref(false); const diagLoading = ref(false); const diag = ref<any>(null);
+const sourceOk = computed(() => remoteOk.value && all.value.length > 0);
+const sourceText = computed(() => {
+  if (remoteOk.value) return all.value.length ? `数据源：飞书子表（${all.value.length} 条）` : '数据源：飞书子表已连通，但该子表暂无数据';
+  return `数据源：本地降级${remoteError.value ? '（' + remoteError.value.slice(0, 60) + '）' : ''}`;
+});
 
 // 字段别名：按精确优先、包含兜底匹配飞书子表列名。越具体的名字放越前。
 const F: Record<string, string[]> = {
@@ -235,11 +292,23 @@ function redrawAll() { nextTick(() => renders.forEach((r) => r())); }
 watch([period, klineUnit, metric, () => app.currentStore], redrawAll);
 
 async function load() {
+  remoteError.value = ''; remoteOk.value = false;
   try {
-    try { all.value = await api.bizRemote('performance', app.currentStore); }
-    catch { all.value = await api.bizList('reconcile', app.currentStore); }
-    redrawAll();
-  } catch (e: any) { ElMessage.error(e.message || '加载失败'); }
+    all.value = await api.bizRemote('performance', app.currentStore);
+    remoteOk.value = true;
+  } catch (e: any) {
+    remoteError.value = e?.message || '飞书读取失败';
+    // 降级到本地，但保留真实错误供诊断，不再静默吞掉
+    try { all.value = await api.bizList('reconcile', app.currentStore); }
+    catch { all.value = []; }
+  }
+  redrawAll();
+}
+async function openDiagnose() {
+  diagOpen.value = true; diagLoading.value = true; diag.value = null;
+  try { diag.value = await api.bizRemoteDiagnose(app.currentStore); }
+  catch (e: any) { ElMessage.error(e?.message || '诊断失败'); }
+  finally { diagLoading.value = false; }
 }
 onMounted(load);
 
@@ -272,4 +341,14 @@ async function writeFeishu() {
 .field-hint { font-size: 11px; color: var(--ink2); background: #FAFBF9; border: 1px solid var(--line2); border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; line-height: 1.6; }
 .chart-note { font-size: 11px; color: var(--ink2); text-align: center; margin-top: -4px; }
 .card-h :deep(.el-radio-button__inner) { font-size: 11px; padding: 5px 9px; }
+.source-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 9px 12px; border-radius: 7px; margin-bottom: 14px; }
+.source-bar .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; }
+.source-bar.ok { background: var(--green-l); color: #2E7D6B; } .source-bar.ok .dot { background: #2E7D6B; }
+.source-bar.warn { background: #FDF3E7; color: #9A6B12; } .source-bar.warn .dot { background: #D98A1F; }
+.diag-section { margin-bottom: 18px; }
+.diag-section h4 { font-size: 13px; margin: 0 0 8px; color: var(--ink); }
+.diag-row { font-size: 12px; padding: 8px 0; border-bottom: 1px solid var(--line2); line-height: 1.6; }
+.diag-sub { font-size: 11px; color: var(--ink2); line-height: 1.7; word-break: break-all; }
+.diag-good { font-size: 12px; color: #2E7D6B; background: var(--green-l); padding: 7px 10px; border-radius: 6px; margin-bottom: 6px; }
+.diag-bad { font-size: 12px; color: #B4472E; background: #FCEDE9; padding: 7px 10px; border-radius: 6px; margin-bottom: 6px; line-height: 1.6; }
 </style>
