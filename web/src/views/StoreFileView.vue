@@ -91,7 +91,11 @@ const firstStoreName = computed(() => app.stores.find((s: any) => s.id === app.c
 
 async function load() {
   try {
-    const [s, p] = await Promise.all([api.get('/stores'), api.bizList('price')]);
+    const [s, p] = await Promise.all([
+      api.get('/stores'),
+      // 价目表优先读该门店配置的飞书子表；未配置/失败时降级到本地
+      api.bizRemote('price', app.currentStore).catch(() => api.bizList('price', app.currentStore)),
+    ]);
     stores.value = Array.isArray(s) ? s : [];
     prices.value = p;
   } catch (e: any) { ElMessage.error(e.message || '加载失败'); }

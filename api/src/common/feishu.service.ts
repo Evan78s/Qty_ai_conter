@@ -114,19 +114,93 @@ export class FeishuService {
     return data.record?.record_id || '';
   }
 
+  /** 解析 table_ids JSON（配置内容坏掉时按空处理，不影响其它模块）。 */
+  tableIds(binding: any): Record<string, string> {
+    try { const o = JSON.parse(binding?.tableIds || '{}'); return o && typeof o === 'object' ? o : {}; }
+    catch { return {}; }
+  }
+
   /**
-   * 解析「门店每日台账」子表：优先后台配置 tableIds.ledger；
-   * 未配置则按名称自动匹配（门店每日台账 / 台账 / 对账）；再退回旧 reconciliation 映射。
+   * 按模块解析子表：后台单独配置优先 → 按名称自动匹配 → 兼容旧键。
+   * 三个业务模块各自独立配置、可随时更换，互不影响。
    */
+  async resolveTable(binding: any, key: string, label: string, nameKeywords: string[]): Promise<string> {
+    const ids = this.tableIds(binding);
+    if (ids[key]) return ids[key];
+    const tables = await this.listTables(binding);
+    for (const kw of nameKeywords) {
+      const hit = tables.find((t) => t.name.includes(kw));
+      if (hit) return hit.tableId;
+    }
+    throw new BadRequestException(`未找到「${label}」子表，请在「系统设置 → 门店表格绑定」中单独选择该模块的子表`);
+  }
+
+  /** 每日对账台账：兼容旧配置键 reconcile 与旧名称匹配。 */
   async resolveLedgerTable(binding: any): Promise<string> {
-    const ids = (() => { try { return JSON.parse(binding.tableIds || '{}'); } catch { return {}; } })();
+    const ids = this.tableIds(binding);
     if (ids.ledger) return ids.ledger;
     if (ids.reconcile) return ids.reconcile;
-    const tables = await this.listTables(binding);
-    const hit = tables.find((t) => t.name.includes('门店每日台账'))
-      || tables.find((t) => t.name.includes('台账'))
-      || tables.find((t) => t.name.includes('对账'));
-    if (hit) return hit.tableId;
-    throw new BadRequestException('未找到「门店每日台账」子表，请在「系统设置 → 门店表格绑定」中选择对账子表');
+    return this.resolveTable(binding, 'ledger', '门店每日台账', ['门店每日台账', '台账', '对账']);
+  }
+
+  /** 店铺业绩子表。 */
+  resolvePerformanceTable(binding: any): Promise<string> {
+    return this.resolveTable(binding, 'performance', '店铺业绩', ['店铺业绩', '每日业绩', '业绩']);
+  }
+
+  /** 门店档案子表（门店基础资料）。 */
+  resolveStoreTable(binding: any): Promise<string> {
+    return this.resolveTable(binding, 'store', '门店档案', ['门店档案', '门店资料', '门店信息']);
+  }
+
+  /**
+   * 把飞书多维表格的一行记录归一化成系统统一的 biz_records 形状，
+   * 这样前端各页面拿到的数据结构和本地记录一致，读取路径切换不影响页面。
+   */
+  normalizeRecord(rec: any, bizType: string, storeId: string): any {
+    const f = rec?.fields || {};
+    const get = (...keys: string[]) => {
+      for (const k of keys) if (f[k] !== undefined && f[k] !== null && f[k] !== '') return f[k];
+      return '';
+    };
+    const flat = (v: any): string => {
+      if (v === null || v === undefined) return '';
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v);
+      if (Array.isArray(v)) return v.map(flat).join('、');
+      if (typeof v === 'object') return String(v.text ?? v.value ?? v.name ?? JSON.stringify(v));
+      return String(v);
+    };
+    const reserved = ['日期', 'date', '门店', '备注', 'text', '核对结果', '状态'];
+    // 飞书单元格可能是富文本/多选数组，统一成 label/value 供前端图表与 KPI 使用
+    const fields = Object.entries(f)
+      .filter(([k]) => !reserved.includes(k))
+      .map(([label, value]) => ({ label, value: flat(value) }));
+    const date = flat(get('日期', 'date'));
+    const title = flat(get('门店', '项目名称', '名称', 'title'));
+    const payload: any = {
+      date,
+      fields,
+      text: flat(get('备注', 'text')),
+      result: flat(get('核对结果', '状态')) || '通过',
+      status: flat(get('状态')) || 'active',
+    };
+    for (const [k, v] of Object.entries(f)) payload[k] = flat(v);
+    // 价目表保留专题字段，页面可直接取 payload.category / price / cardPrice / duration
+    if (bizType === 'price') {
+      payload.category = flat(get('类别', 'category')) || '理疗';
+      payload.price = flat(get('售价', 'price'));
+      payload.cardPrice = flat(get('耗卡价', 'cardPrice'));
+      payload.duration = flat(get('时长', 'duration'));
+    }
+    if (bizType === 'store') {
+      payload.address = flat(get('地址', 'address'));
+      payload.managerName = flat(get('店长', 'managerName'));
+      payload.staffCount = flat(get('员工人数', '员工', 'staffCount'));
+    }
+    return {
+      id: rec?.record_id || '', storeId, bizType, title,
+      payload, status: payload.status,
+      createdAt: Date.now(), updatedAt: Date.now(), source: 'feishu',
+    };
   }
 }

@@ -115,7 +115,14 @@ useChart(projEl, () => {
 });
 watch([period, metric, () => app.currentStore], () => nextTick(rt));
 
-async function load() { try { all.value = await api.bizList('reconcile'); await nextTick(); rt(); } catch (e: any) { ElMessage.error(e.message || '加载失败'); } }
+async function load() {
+  try {
+    // 优先读该门店配置的飞书「店铺业绩」子表；未配置/读取失败时降级到本地对账记录
+    try { all.value = await api.bizRemote('performance', app.currentStore); }
+    catch { all.value = await api.bizList('reconcile', app.currentStore); }
+    await nextTick(); rt();
+  } catch (e: any) { ElMessage.error(e.message || '加载失败'); }
+}
 onMounted(load);
 
 function openAi() { aiOpen.value = true; }

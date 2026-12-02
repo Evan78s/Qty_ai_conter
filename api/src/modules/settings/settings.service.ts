@@ -8,6 +8,7 @@ import { newId } from '../../db/schema';
 import { eq, and } from 'drizzle-orm';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { AuditService, type AuditCtx } from '../../common/audit.service';
+import { FeishuService } from '../../common/feishu.service';
 import { getDbConfig, isInstalled } from '../../runtime-config';
 
 /** 子表默认键（前端展示/建模板用） */
@@ -15,7 +16,7 @@ export const BIZ_TABLES = ['performance', 'dsp', 'kb', 'replies', 'queue', 'soci
 
 @Injectable()
 export class SettingsService {
-  constructor(private readonly audit: AuditService) {}
+  constructor(private readonly audit: AuditService, private readonly feishu: FeishuService) {}
 
   private async requirePlatform(user: any) {
     if (!user?.isSuper) throw new ForbiddenException('仅公司总管理员可操作');
@@ -79,6 +80,16 @@ export class SettingsService {
   async listStores() {
     const rows = await db.select().from(schema.stores);
     return rows.map((s) => ({ id: s.id, name: s.name, status: s.status }));
+  }
+
+  /** 拉取某门店多维表格的全部子表，供后台逐模块下拉选择（不落库，仅读取）。 */
+  async listStoreTables(storeId: string) {
+    const sid = !storeId || storeId === 'all' ? '' : String(storeId);
+    const rows = await db.select().from(schema.storeFeishuBindings);
+    const binding = sid ? rows.find((r) => r.storeId === sid) : rows.find((r) => r.status === 'active');
+    if (!binding) throw new BadRequestException('该门店尚未绑定飞书多维表格，请先保存 app_token');
+    const tables = await this.feishu.listTables(binding);
+    return { ok: true, appToken: binding.appToken, tableIds: this.feishu.tableIds(binding), tables };
   }
 
   async saveBinding(body: {

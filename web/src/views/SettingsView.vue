@@ -211,13 +211,22 @@
         <el-form-item label="多维表格 app_token"><el-input v-model="bindForm.appToken" placeholder="bascnxxx" /></el-form-item>
         <el-form-item label="表格链接（可选，便于跳转）"><el-input v-model="bindForm.baseUrl" placeholder="https://xxx.feishu.cn/base/..." /></el-form-item>
         <el-form-item label="使用凭证"><el-select v-model="bindForm.credentialId" style="width:100%" clearable placeholder="公司默认"><el-option v-for="c in credentials" :key="c.id" :label="c.appId" :value="c.id" /></el-select></el-form-item>
-        <el-form-item label="对账子表（门店每日台账）">
-          <el-select v-model="bindForm.tableIds.ledger" style="width:100%" clearable filterable :loading="loadingLedger" @focus="loadLedgerTables" placeholder="默认自动匹配「门店每日台账」">
-            <el-option v-for="t in ledgerTables" :key="t.tableId" :label="t.name" :value="t.tableId" />
-          </el-select>
-          <div class="mini-note">留空时系统自动匹配名为「门店每日台账」的子表；每日对账的读取与写回都走这里。</div>
+        <el-form-item label="业务模块子表（各模块可单独选择、随时更换）">
+          <div class="subtable-box">
+            <div class="subtable-head">
+              <span class="mini-note">从该门店多维表格里拉取子表后逐个选；也可直接输入 table_id。留空则按名称自动匹配。</span>
+              <el-button size="small" text type="primary" :loading="loadingLedger" @click="loadLedgerTables">拉取子表</el-button>
+            </div>
+            <div v-for="m in coreModules" :key="m.key" class="subtable-row">
+              <div class="subtable-label"><b>{{ m.label }}</b><span>{{ m.desc }}</span></div>
+              <el-select v-model="bindForm.tableIds[m.key]" style="width:100%" clearable filterable allow-create default-first-option
+                :loading="loadingLedger" @focus="loadLedgerTables" :placeholder="m.placeholder">
+                <el-option v-for="t in ledgerTables" :key="t.tableId" :label="`${t.name}（${t.tableId}）`" :value="t.tableId" />
+              </el-select>
+            </div>
+          </div>
         </el-form-item>
-        <el-divider content-position="left">其它子表 table_id</el-divider>
+        <el-divider content-position="left">其它子表 table_id（选填）</el-divider>
         <div class="grid2">
           <el-form-item v-for="k in tableKeys" :key="k" :label="tableLabel(k)"><el-input v-model="bindForm.tableIds[k]" size="small" placeholder="tblxxx" /></el-form-item>
         </div>
@@ -251,8 +260,14 @@ const metaForm = reactive<any>({ accessToken: '', accountId: '', businessId: '',
 const metaInfo = ref<any>(null);
 const metaSaving = ref(false); const metaTesting = ref(false); const metaTestResult = ref<any>(null);
 
-const tableKeys = ['performance', 'dsp', 'kb', 'replies', 'queue', 'social', 'materials', 'push'];
-const tableLabel = (k: string) => ({ performance: '每日业绩', dsp: '投流洞察', kb: '客服知识库', replies: 'AI回复', queue: '待人工接待', social: '自媒体', materials: '素材', push: '推送配置' } as any)[k] || k;
+// 三个核心业务模块各自独立绑定子表，可单独选择/更换
+const coreModules = [
+  { key: 'performance', label: '店铺业绩看板', desc: '业绩/KPI 数据来源', placeholder: '默认自动匹配「店铺业绩」' },
+  { key: 'ledger', label: '每日对账录入', desc: '台账读取与写回', placeholder: '默认自动匹配「门店每日台账」' },
+  { key: 'price', label: '门店档案 · 价目表', desc: '项目价目与售价', placeholder: '默认自动匹配「项目价目表」' },
+];
+const tableKeys = ['dsp', 'kb', 'replies', 'queue', 'social', 'materials', 'push'];
+const tableLabel = (k: string) => ({ dsp: '投流洞察', kb: '客服知识库', replies: 'AI回复', queue: '待人工接待', social: '自媒体', materials: '素材', push: '推送配置' } as any)[k] || k;
 
 async function load() {
   loading.value = true;
@@ -319,12 +334,16 @@ const bindForm = reactive<any>({ id: '', storeId: '', appToken: '', baseUrl: '',
 const ledgerTables = ref<{ tableId: string; name: string }[]>([]);
 const loadingLedger = ref(false);
 async function loadLedgerTables() {
-  if (!bindForm.storeId || loadingLedger.value) return;
+  if (!bindForm.storeId || loadingLedger.value || ledgerTables.value.length) return;
   loadingLedger.value = true;
   try {
-    const data = await api.reconcileTables(bindForm.storeId);
+    const data = await api.storeTables(bindForm.storeId);
     ledgerTables.value = data.tables || [];
-    if (!bindForm.tableIds.ledger && data.suggestedId) bindForm.tableIds.ledger = data.suggestedId;
+    // 保留旧版自动建议：仅在对账子表为空时补上，其它模块留给各自名称匹配
+    if (!bindForm.tableIds.ledger) {
+      const hit = (data.tables || []).find((t: any) => t.name.includes('门店每日台账') || t.name.includes('台账') || t.name.includes('对账'));
+      if (hit) bindForm.tableIds.ledger = hit.tableId;
+    }
   } catch { ledgerTables.value = []; }
   finally { loadingLedger.value = false; }
 }
@@ -333,7 +352,8 @@ function openBinding(row?: any) {
   else Object.assign(bindForm, { id: '', storeId: '', appToken: '', baseUrl: '', credentialId: '', tableIds: {} });
   ledgerTables.value = [];
   bindDialog.value = true;
-  if (bindForm.storeId) loadLedgerTables();
+  // 已保存的绑定可直接拉取子表；新建绑定需先填 app_token 并保存后再回来选
+  if (bindForm.id && bindForm.storeId) loadLedgerTables();
 }
 async function saveBinding() {
   saving.value = true;
@@ -438,4 +458,11 @@ onUnmounted(stopPolling);
 .upgrade-progress p{margin:0 0 10px;font-size:13px;color:var(--ink,#1F2A26)}
 .upgrade-progress.error{background:#FDF3F0;border-color:#f0c4b8}
 .upgrade-log{background:#1F2A26;color:#D6E4DE;padding:14px;border-radius:8px;font-size:12px;line-height:1.6;max-height:440px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:0}
+.subtable-box{width:100%;border:1px solid var(--line2,#e8ece9);border-radius:10px;padding:12px;background:var(--panel2,#F7F9F7)}
+.subtable-head{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:10px}
+.subtable-head .mini-note{flex:1;line-height:1.6}
+.subtable-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px dashed var(--line2,#e8ece9)}
+.subtable-label{width:150px;flex-shrink:0;display:flex;flex-direction:column;gap:2px}
+.subtable-label b{font-size:13px;color:var(--ink,#1F2A26)}
+.subtable-label span{font-size:11px;color:var(--ink2,#6B7B74)}
 </style>

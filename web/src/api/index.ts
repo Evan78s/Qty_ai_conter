@@ -219,6 +219,9 @@ export const api = {
   metaCampaigns: (body: { since?: string; until?: string } = {}) => raw('/meta/campaigns', { method: 'POST', body: JSON.stringify(body) }),
   metaImportCsv: (body: { csv: string; exchangeRate?: number }) => raw('/meta/import', { method: 'POST', body: JSON.stringify(body) }),
   // 每日对账：飞书「门店每日台账」+ Agent 核对
+  // 门店表格子表：后台逐模块选择 + 业务按模块直读飞书
+  storeTables: (storeId = 'all') => raw(`/settings/store-tables?storeId=${encodeURIComponent(storeId)}`),
+  bizRemote: (type: string, storeId = 'all') => raw(`/biz-remote/${type}?storeId=${encodeURIComponent(storeId)}`),
   reconcileTables: (storeId = 'all') => raw(`/reconcile/tables?storeId=${encodeURIComponent(storeId)}`),
   reconcileRemote: (storeId = 'all') => raw(`/reconcile/remote?storeId=${encodeURIComponent(storeId)}`),
   reconcileAgent: (body: { storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string }) => raw('/reconcile/agent', { method: 'POST', body: JSON.stringify(body) }),

@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Delete, Body, Param, Req, UseGuards, HttpCode } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Body, Param, Query, Req, UseGuards, HttpCode } from '@nestjs/common';
 import { Request } from 'express';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { SettingsService } from './settings.service';
@@ -36,6 +36,10 @@ export class SettingsController {
 
   @Get('stores')
   listStores(@Req() req: Request) { return this.settings.listStores(); }
+
+  /** 拉取门店多维表格的子表列表，后台逐模块选择绑定用。 */
+  @Get('store-tables')
+  listStoreTables(@Query('storeId') storeId?: string) { return this.settings.listStoreTables(storeId || ''); }
 
   @Post('bindings')
   @HttpCode(200)
