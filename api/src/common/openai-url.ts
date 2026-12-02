@@ -30,6 +30,7 @@ export function openAiUrl(baseUrl: string, path: '/chat/completions' | '/models'
 export function keyConsoleUrl(url: string): string {
   if (/aiporto\.net/i.test(url)) return 'https://www.aiporto.net/orders';
   if (/deepseek\.com/i.test(url)) return 'https://platform.deepseek.com/api_keys';
+  if (/\/api\/plan\//i.test(url)) return 'https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan';
   if (/volces\.com|volcengine/i.test(url)) return 'https://console.volcengine.com/ark';
   if (/dashscope|aliyuncs\.com/i.test(url)) return 'https://dashscope.console.aliyun.com/apiKey';
   return '供应商控制台';

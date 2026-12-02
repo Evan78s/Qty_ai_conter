@@ -189,6 +189,8 @@ export class AiConfigController {
             hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 Aiporto 领取 Key 并填入保存';
           } else if (!/aiporto\.net/i.test(url) && looksAiportoKey) {
             hint = '；当前保存的 Key 是 Aiporto 格式（sk-wb- 开头），不能用于当前供应商。切换供应商后必须在「全局 API Key」框填入对应厂家的 Key 再保存——Key 框留空会沿用旧 Key';
+          } else if (/\/api\/plan\//i.test(url) && !/^ak-/i.test(apiKey)) {
+            hint = '；方舟 Agent Plan 必须用订阅页的「专属 API Key」（ak- 开头），不能用普通方舟 API Key。到 https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan 领取后重新填入。若已用 ak- Key，请检查套餐是否生效、模型名是否为本套餐支持（如 doubao-seed-2.1-pro）';
           } else if (cfg.scope === 'user') {
             hint = '；当前用的是「个人自带 Key」（优先级高于全局）：它无效会顶住全局配置。到「AI 模型与密钥 → 个人自带密钥」点「清空个人 Key」改用全局，或填入正确的新 Key';
           } else {

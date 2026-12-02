@@ -27,7 +27,7 @@
       <div style="display:flex;gap:8px;align-items:center"><el-button size="small" :loading="testing" @click="test('global')">测试连接</el-button><span class="mini-note" style="margin:0">Key 以 AES-256-GCM 加密存储，前端仅显示掩码。</span></div>
     </div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>模型供应商接入</h3><span class="page-desc">OpenAI 兼容统一适配器 · 选「配置」会填入下方默认供应商</span></div><div class="card-b"><div class="grid g2">
-      <div v-for="p in providers" :key="p.id" style="border:1px solid var(--line);border-radius:10px;padding:14px"><div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><span style="width:10px;height:10px;border-radius:50%" :style="{background:p.color}"></span><b>{{p.name}}</b><span v-if="p.tag" class="tag g">{{p.tag}}</span></div><div style="font-size:12px;color:var(--ink2);line-height:1.9"><div>{{p.desc}}</div><div style="font-family:monospace;font-size:11px;color:var(--ink3)">{{p.base}}</div><div>模型：{{p.model || '保存 Key 后点「拉取可用模型」获取'}}</div></div><div v-if="p.links" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"><a v-for="l in p.links" :key="l.label" :href="l.href" target="_blank" rel="noopener" class="provider-link">{{l.label}} ↗</a></div><div style="margin-top:10px;display:flex;gap:8px"><el-button size="small" :disabled="!canEditGlobal" @click="useProvider(p)">选用此供应商</el-button></div></div>
+      <div v-for="p in providers" :key="p.id" style="border:1px solid var(--line);border-radius:10px;padding:14px"><div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><span style="width:10px;height:10px;border-radius:50%" :style="{background:p.color}"></span><b>{{p.name}}</b><span v-if="p.tag" class="tag g">{{p.tag}}</span></div><div style="font-size:12px;color:var(--ink2);line-height:1.9"><div>{{p.desc}}</div><div style="font-family:monospace;font-size:11px;color:var(--ink3)">{{p.base}}</div><div>模型：{{p.model || '保存 Key 后点「拉取可用模型」获取'}}</div></div><div v-if="p.note" class="mini-note" style="margin-top:8px">{{p.note}}</div><div v-if="p.links" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px"><a v-for="l in p.links" :key="l.label" :href="l.href" target="_blank" rel="noopener" class="provider-link">{{l.label}} ↗</a></div><div style="margin-top:10px;display:flex;gap:8px"><el-button size="small" :disabled="!canEditGlobal" @click="useProvider(p)">选用此供应商</el-button></div></div>
     </div></div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>场景模型绑定</h3></div><div class="card-b" style="padding:0">
       <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['使用场景','当前模型','温度','状态','操作']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
@@ -58,8 +58,12 @@ const providers = [
       { label: '接入指南', href: 'https://www.aiporto.net/docs' },
     ] },
   { id: 'deepseek', name: 'DeepSeek', desc: '默认模型 · OpenAI 兼容', base: 'https://api.deepseek.com', model: 'deepseek-chat', tag: '', color: '#4A6CF7' },
-  { id: 'arkplan', name: '方舟 Agent Plan', desc: '订阅制 AFP · 含多模态/视频', base: 'https://ark.cn-beijing.volces.com/api/plan/v3', model: 'doubao-seed-2.0-pro', tag: '', color: '#E8582F' },
-  { id: 'ark', name: '方舟 Ark（按量）', desc: '独立端点 · 接入点 ep-xxx', base: 'https://ark.cn-beijing.volces.com/api/v3', model: 'ep-2026xxxx', tag: '', color: '#E88A2F' },
+  { id: 'arkplan', name: '方舟 Agent Plan', desc: '订阅制 AFP · 含多模态/视频', base: 'https://ark.cn-beijing.volces.com/api/plan/v3', model: 'doubao-seed-2.1-pro', tag: '', color: '#E8582F',
+    note: '⚠ Key 必须用 Agent Plan 订阅页的「专属 API Key」（ak- 开头），不能用普通方舟 API Key；模型名按你订阅的套餐选，官方无 doubao-seed-2.0-pro。',
+    links: [{ label: '订阅/领专属Key', href: 'https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan' }, { label: '支持模型列表', href: 'https://console.volcengine.com/ark/region:cn-beijing/docs/agent-plan-personal-plan-overview#supported-models-harness' }] },
+  { id: 'ark', name: '方舟 Ark（按量）', desc: '独立端点 · 接入点 ep-xxx', base: 'https://ark.cn-beijing.volces.com/api/v3', model: 'ep-2026xxxx', tag: '', color: '#E88A2F',
+    note: '用方舟控制台的普通 API Key，模型填你创建的接入点 ID（ep- 开头）。与 Agent Plan 专属 Key 不通用。',
+    links: [{ label: '方舟控制台', href: 'https://console.volcengine.com/ark' }] },
   { id: 'bailian', name: '阿里百炼', desc: 'DashScope 兼容模式', base: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', tag: '', color: '#627EF6' },
   { id: 'custom', name: '自定义接口', desc: '通用 OpenAI 兼容端点', base: 'https://your-api.com/v1', model: 'custom-model', tag: '', color: '#8A97A2' },
 ];
