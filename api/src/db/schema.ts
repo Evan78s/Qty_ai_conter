@@ -237,8 +237,32 @@ export const bizRecords = mysqlTable('biz_records', {
   byTenant: index('idx_biz_tenant').on(t.tenantId),
 }));
 
+/* ---------- AI 助手会话（每个用户独立，存服务器 MySQL） ---------- */
+/** 会话：按 user_id 严格隔离，每个登录用户只能看到自己的会话。 */
+export const aiConversations = mysqlTable('ai_conversations', {
+  id: id('id'),
+  tenantId: tenantId(),
+  userId: varchar('user_id', { length: 36 }).notNull(),
+  title: varchar('title', { length: 128 }).notNull().default('新对话'),
+  model: varchar('model', { length: 64 }).notNull().default(''),
+  createdAt: createdAt(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+}, (t) => ({ byUser: index('idx_aiconv_user').on(t.userId, t.updatedAt) }));
+
+/** 消息：挂在会话下，role = user / assistant / error。 */
+export const aiMessages = mysqlTable('ai_messages', {
+  id: id('id'),
+  tenantId: tenantId(),
+  conversationId: varchar('conversation_id', { length: 36 }).notNull(),
+  userId: varchar('user_id', { length: 36 }).notNull(),
+  role: varchar('role', { length: 16 }).notNull(),
+  content: text('content'),
+  model: varchar('model', { length: 64 }).notNull().default(''),
+  createdAt: createdAt(),
+}, (t) => ({ byConv: index('idx_aimsg_conv').on(t.conversationId, t.createdAt) }));
+
 export const schema = {
   tenants, roles, stores, users, userStores, sessions,
   aiConfigs, aiScenes, integrations, platformSettings, storeFeishuBindings, syncMappings, auditLogs,
-  bizRecords,
+  bizRecords, aiConversations, aiMessages,
 };

@@ -186,6 +186,28 @@ export const DDL: string[] = [
     INDEX idx_biz_type_store (biz_type, store_id),
     INDEX idx_biz_tenant (tenant_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // AI 助手会话：每个登录用户独立保存对话，按 user_id 隔离。
+  `CREATE TABLE IF NOT EXISTS ai_conversations (
+    id VARCHAR(36) PRIMARY KEY,
+    tenant_id VARCHAR(36) NULL,
+    user_id VARCHAR(36) NOT NULL,
+    title VARCHAR(128) NOT NULL DEFAULT '新对话',
+    model VARCHAR(64) NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    INDEX idx_aiconv_user (user_id, updated_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  `CREATE TABLE IF NOT EXISTS ai_messages (
+    id VARCHAR(36) PRIMARY KEY,
+    tenant_id VARCHAR(36) NULL,
+    conversation_id VARCHAR(36) NOT NULL,
+    user_id VARCHAR(36) NOT NULL,
+    role VARCHAR(16) NOT NULL,
+    content TEXT NULL,
+    model VARCHAR(64) NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL,
+    INDEX idx_aimsg_conv (conversation_id, created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
 /**

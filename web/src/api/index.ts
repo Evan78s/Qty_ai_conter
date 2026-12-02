@@ -53,6 +53,11 @@ function demoResponse(path: string, method: string): any {
   if (path.includes('/users')) return [];
   if (path.includes('/audit')) return [];
   if (path.includes('/biz/')) return isGet ? [] : { ok: true, id: 'demo' };
+  if (path.includes('/ai-assistant/conversations')) {
+    if (isGet && /\/messages$/.test(path)) return [];
+    if (isGet) return [];
+    return { ok: true, id: 'demo', count: 1 };
+  }
   return { ok: true };
 }
 
@@ -210,6 +215,13 @@ export const api = {
     prompt?: string; system?: string; scene?: string; preferGlobal?: boolean;
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) => raw('/ai-config/chat', { method: 'POST', body: JSON.stringify(body) }),
+  // AI 助手会话（每个用户独立保存在服务器）
+  aiConversations: () => raw('/ai-assistant/conversations'),
+  aiConversationCreate: (body: { title?: string; firstMessage?: string; model?: string } = {}) => raw('/ai-assistant/conversations', { method: 'POST', body: JSON.stringify(body) }),
+  aiConversationRename: (id: string, title: string) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
+  aiConversationDelete: (id: string) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  aiMessages: (id: string) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}/messages`),
+  aiMessagesAppend: (id: string, messages: { role: 'user' | 'assistant' | 'error'; content: string; model?: string }[]) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}/messages`, { method: 'POST', body: JSON.stringify({ messages }) }),
   // Meta 投流：Graph API 同步 + CSV 导入
   metaConfig: () => raw('/meta/config'),
   saveMetaConfig: (body: any) => raw('/meta/config', { method: 'POST', body: JSON.stringify(body) }),

@@ -80,7 +80,7 @@
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { Menu, Bell, Grid, Shop, Document, DataAnalysis, Headset, VideoCamera, MagicStick, Lock, Setting, Connection, Phone, Files } from '@element-plus/icons-vue';
+import { Menu, Bell, Grid, ChatDotRound, Shop, Document, DataAnalysis, Headset, VideoCamera, MagicStick, Lock, Setting, Connection, Phone, Files } from '@element-plus/icons-vue';
 import { useAppStore } from './stores/app';
 import { api } from './api';
 import { APP_VERSION, APP_EDITION, APP_AUTHOR } from './version';
@@ -92,7 +92,10 @@ const app = useAppStore();
 const sideOpen = ref(false);
 
 const navGroups = [
-  { title: '工作台', items: [{ label: '总览驾驶舱', path: '/', icon: Grid, mod: 'overview' }] },
+  { title: '工作台', items: [
+    { label: '总览驾驶舱', path: '/', icon: Grid, mod: 'overview' },
+    { label: 'AI 助手', path: '/ai-assistant', icon: ChatDotRound, mod: '' },
+  ]},
   { title: '店铺管理', items: [
     { label: '店铺业绩看板', path: '/store', icon: Shop, mod: 'store' },
     { label: '每日对账录入', path: '/reconcile', icon: Document, mod: 'reconcile' },
@@ -116,7 +119,7 @@ const navGroups = [
 ];
 
 const titles: Record<string, string> = {
-  overview: '总览驾驶舱', store: '店铺业绩看板', reconcile: '每日对账录入', storefile: '门店档案',
+  overview: '总览驾驶舱', 'ai-assistant': 'AI 助手', store: '店铺业绩看板', reconcile: '每日对账录入', storefile: '门店档案',
   ads: '境外推广看板', service: 'AI 客服接待管理', adsaccount: '投流账户管理',
   social: '自媒体 AI 工作台', material: '素材生成工坊', permission: '权限管理',
   aiconfig: 'AI 模型与密钥', miniapp: '小程序预览', settings: '系统设置', setup: '系统初始化',
