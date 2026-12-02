@@ -1,29 +1,48 @@
 /** OpenAI 兼容调用的兼容层：请求体降级 + 响应体读取/解压 + 多格式解析。 */
 import * as zlib from 'zlib';
+import { decompress as fzstdDecompress } from 'fzstd';
 
 /**
  * 从 fetch Response 读取文本，兼容网关返回但未被自动解压的压缩内容。
  * 部分 OpenAI 兼容网关用 zstd/gzip 压缩响应却没有正确声明 Content-Encoding，
  * 或声明了但运行时不自动解压；直接 res.text() 会把二进制当 UTF-8 解出乱码。
- * 这里读原始字节，按魔数解压（最多两层）后再解码。
+ *
+ * zstd 必须特别处理：Node 内置 zlib.zstdDecompressSync 仅 22.15+ 才有，
+ * 服务器若是 Node 20 就取不到该函数，旧实现只能把 zstd 字节当文本 → 乱码。
+ * 这里用纯 JS 的 fzstd 兜底，解压能力不再依赖 Node 版本。
+ * 读原始字节按魔数解压（最多三层），魔数没命中再按 Content-Encoding 兜底。
  */
 export async function readAiText(res: any): Promise<string> {
   const buf = Buffer.from(await res.arrayBuffer());
   let data = buf;
-  for (let i = 0; i < 2; i++) {
+  const enc = String(res?.headers?.get?.('content-encoding') || '').toLowerCase();
+  for (let i = 0; i < 3; i++) {
     const m = data.subarray(0, 4);
     let next: Buffer | null = null;
-    try {
-      if (m[0] === 0x1f && m[1] === 0x8b) next = zlib.gunzipSync(data);
-      else if (m[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(m[1])) next = zlib.inflateSync(data);
-      else if (m[0] === 0x28 && m[1] === 0xb5 && m[2] === 0x2f && m[3] === 0xfd) {
-        const zstd = (zlib as any).zstdDecompressSync;
-        if (typeof zstd === 'function') next = zstd(data);
-      } else if (i === 0 && /(?:^|\s)br(?:\s|$)/i.test(String(res?.headers?.get?.('content-encoding') || ''))) {
-        next = zlib.brotliDecompressSync(data);
+    // ① 魔数识别：网关常常不声明 Content-Encoding，只能靠字节头判断
+    if (m[0] === 0x1f && m[1] === 0x8b) {
+      try { next = zlib.gunzipSync(data); } catch { /* 交给下方兜底 */ }
+    } else if (m[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(m[1])) {
+      try { next = zlib.inflateSync(data); } catch { /* 交给下方兜底 */ }
+    } else if (m[0] === 0x28 && m[1] === 0xb5 && m[2] === 0x2f && m[3] === 0xfd) {
+      // zstd 帧魔数：先走 Node 原生（快），失败或版本不支持时用纯 JS fzstd
+      const native = (zlib as any).zstdDecompressSync;
+      try {
+        if (typeof native === 'function') next = Buffer.from(native(data));
+      } catch { /* 原生失败，回退纯 JS */ }
+      if (!next) {
+        try { next = Buffer.from(fzstdDecompress(data)); } catch { /* 仍失败则按原字节解码，由上层报错 */ }
       }
-    } catch { /* 解压失败则按原字节解码，后续由 parseAiResponse 兜底 */ }
-    if (!next || next.length === data.length && next.equals(data)) break;
+    }
+    // ② 魔数没命中但响应头声明了压缩，按头再试（兼容声明不规范但数据正常的网关）
+    if (!next) {
+      try {
+        if (/(?:^|[\s,])gzip(?:[\s,]|$)/.test(enc)) next = zlib.gunzipSync(data);
+        else if (/(?:^|[\s,])br(?:[\s,]|$)/.test(enc)) next = zlib.brotliDecompressSync(data);
+        else if (/(?:^|[\s,])deflate(?:[\s,]|$)/.test(enc)) next = zlib.inflateSync(data);
+      } catch { /* 解压失败按原字节解码 */ }
+    }
+    if (!next || (next.length === data.length && next.equals(data))) break;
     data = next;
   }
   return data.toString('utf8');

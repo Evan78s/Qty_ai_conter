@@ -168,7 +168,9 @@ export class AiConfigController {
         degraded = attempt === 1;
         res = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          // 显式要求网关回明文：Aiporto 部分模型会返回 zstd 字节却不声明编码，
+          // 从源头禁压缩可绕开；网关若无视此头，readAiText 仍能按魔数解压。
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
           body: JSON.stringify({
             model,
             stream: true,
@@ -213,9 +215,9 @@ export class AiConfigController {
       const parsed = parseAiResponse(raw);
       if (!parsed.content) {
         const detail = looksLikeGarbage(raw)
-          ? '网关返回压缩/二进制内容且无法解压'
+          ? '网关返回的仍是二进制/乱码内容（系统已尝试 gzip/zstd/deflate/brotli 自动解压）'
           : `网关返回空内容（格式 ${parsed.format}）：${raw.slice(0, 120)}`;
-        throw new Error(`${detail}【请求地址 ${url}，模型 ${model}】。请到「模型配置」页换一个通用对话模型名，或联系 Aiporto 运营方核查该模型的响应格式`);
+        throw new Error(`${detail}【请求地址 ${url}，模型 ${model}】。该模型通道返回格式异常，请到「模型配置」页换一个通用对话模型名（如 deepseek-chat / ark-code-latest），或联系供应商核查该模型的响应格式`);
       }
       await this.audit.log('AI 内容生成', 'social', { userId: user.id, ip: req.ip });
       return { ok: true, content: parsed.content, model, degraded, format: parsed.format };
@@ -240,7 +242,7 @@ export class AiConfigController {
     const url = openAiUrl(base, '/models');
     try {
       const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${apiKey}` },
+        headers: { Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
         signal: AbortSignal.timeout(15000),
       } as any);
       const text = await readAiText(res);
@@ -293,7 +295,9 @@ export class AiConfigController {
         degraded = attempt === 1;
         res = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          // 显式要求网关回明文：Aiporto 部分模型会返回 zstd 字节却不声明编码，
+          // 从源头禁压缩可绕开；网关若无视此头，readAiText 仍能按魔数解压。
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
           body: JSON.stringify({
             model: testModel,
             stream: true,
@@ -331,9 +335,9 @@ export class AiConfigController {
       const parsed = parseAiResponse(raw);
       if (!parsed.content) {
         const detail = looksLikeGarbage(raw)
-          ? '网关返回压缩/二进制内容且无法解压'
+          ? '网关返回的仍是二进制/乱码内容（系统已尝试 gzip/zstd/deflate/brotli 自动解压）'
           : `网关返回空内容：${raw.slice(0, 120)}`;
-        throw new Error(`${detail}【模型 ${testModel}】，请到「模型配置」页换一个通用对话模型名再试`);
+        throw new Error(`${detail}【模型 ${testModel}】，该模型通道返回格式异常，请到「模型配置」页换一个通用对话模型名再试`);
       }
       // 仅作提示用，不拦截任何模型名：Aiporto 模型名按「模型配置」页原样填写即可。
       const codeLike = /code|coder|代码/i.test(testModel);

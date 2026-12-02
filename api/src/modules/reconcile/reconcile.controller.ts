@@ -99,7 +99,8 @@ export class ReconcileController {
       for (let attempt = 0; attempt < 2; attempt++) {
         res = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+          // 与 AI 助手一致：要求网关回明文，避免网关压缩/二进制字节被误当文本
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
           body: JSON.stringify({
             model,
             stream: true,
@@ -116,7 +117,7 @@ export class ReconcileController {
       const parsed = parseAiResponse(raw);
       if (!res.ok) throw new Error(`HTTP ${res.status} ${errText || raw.slice(0, 120)}`);
       const content = parsed.content || (looksLikeGarbage(raw)
-        ? '（网关返回压缩/二进制内容且无法解压，请换通用对话模型名或联系供应商）'
+        ? '（网关返回二进制/乱码内容，已尝试 gzip/zstd/deflate/brotli 自动解压；请换通用对话模型名或联系供应商核查该模型的响应格式）'
         : '（模型未返回内容）');
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
       return { ok: true, content, model };
