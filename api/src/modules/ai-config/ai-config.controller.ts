@@ -203,7 +203,7 @@ export class AiConfigController {
           if (res.status === 404 || /not found|no route/i.test(err)) {
             hint = '；Aiporto 报 no route for model 说明这个模型名未配置或厂商密钥未就绪：到 https://www.aiporto.net/workbench 模型配置页一键复制模型名，或点「拉取可用模型」重新选后保存；仍失败请点「接入指南」联系运营方核查';
           } else if (upstream) {
-            hint = '；上游 502：多数是网关等待上游响应超时，不是你的 Key 或模型名填错。系统已改用流式请求重试；若仍失败，到 https://www.aiporto.net/workbench 换一个模型名（ark-code-latest 是带推理的代码模型，写文案建议换通用对话模型），或联系运营方把 UPSTREAM_HEADER_TIMEOUT 调到 120s 后 force-recreate 网关';
+            hint = '；上游 502：网关没拿到上游的有效响应（通道不可达、长时间挂起或上游密钥失效），不是你的 Key 或模型名填错，系统已自动重试一次。请让 Aiporto 运营方更新网关到最新版（已内置非流式自动流式桥接）、检查 .env 是否残留 UPSTREAM_HEADER_TIMEOUT=15s 旧值，并用后台「测试连接」核查该模型通道的地址、密钥与配额；若返回 401 则是上游 Key 失效需更换';
           }
         }
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
@@ -319,7 +319,7 @@ export class AiConfigController {
             hint = `；当前生效的这把 Key 本身无效/已过期/余额不足，请到 ${keyConsoleUrl(url)} 重新生成一把新 Key，填入「全局 API Key」保存后重试`;
           }
         } else if (upstream) {
-          hint = '；上游 502：多为等待上游响应超时。系统已改用流式请求重试；仍失败请换一个模型名（ark-code-latest 是带推理的代码模型），或联系运营方调大网关 UPSTREAM_HEADER_TIMEOUT';
+          hint = '；上游 502：网关没拿到上游的有效响应，不是地址或 Key 填错，系统已自动重试一次。请让 Aiporto 运营方更新网关到最新版并核查该模型通道的上游地址、密钥与配额；若返回 401 则是上游 Key 失效需更换';
         }
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${testModel}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);
