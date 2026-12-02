@@ -1,8 +1,8 @@
 /** OpenAI 兼容调用的兼容层：请求体降级 + 响应体多格式解析。 */
 
 /**
- * 构造 chat 消息。部分网关/代码模型通道不接受 system role，会直接回 502。
- * 兼容模式（degrade=true）把系统提示词并入首条 user 消息，并显式给 max_tokens。
+ * 构造 chat 消息。兼容模式（degrade=true）把系统提示词并入首条 user 消息，
+ * 并显式给 max_tokens，用于上游对 system role 或默认参数不兼容的场景。
  */
 export function buildChatMessages(system: string, messages: { role: string; content: string }[], degrade: boolean) {
   const sys = (system || '').trim();

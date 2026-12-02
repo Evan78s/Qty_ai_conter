@@ -157,7 +157,9 @@ export class AiConfigController {
     if (!messages.length) throw new BadRequestException('对话内容不能为空');
     try {
       // 5xx 时用「兼容模式」重试：把 system 提示词并入首条 user 消息并显式给 max_tokens。
-      // Aiporto 的 ark-code-latest 等代码模型通道不接受 system role，标准请求会 502。
+      // 用流式请求：带 reasoning 的模型（如 ark-code-latest）在非流式下会先思考
+      // 很久才返回响应头，容易触发网关的响应头超时并返回 502 upstream unavailable；
+      // 流式上游立刻返回响应头，parseAiResponse 会自动把 SSE delta 聚合成正文。
       const systemText = body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。';
       let res: any = null;
       let errText = '';
@@ -169,10 +171,11 @@ export class AiConfigController {
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
           body: JSON.stringify({
             model,
+            stream: true,
             messages: buildChatMessages(systemText, messages, degraded),
             ...(degraded ? { max_tokens: 2048 } : {}),
           }),
-          signal: AbortSignal.timeout(60000),
+          signal: AbortSignal.timeout(180000),
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await res.text().catch(() => '');
@@ -200,7 +203,7 @@ export class AiConfigController {
           if (res.status === 404 || /not found|no route/i.test(err)) {
             hint = '；Aiporto 报 no route for model 说明这个模型名未配置或厂商密钥未就绪：到 https://www.aiporto.net/workbench 模型配置页一键复制模型名，或点「拉取可用模型」重新选后保存；仍失败请点「接入指南」联系运营方核查';
           } else if (upstream) {
-            hint = '；上游 502：系统已自动用兼容模式重试仍失败。到 https://www.aiporto.net/workbench 模型配置页换一个模型名重试（ark-code-latest 是代码模型，写文案请换通用对话模型）；若全部模型都 502，联系 Aiporto 运营方核查通道';
+            hint = '；上游 502：多数是网关等待上游响应超时，不是你的 Key 或模型名填错。系统已改用流式请求重试；若仍失败，到 https://www.aiporto.net/workbench 换一个模型名（ark-code-latest 是带推理的代码模型，写文案建议换通用对话模型），或联系运营方把 UPSTREAM_HEADER_TIMEOUT 调到 120s 后 force-recreate 网关';
           }
         }
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
@@ -290,10 +293,11 @@ export class AiConfigController {
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
           body: JSON.stringify({
             model: testModel,
+            stream: true,
             messages: buildChatMessages(testSystem, [{ role: 'user', content: testPrompt }], degraded),
             ...(degraded ? { max_tokens: 64 } : {}),
           }),
-          signal: AbortSignal.timeout(20000),
+          signal: AbortSignal.timeout(120000),
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await res.text().catch(() => '');
@@ -315,7 +319,7 @@ export class AiConfigController {
             hint = `；当前生效的这把 Key 本身无效/已过期/余额不足，请到 ${keyConsoleUrl(url)} 重新生成一把新 Key，填入「全局 API Key」保存后重试`;
           }
         } else if (upstream) {
-          hint = '；上游 502：已自动用兼容模式重试仍失败。ark-code-latest 是代码模型，请换通用对话模型名；若全部模型都失败，联系供应商核查通道';
+          hint = '；上游 502：多为等待上游响应超时。系统已改用流式请求重试；仍失败请换一个模型名（ark-code-latest 是带推理的代码模型），或联系运营方调大网关 UPSTREAM_HEADER_TIMEOUT';
         }
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${testModel}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);

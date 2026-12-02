@@ -102,10 +102,11 @@ export class ReconcileController {
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
           body: JSON.stringify({
             model,
+            stream: true,
             messages: buildChatMessages(system, messages, attempt === 1),
             ...(attempt === 1 ? { max_tokens: 2048 } : {}),
           }),
-          signal: AbortSignal.timeout(60000),
+          signal: AbortSignal.timeout(180000),
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await res.text().catch(() => '');
