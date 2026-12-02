@@ -304,7 +304,8 @@ onMounted(loadConversations);
 </script>
 
 <style scoped>
-.assistant-page { display: flex; flex-direction: column; height: calc(100vh - 40px); }
+/* 填满内容区（父级 .content 已是内部滚动的固定视口高），不再自己算 100vh，避免画框超出窗口 */
+.assistant-page { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
 .page-title { font-size: 20px; font-weight: 700; color: var(--ink); }
 .page-desc { font-size: 12px; color: var(--ink2); margin-top: 4px; }
@@ -361,12 +362,25 @@ onMounted(loadConversations);
 .input-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .tip { margin-right: auto; font-size: 11px; color: var(--ink2); }
 
-@media (max-width: 800px) {
-  .assistant-page { height: auto; }
-  .assistant-wrap { flex-direction: column; }
-  .conv-panel { width: 100%; flex: 0 0 auto; max-height: 180px; }
-  .chat-body { height: 50vh; }
-  .copy-one, .conv-actions { opacity: 1; }
+/* iPad：收窄会话列表，保持左右分栏 */
+@media (max-width: 1024px) {
+  .conv-panel { width: 210px; flex-basis: 210px; }
+}
+/* 手机：上下布局，会话列表折叠成横条，对话区占满剩余高度 */
+@media (max-width: 768px) {
+  .page-head { align-items: flex-start; flex-direction: column; gap: 10px; }
   .head-actions { flex-wrap: wrap; }
+  .assistant-wrap { flex-direction: column; gap: 10px; }
+  .conv-panel { width: 100%; flex: 0 0 auto; max-height: 132px; }
+  .conv-panel-head { padding: 8px 10px; }
+  .conv-head-title { margin-bottom: 5px; }
+  .conv-list { display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden; padding: 6px; }
+  .conv-item { flex: 0 0 auto; min-width: 130px; max-width: 180px; }
+  .conv-empty { width: 100%; padding: 18px 10px; }
+  .chat-panel { flex: 1; min-height: 0; }
+  .chat-body { height: auto; flex: 1; }
+  .bubble { max-width: 86%; }
+  .chat-input { padding: 10px 12px; }
+  .copy-one, .conv-actions { opacity: 1; }
 }
 </style>

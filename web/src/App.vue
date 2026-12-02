@@ -47,7 +47,7 @@
         <el-button class="hamburger" text @click="sideOpen = !sideOpen"><el-icon><Menu /></el-icon></el-button>
         <div class="crumb">工作台 / <b>{{ currentTitle }}</b></div>
         <div class="top-right">
-          <el-select v-model="app.currentStore" size="default" style="width:150px" @change="onStoreChange">
+          <el-select class="top-store-select" v-model="app.currentStore" size="default" style="width:150px" @change="onStoreChange">
             <el-option label="全部门店" value="all" />
             <el-option v-for="s in app.stores" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>

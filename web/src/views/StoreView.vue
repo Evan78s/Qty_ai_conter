@@ -2,7 +2,7 @@
   <div>
     <div class="page-head">
       <div><div class="page-title">店铺业绩看板</div><div class="page-desc">日读「门店每日台账」· 周/月读「门店周月汇总」按类型筛选</div></div>
-      <div style="display:flex;gap:10px">
+      <div class="toolbar">
         <el-radio-group v-model="period"><el-radio-button value="day">日</el-radio-button><el-radio-button value="week">周</el-radio-button><el-radio-button value="month">月</el-radio-button></el-radio-group>
         <el-button @click="openDiagnose"><el-icon><Tools /></el-icon>数据源诊断</el-button>
         <el-button type="primary" @click="openAi"><el-icon><Sparkles /></el-icon>AI 对账核对</el-button>
