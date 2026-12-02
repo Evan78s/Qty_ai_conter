@@ -14,7 +14,7 @@ import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl } from '../../common/openai-url';
-import { parseAiResponse, buildChatMessages } from '../../common/openai-response';
+import { parseAiResponse, buildChatMessages, readAiText, looksLikeGarbage } from '../../common/openai-response';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
 
@@ -109,13 +109,15 @@ export class ReconcileController {
           signal: AbortSignal.timeout(180000),
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
-        errText = await res.text().catch(() => '');
+        errText = await readAiText(res).catch(() => '');
         if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
       }
-      const raw = await res.text();
+      const raw = await readAiText(res);
       const parsed = parseAiResponse(raw);
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${errText || raw.slice(0, 200)}`);
-      const content = parsed.content || '（模型未返回内容）';
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${errText || raw.slice(0, 120)}`);
+      const content = parsed.content || (looksLikeGarbage(raw)
+        ? '（网关返回压缩/二进制内容且无法解压，请换通用对话模型名或联系供应商）'
+        : '（模型未返回内容）');
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
       return { ok: true, content, model };
     } catch (e: any) {

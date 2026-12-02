@@ -13,7 +13,7 @@ import { newId } from '../../db/schema';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-url';
-import { parseAiResponse, buildChatMessages } from '../../common/openai-response';
+import { parseAiResponse, buildChatMessages, readAiText, looksLikeGarbage } from '../../common/openai-response';
 
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
 @Controller('api/ai-config')
@@ -178,11 +178,11 @@ export class AiConfigController {
           signal: AbortSignal.timeout(180000),
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
-        errText = await res.text().catch(() => '');
+        errText = await readAiText(res).catch(() => '');
         if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
       }
       if (!res.ok) {
-        const err = errText || await res.text().catch(() => '');
+        const err = errText || await readAiText(res).catch(() => '');
         const upstream = (res.status >= 500 && res.status <= 504) || /upstream unavailable|bad gateway/i.test(err);
         let hint = '';
         // 401 最常见是「切换供应商后 Key 没换」：Aiporto 的 sk-wb- 拿去问 DeepSeek 必被拒。
@@ -209,10 +209,13 @@ export class AiConfigController {
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${model}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);
       }
-      const raw = await res.text();
+      const raw = await readAiText(res);
       const parsed = parseAiResponse(raw);
       if (!parsed.content) {
-        throw new Error(`网关返回空内容（格式 ${parsed.format}）：${raw.slice(0, 200)}【请求地址 ${url}，模型 ${model}】`);
+        const detail = looksLikeGarbage(raw)
+          ? '网关返回压缩/二进制内容且无法解压'
+          : `网关返回空内容（格式 ${parsed.format}）：${raw.slice(0, 120)}`;
+        throw new Error(`${detail}【请求地址 ${url}，模型 ${model}】。请到「模型配置」页换一个通用对话模型名，或联系 Aiporto 运营方核查该模型的响应格式`);
       }
       await this.audit.log('AI 内容生成', 'social', { userId: user.id, ip: req.ip });
       return { ok: true, content: parsed.content, model, degraded, format: parsed.format };
@@ -240,10 +243,10 @@ export class AiConfigController {
         headers: { Authorization: `Bearer ${apiKey}` },
         signal: AbortSignal.timeout(15000),
       } as any);
-      const text = await res.text();
+      const text = await readAiText(res);
       if (!res.ok) throw new Error(`HTTP ${res.status} ${text.slice(0, 200)}`);
       let data: any;
-      try { data = JSON.parse(text); } catch { throw new Error(`网关返回的不是 JSON：${text.slice(0, 120)}`); }
+      try { data = JSON.parse(text); } catch { throw new Error(`网关返回的不是 JSON：${looksLikeGarbage(text) ? '压缩/二进制内容无法解析' : text.slice(0, 120)}`); }
       // 兼容 OpenAI 标准 {data:[{id}]} 与 Aiporto 控制台 {models:[{alias}]} 两种结构
       const items: any[] = Array.isArray(data) ? data
         : Array.isArray(data?.data) ? data.data
@@ -300,11 +303,11 @@ export class AiConfigController {
           signal: AbortSignal.timeout(120000),
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
-        errText = await res.text().catch(() => '');
+        errText = await readAiText(res).catch(() => '');
         if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
       }
       if (!res.ok) {
-        const err = errText || await res.text().catch(() => '');
+        const err = errText || await readAiText(res).catch(() => '');
         const upstream = (res.status >= 500 && res.status <= 504) || /upstream unavailable|bad gateway/i.test(err);
         let hint = '';
         if (res.status === 401 || /authentication|invalid.*key|unauthorized/i.test(err)) {
@@ -324,10 +327,13 @@ export class AiConfigController {
         const keySrc = cfg.scope === 'user' ? '个人自带Key' : '全局Key';
         throw new Error(`HTTP ${res.status} ${err.slice(0, 200)}${hint}【请求地址 ${url}，模型 ${testModel}，生效密钥：${keySrc} ${maskSecret(apiKey)}】`);
       }
-      const raw = await res.text();
+      const raw = await readAiText(res);
       const parsed = parseAiResponse(raw);
       if (!parsed.content) {
-        throw new Error(`网关返回空内容：${raw.slice(0, 200)}【模型 ${testModel}】，请换一个模型名再试`);
+        const detail = looksLikeGarbage(raw)
+          ? '网关返回压缩/二进制内容且无法解压'
+          : `网关返回空内容：${raw.slice(0, 120)}`;
+        throw new Error(`${detail}【模型 ${testModel}】，请到「模型配置」页换一个通用对话模型名再试`);
       }
       // 仅作提示用，不拦截任何模型名：Aiporto 模型名按「模型配置」页原样填写即可。
       const codeLike = /code|coder|代码/i.test(testModel);

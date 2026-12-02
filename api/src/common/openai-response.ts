@@ -1,4 +1,45 @@
-/** OpenAI 兼容调用的兼容层：请求体降级 + 响应体多格式解析。 */
+/** OpenAI 兼容调用的兼容层：请求体降级 + 响应体读取/解压 + 多格式解析。 */
+import * as zlib from 'zlib';
+
+/**
+ * 从 fetch Response 读取文本，兼容网关返回但未被自动解压的压缩内容。
+ * 部分 OpenAI 兼容网关用 zstd/gzip 压缩响应却没有正确声明 Content-Encoding，
+ * 或声明了但运行时不自动解压；直接 res.text() 会把二进制当 UTF-8 解出乱码。
+ * 这里读原始字节，按魔数解压（最多两层）后再解码。
+ */
+export async function readAiText(res: any): Promise<string> {
+  const buf = Buffer.from(await res.arrayBuffer());
+  let data = buf;
+  for (let i = 0; i < 2; i++) {
+    const m = data.subarray(0, 4);
+    let next: Buffer | null = null;
+    try {
+      if (m[0] === 0x1f && m[1] === 0x8b) next = zlib.gunzipSync(data);
+      else if (m[0] === 0x78 && [0x01, 0x5e, 0x9c, 0xda].includes(m[1])) next = zlib.inflateSync(data);
+      else if (m[0] === 0x28 && m[1] === 0xb5 && m[2] === 0x2f && m[3] === 0xfd) {
+        const zstd = (zlib as any).zstdDecompressSync;
+        if (typeof zstd === 'function') next = zstd(data);
+      } else if (i === 0 && /(?:^|\s)br(?:\s|$)/i.test(String(res?.headers?.get?.('content-encoding') || ''))) {
+        next = zlib.brotliDecompressSync(data);
+      }
+    } catch { /* 解压失败则按原字节解码，后续由 parseAiResponse 兜底 */ }
+    if (!next || next.length === data.length && next.equals(data)) break;
+    data = next;
+  }
+  return data.toString('utf8');
+}
+
+/** 检测解码结果是否仍是二进制乱码（含替换字符/控制字符），避免把乱码当正常回复显示。 */
+export function looksLikeGarbage(text: string): boolean {
+  const sample = (text || '').slice(0, 400);
+  if (!sample) return false;
+  let bad = 0;
+  for (const ch of sample) {
+    const code = ch.codePointAt(0) || 0;
+    if (code === 0xfffd || (code < 0x20 && !/\s/.test(ch))) bad++;
+  }
+  return bad / sample.length > 0.04;
+}
 
 /**
  * 构造 chat 消息。兼容模式（degrade=true）把系统提示词并入首条 user 消息，
@@ -20,7 +61,7 @@ export function buildChatMessages(system: string, messages: { role: string; cont
  */
 export function parseAiResponse(raw: string): { content: string; format: 'json' | 'sse' | 'text' } {
   const text = (raw || '').trim();
-  if (!text || /<html[\s>]/i.test(text)) return { content: '', format: 'text' };
+  if (!text || /<html[\s>]/i.test(text) || looksLikeGarbage(text)) return { content: '', format: 'text' };
 
   // ① 标准 OpenAI JSON
   try {
