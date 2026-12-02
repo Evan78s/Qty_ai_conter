@@ -114,6 +114,34 @@ export class FeishuService {
     return data.record?.record_id || '';
   }
 
+  /** 更新一条记录；自动丢弃该子表里不存在的字段。 */
+  async updateRecord(binding: any, tableId: string, recordId: string, fields: Record<string, any>): Promise<void> {
+    if (!recordId) return;
+    const names = await this.listFields(binding, tableId);
+    const kept: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      if (names.includes(k) && v !== undefined && v !== null && v !== '') kept[k] = v;
+    }
+    if (!Object.keys(kept).length) return;
+    const app = encodeURIComponent(binding.appToken);
+    const tbl = encodeURIComponent(tableId);
+    await this.api(binding, `apps/${app}/tables/${tbl}/records/batch_update`, {
+      method: 'POST',
+      body: JSON.stringify({ records: [{ record_id: recordId, fields: kept }] }),
+    });
+  }
+
+  /** 删除一条记录。 */
+  async deleteRecord(binding: any, tableId: string, recordId: string): Promise<void> {
+    if (!recordId) return;
+    const app = encodeURIComponent(binding.appToken);
+    const tbl = encodeURIComponent(tableId);
+    await this.api(binding, `apps/${app}/tables/${tbl}/records/batch_delete`, {
+      method: 'POST',
+      body: JSON.stringify({ records: [recordId] }),
+    });
+  }
+
   /** 解析 table_ids JSON（配置内容坏掉时按空处理，不影响其它模块）。 */
   tableIds(binding: any): Record<string, string> {
     try { const o = JSON.parse(binding?.tableIds || '{}'); return o && typeof o === 'object' ? o : {}; }

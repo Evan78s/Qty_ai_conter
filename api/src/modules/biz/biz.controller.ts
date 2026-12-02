@@ -11,6 +11,7 @@ import { resolveStoreIds } from '../../common/scoped-repo';
 import { AuditService } from '../../common/audit.service';
 import { newId } from '../../db/schema';
 import { PERM } from '../../common/constants';
+import { FeishuService } from '../../common/feishu.service';
 
 /**
  * 通用业务数据接口：把各功能模块的本地真实数据统一落到 biz_records 表。
@@ -46,7 +47,32 @@ interface BizBody {
 @Controller('api/biz')
 @UseGuards(AuthGuard)
 export class BizController {
-  constructor(private audit: AuditService) {}
+  constructor(private audit: AuditService, private feishu: FeishuService) {}
+
+  /** 找门店对应的飞书绑定；type=price 走「项目价目表」子表。 */
+  private async priceBinding(storeId?: string): Promise<{ binding: any; tableId: string } | null> {
+    try {
+      const sid = !storeId || storeId === 'all' ? '' : String(storeId);
+      const rows = await db.select().from(schema.storeFeishuBindings);
+      const binding = sid ? rows.find((r) => r.storeId === sid) : rows.find((r) => r.status === 'active');
+      if (!binding) return null;
+      const tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
+      return { binding, tableId };
+    } catch { return null; } // 飞书未配置/读不到时不影响本地写入
+  }
+
+  /** 价目 payload → 飞书字段（字段名与后台子表一致，多余字段由 createRecord 自动过滤）。 */
+  private priceFields(body: BizBody): Record<string, any> {
+    const p = body.payload || {};
+    return {
+      项目名称: body.title || p.name || '',
+      类别: p.category || '',
+      售价: p.price ?? '',
+      耗卡价: p.cardPrice ?? '',
+      时长: p.duration || '',
+      状态: body.status === 'disabled' ? '下架' : '在售',
+    };
+  }
 
   /** 外部能力配置状态：供前端判断"真调用"还是"引导去配置"。 */
   @Get('capabilities/status')
@@ -96,13 +122,21 @@ export class BizController {
     const [company] = await db.select().from(schema.tenants).limit(1);
     const id = newId('biz');
     const now = Date.now();
+    const payload: any = { ...(body.payload ?? {}) };
+    if (type === 'price') {
+      const target = await this.priceBinding(body.storeId);
+      if (target) {
+        try { payload.feishuRecordId = await this.feishu.createRecord(target.binding, target.tableId, this.priceFields(body)); }
+        catch (e: any) { payload.feishuSyncError = e?.message || '飞书写入失败'; }
+      }
+    }
     await db.insert(schema.bizRecords).values({
       id, tenantId: company?.id || user.tenantId || '', storeId: body.storeId || '',
-      bizType: type, title: body.title || '', payload: JSON.stringify(body.payload ?? {}),
+      bizType: type, title: body.title || '', payload: JSON.stringify(payload),
       status: body.status || 'active', createdAt: now, updatedAt: now,
     });
     await this.audit.log(`新增${type}`, moduleOf(type), { userId: user.id, storeId: body.storeId, ip: req.ip }, 'success', id);
-    return { id, ...body, createdAt: now };
+    return { id, ...body, payload, createdAt: now };
   }
 
   /** 编辑。 */
@@ -113,10 +147,24 @@ export class BizController {
     const [target] = await db.select().from(schema.bizRecords).where(eq(schema.bizRecords.id, id)).limit(1);
     if (!target || target.bizType !== type) throw new BadRequestException('记录不存在');
     this.assertWritable(user, target.storeId);
+    const mergedBody: BizBody = { ...body, title: body.title ?? target.title, status: body.status ?? target.status };
+    const oldPayload = parsePayload(target.payload);
+    const payload = body.payload !== undefined ? { ...body.payload } : { ...oldPayload };
+    if (type === 'price') {
+      const targetFs = await this.priceBinding(target.storeId);
+      if (targetFs) {
+        const recordId = oldPayload.feishuRecordId || '';
+        try {
+          if (recordId) await this.feishu.updateRecord(targetFs.binding, targetFs.tableId, recordId, this.priceFields(mergedBody));
+          else payload.feishuRecordId = await this.feishu.createRecord(targetFs.binding, targetFs.tableId, this.priceFields(mergedBody));
+          delete payload.feishuSyncError;
+        } catch (e: any) { payload.feishuSyncError = e?.message || '飞书同步失败'; }
+      }
+    }
     await db.update(schema.bizRecords).set({
-      title: body.title ?? target.title,
-      payload: body.payload !== undefined ? JSON.stringify(body.payload) : target.payload,
-      status: body.status ?? target.status,
+      title: mergedBody.title || '',
+      payload: JSON.stringify(payload),
+      status: mergedBody.status || 'active',
       updatedAt: Date.now(),
     }).where(eq(schema.bizRecords.id, id));
     await this.audit.log(`编辑${type}`, moduleOf(type), { userId: user.id, storeId: target.storeId, ip: req.ip }, 'success', id);
@@ -131,6 +179,13 @@ export class BizController {
     const [target] = await db.select().from(schema.bizRecords).where(eq(schema.bizRecords.id, id)).limit(1);
     if (!target || target.bizType !== type) throw new BadRequestException('记录不存在');
     this.assertWritable(user, target.storeId);
+    if (type === 'price') {
+      const recordId = parsePayload(target.payload).feishuRecordId || '';
+      if (recordId) {
+        const targetFs = await this.priceBinding(target.storeId);
+        if (targetFs) { try { await this.feishu.deleteRecord(targetFs.binding, targetFs.tableId, recordId); } catch { /* 飞书删除失败不影响本地 */ } }
+      }
+    }
     await db.delete(schema.bizRecords).where(eq(schema.bizRecords.id, id));
     await this.audit.log(`删除${type}`, moduleOf(type), { userId: user.id, storeId: target.storeId, ip: req.ip }, 'success', id);
     return { ok: true, id };

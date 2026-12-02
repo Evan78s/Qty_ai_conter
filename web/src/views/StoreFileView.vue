@@ -132,16 +132,34 @@ async function submitPrice() {
   if (!priceForm.value.name) return ElMessage.warning('请填写项目名称');
   saving.value = true;
   try {
-    const body = { storeId: '', title: priceForm.value.name, payload: { category: priceForm.value.category, price: priceForm.value.price, cardPrice: priceForm.value.cardPrice, duration: priceForm.value.duration }, status: priceForm.value.status };
-    if (editingPrice.value) await api.bizUpdate('price', editingPrice.value, body);
-    else await api.bizCreate('price', body);
+    const body: any = {
+      storeId: app.currentStore && app.currentStore !== 'all' ? app.currentStore : '',
+      title: priceForm.value.name,
+      payload: { category: priceForm.value.category, price: priceForm.value.price, cardPrice: priceForm.value.cardPrice, duration: priceForm.value.duration },
+      status: priceForm.value.status,
+    };
+    if (editingPrice.value) {
+      const editing = prices.value.find((p) => p.id === editingPrice.value);
+      if (editing?.source === 'feishu') {
+        // 飞书记录：直接更新飞书子表，不动本地
+        body.recordId = editingPrice.value;
+        await api.bizRemoteWrite('price', body);
+      } else {
+        await api.bizUpdate('price', editingPrice.value, body);
+      }
+    } else {
+      await api.bizCreate('price', body);
+    }
     priceDialog.value = false; ElMessage.success('项目已保存'); await load();
   } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
   finally { saving.value = false; }
 }
 async function removePrice(p: any) {
   try { await ElMessageBox.confirm(`确定删除项目「${p.title}」吗？`, '删除', { type: 'warning' }); } catch { return; }
-  try { await api.bizDelete('price', p.id); ElMessage.success('已删除'); await load(); }
-  catch (e: any) { ElMessage.error(e.message || '删除失败'); }
+  try {
+    if (p.source === 'feishu') await api.bizRemoteDelete('price', p.id);
+    else await api.bizDelete('price', p.id);
+    ElMessage.success('已删除'); await load();
+  } catch (e: any) { ElMessage.error(e.message || '删除失败'); }
 }
 </script>

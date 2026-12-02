@@ -222,6 +222,8 @@ export const api = {
   // 门店表格子表：后台逐模块选择 + 业务按模块直读飞书
   storeTables: (storeId = 'all') => raw(`/settings/store-tables?storeId=${encodeURIComponent(storeId)}`),
   bizRemote: (type: string, storeId = 'all') => raw(`/biz-remote/${type}?storeId=${encodeURIComponent(storeId)}`),
+  bizRemoteWrite: (type: string, body: any) => raw(`/biz-remote/${type}`, { method: 'POST', body: JSON.stringify(body) }),
+  bizRemoteDelete: (type: string, recordId: string) => raw(`/biz-remote/${type}/${encodeURIComponent(recordId)}`, { method: 'DELETE' }),
   reconcileTables: (storeId = 'all') => raw(`/reconcile/tables?storeId=${encodeURIComponent(storeId)}`),
   reconcileRemote: (storeId = 'all') => raw(`/reconcile/remote?storeId=${encodeURIComponent(storeId)}`),
   reconcileAgent: (body: { storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string }) => raw('/reconcile/agent', { method: 'POST', body: JSON.stringify(body) }),

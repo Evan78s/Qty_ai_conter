@@ -1,4 +1,4 @@
-import { Controller, Get, Param, Query, Req, UseGuards, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Delete, Body, Param, Query, Req, UseGuards, BadRequestException } from '@nestjs/common';
 import { Request } from 'express';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../../db';
@@ -43,5 +43,33 @@ export class BizRemoteController {
     const records = await this.feishu.listRecords(binding, tableId, 500);
     const rows = records.map((r) => this.feishu.normalizeRecord(r, type, sid));
     return rows.filter((r) => user.isSuper || r.storeId === '' || visible.includes(r.storeId));
+  }
+
+  /** 直接写飞书子表（price 项目价目表）：新增或按 record_id 更新。 */
+  @Post('price')
+  async writePrice(@Req() req: Request, @Body() body: { recordId?: string; storeId?: string; title?: string; payload?: any; status?: string }) {
+    const { binding, sid } = await this.binding(body.storeId);
+    const tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
+    const p = body.payload || {};
+    const fields: Record<string, any> = {
+      项目名称: body.title || p.name || '',
+      类别: p.category || '',
+      售价: p.price ?? '',
+      耗卡价: p.cardPrice ?? '',
+      时长: p.duration || '',
+      状态: body.status === 'disabled' ? '下架' : '在售',
+    };
+    if (body.recordId) await this.feishu.updateRecord(binding, tableId, body.recordId, fields);
+    else await this.feishu.createRecord(binding, tableId, fields);
+    return { ok: true, source: 'feishu' };
+  }
+
+  /** 直接删除飞书子表记录（price）：用 record_id。 */
+  @Delete('price/:recordId')
+  async deletePrice(@Param('recordId') recordId: string, @Query('storeId') storeId?: string) {
+    const { binding } = await this.binding(storeId);
+    const tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
+    await this.feishu.deleteRecord(binding, tableId, recordId);
+    return { ok: true, source: 'feishu' };
   }
 }
