@@ -1,7 +1,7 @@
 <template>
   <div>
     <div class="page-head">
-      <div><div class="page-title">店铺业绩看板</div><div class="page-desc">按绑定的飞书子表字段汇总，支持日 / 周 / 月切换</div></div>
+      <div><div class="page-title">店铺业绩看板</div><div class="page-desc">日读「门店每日台账」· 周/月读「门店周月汇总」按类型筛选</div></div>
       <div style="display:flex;gap:10px">
         <el-radio-group v-model="period"><el-radio-button value="day">日</el-radio-button><el-radio-button value="week">周</el-radio-button><el-radio-button value="month">月</el-radio-button></el-radio-group>
         <el-button @click="openDiagnose"><el-icon><Tools /></el-icon>数据源诊断</el-button>
@@ -24,7 +24,7 @@
         <h3>业绩 K 线图</h3>
         <el-radio-group v-model="klineUnit" size="small"><el-radio-button value="week">按周</el-radio-button><el-radio-button value="month">按月</el-radio-button></el-radio-group>
       </div><div class="card-b"><div ref="klineEl" class="chart"></div>
-        <div class="chart-note">每根 K 线 = 一个周期内每日营业额的开 / 收 / 低 / 高；<span style="color:#C0392B">红涨</span> / <span style="color:#2E7D6B">绿跌</span></div>
+        <div class="chart-note">取自「门店每日台账」日数据，每根 K 线 = 一周期营业额的开 / 收 / 低 / 高；<span style="color:#C0392B">红涨</span> / <span style="color:#2E7D6B">绿跌</span></div>
       </div></div>
       <div class="card"><div class="card-h"><h3>新增人数构成</h3><span class="page-desc">{{ periodLabel }}汇总</span></div><div class="card-b"><div ref="addEl" class="chart"></div></div></div>
     </div>
@@ -113,12 +113,30 @@ import { useChart, axis } from '../composables';
 const app = useAppStore();
 const period = ref('day'); const klineUnit = ref('week'); const metric = ref('revenue');
 const aiOpen = ref(false); const aiLoading = ref(false); const aiResult = ref('');
-const all = ref<any[]>([]);
-const remoteOk = ref(false); const remoteError = ref('');
+// 双数据源：日维度读「门店每日台账」，周/月维度读「门店周月汇总」并按「类型」字段筛选
+const dailyRows = ref<any[]>([]);   // 门店每日台账（日数据，28条）
+const summaryRows = ref<any[]>([]); // 门店周月汇总（含周/月两类，按「类型」区分）
+const remoteError = ref(''); const remoteOk = ref(false);
 const diagOpen = ref(false); const diagLoading = ref(false); const diag = ref<any>(null);
+
+// 「类型」字段值：周月汇总表用「周」/「月」区分两类统计
+function typeOf(r: any): string {
+  const p = r.payload || {};
+  const v = p['类型'] ?? (p.fields || []).find((x: any) => String(x.label).trim() === '类型')?.value;
+  return String(v ?? '').trim();
+}
+// 当前维度使用的记录集：日=每日台账；周/月=周月汇总里「类型=周/月」的行
+const all = computed(() => {
+  if (period.value === 'day') return dailyRows.value;
+  const want = period.value === 'week' ? '周' : '月';
+  return summaryRows.value.filter((r) => typeOf(r).includes(want));
+});
+const sourceName = computed(() => period.value === 'day' ? '门店每日台账' : period.value === 'week' ? '门店周月汇总·周' : '门店周月汇总·月');
 const sourceOk = computed(() => remoteOk.value && all.value.length > 0);
 const sourceText = computed(() => {
-  if (remoteOk.value) return all.value.length ? `数据源：飞书子表（${all.value.length} 条）` : '数据源：飞书子表已连通，但该子表暂无数据';
+  if (remoteOk.value) return all.value.length
+    ? `数据源：飞书「${sourceName.value}」（${all.value.length} 条）`
+    : `数据源：飞书「${sourceName.value}」已连通，但该分类暂无数据`;
   return `数据源：本地降级${remoteError.value ? '（' + remoteError.value.slice(0, 60) + '）' : ''}`;
 });
 
@@ -186,6 +204,8 @@ const missingHint = computed(() => {
 });
 
 const filtered = computed(() => app.currentStore === 'all' ? all.value : all.value.filter((r) => r.storeId === app.currentStore));
+// K 线固定取「门店每日台账」的日数据（开高低收需要日粒度），不受日/周/月切换影响
+const dailyFiltered = computed(() => app.currentStore === 'all' ? dailyRows.value : dailyRows.value.filter((r) => r.storeId === app.currentStore));
 const periodLabel = computed(() => period.value === 'day' ? '今日' : period.value === 'week' ? '本周' : '本月');
 function bucketOf(d: string): string {
   if (period.value === 'month') return monthKey(d);
@@ -233,7 +253,7 @@ const channels = computed(() => {
 });
 const klineData = computed(() => {
   const g: Record<string, number[]> = {};
-  for (const r of filtered.value) {
+  for (const r of dailyFiltered.value) {
     const d = dateOf(r); if (!d) continue;
     const k = klineUnit.value === 'month' ? monthKey(d) : weekKey(d);
     (g[k] ||= []).push(fieldVal(r, F.revenue));
@@ -311,14 +331,18 @@ watch([period, klineUnit, metric, () => app.currentStore], redrawAll);
 
 async function load() {
   remoteError.value = ''; remoteOk.value = false;
-  try {
-    all.value = await api.bizRemote('performance', app.currentStore);
-    remoteOk.value = true;
-  } catch (e: any) {
-    remoteError.value = e?.message || '飞书读取失败';
-    // 降级到本地，但保留真实错误供诊断，不再静默吞掉
-    try { all.value = await api.bizList('reconcile', app.currentStore); }
-    catch { all.value = []; }
+  const errs: string[] = [];
+  // 两张表分别读取：任一张失败不影响另一张，也不静默吞掉错误
+  try { dailyRows.value = await api.bizRemote('ledger', app.currentStore); }
+  catch (e: any) { dailyRows.value = []; errs.push('每日台账：' + (e?.message || '读取失败')); }
+  try { summaryRows.value = await api.bizRemote('performance', app.currentStore); }
+  catch (e: any) { summaryRows.value = []; errs.push('周月汇总：' + (e?.message || '读取失败')); }
+  remoteError.value = errs.join('；');
+  remoteOk.value = dailyRows.value.length > 0 || summaryRows.value.length > 0;
+  // 两张都读不到时才降级本地，保留错误供诊断
+  if (!remoteOk.value) {
+    try { const local = await api.bizList('reconcile', app.currentStore); dailyRows.value = local; summaryRows.value = local; }
+    catch { dailyRows.value = []; summaryRows.value = []; }
   }
   redrawAll();
 }

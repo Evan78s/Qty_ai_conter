@@ -78,7 +78,7 @@ export class BizRemoteController {
     return result;
   }
 
-  /** 按模块读取：type = performance(店铺业绩) / store(门店档案) / price(价目表)。 */
+  /** 按模块读取：type = performance(店铺周月汇总) / ledger(门店每日台账) / store(门店档案) / price(价目表)。 */
   @Get(':type')
   async read(@Req() req: Request, @Param('type') type: string, @Query('storeId') storeId?: string) {
     const user = (req as any).authUser as AuthUser;
@@ -86,6 +86,7 @@ export class BizRemoteController {
     const { binding, sid } = await this.binding(storeId);
     let tableId: string;
     if (type === 'performance') tableId = await this.feishu.resolvePerformanceTable(binding);
+    else if (type === 'ledger') tableId = await this.feishu.resolveLedgerTable(binding);
     else if (type === 'store') tableId = await this.feishu.resolveStoreTable(binding);
     else if (type === 'price') tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
     else throw new BadRequestException(`暂不支持的飞书模块：${type}`);
