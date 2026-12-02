@@ -125,7 +125,8 @@ const sourceText = computed(() => {
 // 字段别名：按精确优先、包含兜底匹配飞书子表列名。越具体的名字放越前。
 const F: Record<string, string[]> = {
   revenue: ['总营业额', '营业额合计', '营业额', '营收', '业绩'],
-  card: ['耗卡金额', '耗卡合计', '耗卡'],
+  card: ['卡扣合计', '卡扣', '耗卡金额', '耗卡合计', '耗卡'],
+  practical: ['实操合计', '实操'],
   visit: ['到店人数', '到店客数', '到店', '客流量'],
   good: ['好评合计', '好评数', '好评'],
   renew: ['老客续卡人数', '老客续卡', '续卡人数', '续卡'],
@@ -135,7 +136,7 @@ const F: Record<string, string[]> = {
 };
 const LABEL: Record<string, string> = {
   revenue: '总营业额', card: '耗卡', visit: '到店人数', good: '好评合计',
-  renew: '老客续卡人数', meituan: '美团充值新增人数', overseas: '境外充值新增人数', recharge: '充值金额',
+  renew: '老客续卡人数', meituan: '美团充值新增人数', overseas: '境外充值新增人数', recharge: '充值金额', practical: '实操合计',
 };
 function toNum(v: any): number { return Number(String(v ?? '').replace(/[,，¥\s]/g, '')) || 0; }
 function fieldVal(r: any, names: string[]): number {
@@ -146,7 +147,24 @@ function fieldVal(r: any, names: string[]): number {
   return 0;
 }
 const sumF = (rows: any[], key: string) => rows.reduce((s, r) => s + fieldVal(r, F[key]), 0);
-function dateOf(r: any): string { return String(r.payload?.date || '').slice(0, 10); }
+// 日期兼容：后端归一化的 payload.date 优先；否则从原始字段取（开始日期/日期，秒或毫秒时间戳）。
+// 固定按北京时间(+8)换算，与后端口径一致，避免服务器时区导致差一天。
+function toDateStr(v: any): string {
+  if (v === null || v === undefined || v === '') return '';
+  const s = String(v).trim();
+  if (/^\d{10,13}$/.test(s)) {
+    const n = Number(s); const ms = n < 1e11 ? n * 1000 : n;
+    return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+  const m = s.match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  return s.slice(0, 10);
+}
+function dateOf(r: any): string {
+  if (r.payload?.date) return toDateStr(r.payload.date);
+  const p = r.payload || {};
+  return toDateStr(p['开始日期'] || p['日期'] || '');
+}
 function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
 function fmt(n: number) { return Math.abs(n) >= 10000 ? (n / 10000).toFixed(1) + '万' : String(Math.round(n)); }
 function weekKey(d: string): string {

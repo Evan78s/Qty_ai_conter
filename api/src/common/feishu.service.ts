@@ -203,7 +203,22 @@ export class FeishuService {
     const fields = Object.entries(f)
       .filter(([k]) => !reserved.includes(k))
       .map(([label, value]) => ({ label, value: flat(value) }));
-    const date = flat(get('日期', 'date'));
+    // 日期兼容：飞书「日期」列可能是 YYYY-MM-DD 文本，也可能是毫秒/秒时间戳；
+    // 周月汇总表没有「日期」列，用「开始日期」。固定按北京时间(+8)换算，避免服务器时区导致差一天。
+    const toDateStr = (v: any): string => {
+      if (v === null || v === undefined || v === '') return '';
+      if (typeof v === 'number' || /^\d{10,13}$/.test(String(v).trim())) {
+        const n = Number(v);
+        const ms = n < 1e11 ? n * 1000 : n; // 10 位按秒，13 位按毫秒
+        const d = new Date(ms + 8 * 3600 * 1000);
+        if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+      }
+      const s = String(v).trim();
+      const m = s.match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
+      if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+      return s.slice(0, 24);
+    };
+    const date = toDateStr(get('日期', 'date', '开始日期', '开始', '周期开始', '周期'));
     const title = flat(get('门店', '项目名称', '名称', 'title'));
     const payload: any = {
       date,

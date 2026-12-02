@@ -30,7 +30,7 @@
     <div class="grid g2" style="margin-top:16px">
       <div class="card"><div class="card-h"><h3>对账记录（最近 {{ visibleReconciles.length }} 条）</h3></div><div class="card-b" style="padding:0">
         <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['日期','门店','营业额','字段数']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
-          <tr v-for="r in visibleReconciles" :key="r.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{r.payload?.date}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{storeNameOf(r.storeId)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{numOf(r,'总营业额')}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{(r.payload?.fields||[]).length}}</td></tr>
+          <tr v-for="r in visibleReconciles" :key="r.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{dateOf(r) || r.payload?.['周期'] || '—'}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{storeNameOf(r.storeId)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{numOf(r,'总营业额')}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{(r.payload?.fields||[]).length}}</td></tr>
         </tbody></table>
         <div v-if="!visibleReconciles.length" style="padding:20px;text-align:center;color:var(--ink2)">暂无对账记录</div>
       </div></div>
@@ -71,9 +71,9 @@ const storeLabel = computed(() => app.currentStore === 'all' ? '全部门店' : 
 function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
 function fmt(n: number) { return n >= 10000 ? (n / 10000).toFixed(1) + '万' : String(n); }
 const FIELD_ALIAS: Record<string, string[]> = {
-  '总营业额': ['总营业额', '营业额', '营收', '业绩'],
-  '耗卡': ['耗卡', '耗卡金额', '耗卡合计'],
-  '充值': ['充值金额', '充值合计', '充值'],
+  '总营业额': ['营业额合计', '总营业额', '营业额', '营收', '业绩'],
+  '耗卡': ['卡扣合计', '卡扣', '耗卡', '耗卡金额', '耗卡合计'],
+  '充值': ['充值合计', '充值金额', '充值'],
 };
 function numOf(r: any, key: string) {
   const names = FIELD_ALIAS[key] || [key];
@@ -83,10 +83,23 @@ function numOf(r: any, key: string) {
   for (const n of names) { const v = r.payload?.[n]; if (v !== undefined && v !== null && v !== '') return Number(String(v).replace(/[,，¥\s]/g, '')) || 0; }
   return 0;
 }
+// 日期兜底：后端归一化的 date 优先，否则从原始「开始日期/日期」时间戳解析（北京时间）。
+function dateOf(r: any): string {
+  const v = r.payload?.date || r.payload?.['开始日期'] || r.payload?.['日期'] || '';
+  if (v === null || v === undefined || v === '') return '';
+  const s = String(v).trim();
+  if (/^\d{10,13}$/.test(s)) {
+    const n = Number(s); const ms = n < 1e11 ? n * 1000 : n;
+    return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+  const m = s.match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  return s.slice(0, 10);
+}
 
 const visibleReconciles = computed(() => {
   const filtered = app.currentStore === 'all' ? reconciles.value : reconciles.value.filter((r) => r.storeId === app.currentStore);
-  return [...filtered].sort((a, b) => String(b.payload?.date).localeCompare(String(a.payload?.date)));
+  return [...filtered].sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
 });
 const shown = computed(() => range.value === '7' ? visibleReconciles.value.slice(0, 7) : visibleReconciles.value);
 const totals = computed(() => visibleReconciles.value.reduce((acc, r) => {
@@ -124,7 +137,7 @@ const { render: renderTrend } = useChart(trendEl, () => {
     tooltip: { trigger: 'axis' },
     legend: { data: ['营业额', '耗卡'], right: 0, textStyle: { fontSize: 11, color: '#6B7B74' } },
     grid: { left: 50, right: 16, top: 30, bottom: 24 },
-    xAxis: { type: 'category', data: data.length ? data.map((r) => String(r.payload?.date || '').slice(5)) : ['无数据'], ...axis },
+    xAxis: { type: 'category', data: data.length ? data.map((r) => dateOf(r).slice(5) || String(r.payload?.['周期'] || '').slice(0, 8)) : ['无数据'], ...axis },
     yAxis: { type: 'value', ...axis },
     series: [
       { name: '营业额', type: 'line', smooth: true, data: data.map((r) => numOf(r, '总营业额')), lineStyle: { color: '#2E7D6B', width: 2.5 }, itemStyle: { color: '#2E7D6B' }, areaStyle: { color: 'rgba(46,125,107,.12)' } },
@@ -162,7 +175,7 @@ async function runAi() {
   if (!visibleReconciles.value.length) return ElMessage.warning('请先录入对账数据');
   aiLoading.value = true; aiResult.value = '';
   try {
-    const summary = visibleReconciles.value.slice(0, 10).map((r) => `${r.payload?.date} ${storeNameOf(r.storeId)} 营业额${r.payload?.revenue}`).join('；');
+    const summary = visibleReconciles.value.slice(0, 10).map((r) => `${dateOf(r) || r.payload?.['周期'] || ''} ${storeNameOf(r.storeId)} 营业额${numOf(r, '总营业额')}`).join('；');
     const data = await api.aiChat({
       prompt: `以下是门店近期经营数据：${summary}。合计营业额 ¥${totals.value.revenue}，耗卡 ¥${totals.value.card}，充值 ¥${totals.value.recharge}。请给出经营分析与 3 条可执行建议。`,
       system: '你是养生馆连锁运营顾问，分析基于数据、建议具体可执行，中文，简洁。',
@@ -177,7 +190,7 @@ async function runAi() {
 function exportReport() {
   if (!visibleReconciles.value.length) return ElMessage.warning('暂无数据可导出');
   const head = '日期,门店,营业额,耗卡,充值,字段数';
-  const rows = visibleReconciles.value.map((r) => [r.payload?.date, storeNameOf(r.storeId), numOf(r, '总营业额'), numOf(r, '耗卡'), numOf(r, '充值'), (r.payload?.fields || []).length]
+  const rows = visibleReconciles.value.map((r) => [dateOf(r) || r.payload?.['周期'] || '', storeNameOf(r.storeId), numOf(r, '总营业额'), numOf(r, '耗卡'), numOf(r, '充值'), (r.payload?.fields || []).length]
     .map((x) => `"${String(x).replace(/"/g, '""')}"`).join(','));
   const blob = new Blob(['\ufeff' + [head, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
