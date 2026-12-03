@@ -66,11 +66,24 @@
       </div></div>
     </div>
 
-    <div class="card" style="margin-top:16px"><div class="card-h"><h3>飞书「门店每日台账」记录</h3><span class="page-desc">{{ tableId ? 'table_id: ' + tableId : '未连接' }}</span></div><div class="card-b" style="padding:0">
-      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in remoteColumns" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
-        <tr v-for="(r, i) in remoteRecords" :key="r.recordId || i"><td v-for="h in remoteColumns" :key="h" style="padding:10px 12px;border-bottom:1px solid var(--line2);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ formatField(r.fields?.[h]) }}</td></tr>
-      </tbody></table></div>
-      <div v-if="!remoteRecords.length" style="padding:24px;text-align:center;color:var(--ink2)">暂无飞书台账记录（可能未绑定表格或未配置「门店每日台账」子表）。</div>
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>飞书「门店每日台账」记录</h3><span class="page-desc">{{ tableId ? 'table_id: ' + tableId : '未连接' }} · 共 {{ remoteRows.length }} 条</span></div><div class="card-b" style="padding:0">
+      <div style="overflow-x:auto"><table class="ledger-table"><thead><tr>
+        <th>日期</th><th>门店</th><th v-for="c in DETAIL_COLS" :key="c.lb">{{ c.lb }}</th>
+      </tr></thead><tbody>
+        <tr v-for="(r, i) in remoteRows" :key="r.recordId || i">
+          <td class="nowrap">{{ remoteDateOf(r) }}</td>
+          <td class="nowrap">{{ remoteStoreOf(r) }}</td>
+          <td v-for="c in DETAIL_COLS" :key="c.lb" :class="c.money ? 'num' : ''">{{ detailCell(r, c) }}</td>
+        </tr>
+        <tr v-if="!remoteRows.length"><td :colspan="DETAIL_COLS.length + 2" style="text-align:center;padding:24px;color:var(--ink2)">暂无飞书台账记录（可能未绑定表格或未配置「门店每日台账」子表）。</td></tr>
+      </tbody>
+      <tfoot v-if="remoteRows.length"><tr>
+        <td colspan="2" style="text-align:right;padding:10px 12px;font-weight:700">合计（{{ remoteRows.length }} 条）</td>
+        <td v-for="c in DETAIL_COLS" :key="c.lb" :class="c.money ? 'num' : ''" style="padding:10px 12px">
+          {{ c.money ? '¥' + remoteRows.reduce((s,r)=>s+toNum(pickField(r,c.names)),0).toLocaleString() : remoteRows.reduce((s,r)=>s+toNum(pickField(r,c.names)),0) || '—' }}
+        </td>
+      </tr></tfoot>
+      </table></div>
     </div></div>
 
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>本地对账留痕</h3><span class="page-desc">每次确认都会在本地 MySQL 保存一份</span></div><div class="card-b" style="padding:0">
@@ -129,18 +142,44 @@ function extractFields(content: string): Record<string, any> | null {
 }
 
 function fmtTime(ts: number) { return ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '—'; }
-function formatField(v: any) {
-  if (v === undefined || v === null || v === '') return '—';
-  if (typeof v === 'object') return JSON.stringify(v);
-  return String(v);
+
+// 台账明细列（与「店铺业绩看板」明细记录栏保持一致的字段口径）
+const DETAIL_COLS: Array<{ lb: string; names: string[]; money: boolean }> = [
+  { lb: '实操总金额', names: ['实操总金额', '实操合计', '实操'], money: true },
+  { lb: '卡扣金额', names: ['卡扣金额', '卡扣合计', '卡扣', '耗卡金额'], money: true },
+  { lb: '充值金额', names: ['充值金额', '充值合计', '充值总额'], money: true },
+  { lb: '总营业额', names: ['总营业额', '营业额合计', '营业额'], money: true },
+  { lb: '美团收款', names: ['美团收款金额', '美团收款', '美团支付'], money: true },
+  { lb: '收款码收款', names: ['收款码收款', '收款码金额', '收款码'], money: true },
+  { lb: 'Pos收款', names: ['Pos收款', 'POS收款', 'pos收款', 'POS机收款', '刷卡收款', 'POS'], money: true },
+  { lb: '总到店人数', names: ['总到店人数', '到店人数', '到店客数'], money: false },
+  { lb: '境外', names: ['境外充值新增人数', '境外充值新增', '境外新增', '境外'], money: false },
+];
+function toNum(v: any): number { return Number(String(v ?? '').replace(/[,，¥\s]/g, '')) || 0; }
+// 飞书原始字段对象：精确列名优先、包含兜底
+function pickField(r: any, names: string[]): string {
+  const f = r.fields || {};
+  const keys = Object.keys(f);
+  for (const n of names) { const k = keys.find((k) => k.trim() === n); if (k) return String(f[k] ?? '').trim(); }
+  for (const n of names) { const k = keys.find((k) => k.includes(n)); if (k) return String(f[k] ?? '').trim(); }
+  return '';
 }
-const remoteColumns = computed(() => {
-  const keys: string[] = [];
-  for (const r of remoteRecords.value.slice(0, 8)) {
-    for (const k of Object.keys(r.fields || {})) if (!keys.includes(k)) keys.push(k);
-  }
-  return keys.slice(0, 8);
-});
+function detailCell(r: any, col: { names: string[]; money: boolean }): string {
+  const raw = pickField(r, col.names);
+  if (!raw) return '—';
+  if (col.money && /^[\d,，.¥\s]+$/.test(raw)) return '¥' + toNum(raw).toLocaleString();
+  return raw;
+}
+function remoteDateOf(r: any): string {
+  const raw = pickField(r, ['日期', '开始日期']);
+  if (!raw) return '—';
+  if (/^\d{10,13}$/.test(raw)) { const n = Number(raw); const ms = n < 1e11 ? n * 1000 : n; return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10); }
+  const m = raw.match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
+  return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : raw.slice(0, 10);
+}
+function remoteStoreOf(r: any): string { return pickField(r, ['门店', '门店名称', '店铺']) || storeName.value; }
+// 按日期倒序（与业绩看板明细栏一致）
+const remoteRows = computed(() => [...remoteRecords.value].sort((a, b) => remoteDateOf(b).localeCompare(remoteDateOf(a))));
 
 async function loadLocal() {
   try { records.value = await api.bizList('reconcile'); } catch (e: any) { ElMessage.error(e.message || '加载本地记录失败'); }
@@ -253,4 +292,11 @@ async function saveReconcile() {
 .err { color: #c45656; }
 .result-box { background: var(--green-l); border-radius: 8px; padding: 12px; font-size: 13px; color: var(--green-d); }
 .hint-box { background: #FAFBF9; border: 1px dashed var(--line); border-radius: 8px; padding: 16px; font-size: 12.5px; color: var(--ink2); line-height: 1.8; }
+.ledger-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 980px; }
+.ledger-table th { text-align: left; padding: 11px 12px; background: #FAFBF9; color: var(--ink2); font-weight: 600; white-space: nowrap; border-bottom: 1px solid var(--line2); }
+.ledger-table td { padding: 10px 12px; border-bottom: 1px solid var(--line2); }
+.ledger-table tbody tr:hover { background: #FAFBF9; }
+.ledger-table tfoot td { background: #F4F7F4; font-weight: 700; border-top: 2px solid var(--line2); }
+.ledger-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.ledger-table .nowrap { white-space: nowrap; }
 </style>
