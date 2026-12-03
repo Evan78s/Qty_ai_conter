@@ -66,21 +66,40 @@
       </div></div>
     </div>
 
-    <div class="card" style="margin-top:16px"><div class="card-h"><h3>飞书「门店每日台账」记录</h3><span class="page-desc">{{ tableId ? 'table_id: ' + tableId : '未连接' }} · 共 {{ remoteRows.length }} 条</span></div><div class="card-b" style="padding:0">
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>飞书「门店每日台账」记录</h3>
+      <div class="col-actions">
+        <span class="page-desc">{{ tableId ? 'table_id: ' + tableId : '未连接' }} · 共 {{ remoteRows.length }} 条 · 显示 {{ cols.visibleColumns.value.length }}/{{ cols.allColumns.value.length }} 字段</span>
+        <el-popover placement="bottom-end" :width="290" trigger="click">
+          <template #reference><el-button size="small"><el-icon><Tools /></el-icon>列设置</el-button></template>
+          <div class="col-panel">
+            <div class="col-panel-h"><b>显示字段</b><span>勾选要显示的列</span></div>
+            <div class="col-ops">
+              <el-button link type="primary" size="small" @click="cols.selectAll()">全选</el-button>
+              <el-button link size="small" @click="cols.clearAll()">清空</el-button>
+              <el-button link size="small" @click="cols.resetAuto()">按排版推荐</el-button>
+            </div>
+            <div class="col-list">
+              <el-checkbox v-for="c in cols.allColumns.value" :key="c" :model-value="cols.selected.value.includes(c)" @change="cols.toggle(c)">{{ c }}</el-checkbox>
+              <div v-if="!cols.allColumns.value.length" class="page-desc">暂无字段，点「读取台账」拉取</div>
+            </div>
+          </div>
+        </el-popover>
+      </div>
+    </div><div class="card-b" style="padding:0">
       <div style="overflow-x:auto"><table class="ledger-table"><thead><tr>
-        <th>日期</th><th>门店</th><th v-for="c in DETAIL_COLS" :key="c.lb">{{ c.lb }}</th>
+        <th>日期</th><th>门店</th><th v-for="c in cols.visibleColumns.value" :key="c">{{ c }}</th>
       </tr></thead><tbody>
         <tr v-for="(r, i) in remoteRows" :key="r.recordId || i">
           <td class="nowrap">{{ remoteDateOf(r) }}</td>
           <td class="nowrap">{{ remoteStoreOf(r) }}</td>
-          <td v-for="c in DETAIL_COLS" :key="c.lb" :class="c.money ? 'num' : ''">{{ detailCell(r, c) }}</td>
+          <td v-for="c in cols.visibleColumns.value" :key="c" :class="cols.isMoney(c) ? 'num' : ''">{{ cols.valueOf(r, c) }}</td>
         </tr>
-        <tr v-if="!remoteRows.length"><td :colspan="DETAIL_COLS.length + 2" style="text-align:center;padding:24px;color:var(--ink2)">暂无飞书台账记录（可能未绑定表格或未配置「门店每日台账」子表）。</td></tr>
+        <tr v-if="!remoteRows.length"><td :colspan="cols.visibleColumns.value.length + 2" style="text-align:center;padding:24px;color:var(--ink2)">暂无飞书台账记录（可能未绑定表格或未配置「门店每日台账」子表）。</td></tr>
       </tbody>
       <tfoot v-if="remoteRows.length"><tr>
         <td colspan="2" style="text-align:right;padding:10px 12px;font-weight:700">合计（{{ remoteRows.length }} 条）</td>
-        <td v-for="c in DETAIL_COLS" :key="c.lb" :class="c.money ? 'num' : ''" style="padding:10px 12px">
-          {{ c.money ? '¥' + remoteRows.reduce((s,r)=>s+toNum(pickField(r,c.names)),0).toLocaleString() : remoteRows.reduce((s,r)=>s+toNum(pickField(r,c.names)),0) || '—' }}
+        <td v-for="c in cols.visibleColumns.value" :key="c" :class="cols.isMoney(c) ? 'num' : ''" style="padding:10px 12px">
+          {{ cols.isMoney(c) ? '¥' + cols.sumOf(remoteRows, c).toLocaleString() : cols.sumOf(remoteRows, c) || '—' }}
         </td>
       </tr></tfoot>
       </table></div>
@@ -100,6 +119,7 @@ import { ref, computed, onMounted, nextTick } from 'vue';
 import { ElMessage } from 'element-plus';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
+import { useTableColumns } from '../composables';
 
 interface Msg { role: 'user' | 'assistant'; content: string; fields?: Record<string, any> }
 const app = useAppStore();
@@ -143,19 +163,6 @@ function extractFields(content: string): Record<string, any> | null {
 
 function fmtTime(ts: number) { return ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '—'; }
 
-// 台账明细列（与「店铺业绩看板」明细记录栏保持一致的字段口径）
-const DETAIL_COLS: Array<{ lb: string; names: string[]; money: boolean }> = [
-  { lb: '实操总金额', names: ['实操总金额', '实操合计', '实操'], money: true },
-  { lb: '卡扣金额', names: ['卡扣金额', '卡扣合计', '卡扣', '耗卡金额'], money: true },
-  { lb: '充值金额', names: ['充值金额', '充值合计', '充值总额'], money: true },
-  { lb: '总营业额', names: ['总营业额', '营业额合计', '营业额'], money: true },
-  { lb: '美团收款', names: ['美团收款金额', '美团收款', '美团支付'], money: true },
-  { lb: '收款码收款', names: ['收款码收款', '收款码金额', '收款码'], money: true },
-  { lb: 'Pos收款', names: ['Pos收款', 'POS收款', 'pos收款', 'POS机收款', '刷卡收款', 'POS'], money: true },
-  { lb: '总到店人数', names: ['总到店人数', '到店人数', '到店客数'], money: false },
-  { lb: '境外', names: ['境外充值新增人数', '境外充值新增', '境外新增', '境外'], money: false },
-];
-function toNum(v: any): number { return Number(String(v ?? '').replace(/[,，¥\s]/g, '')) || 0; }
 // 飞书原始字段对象：精确列名优先、包含兜底
 function pickField(r: any, names: string[]): string {
   const f = r.fields || {};
@@ -163,12 +170,6 @@ function pickField(r: any, names: string[]): string {
   for (const n of names) { const k = keys.find((k) => k.trim() === n); if (k) return String(f[k] ?? '').trim(); }
   for (const n of names) { const k = keys.find((k) => k.includes(n)); if (k) return String(f[k] ?? '').trim(); }
   return '';
-}
-function detailCell(r: any, col: { names: string[]; money: boolean }): string {
-  const raw = pickField(r, col.names);
-  if (!raw) return '—';
-  if (col.money && /^[\d,，.¥\s]+$/.test(raw)) return '¥' + toNum(raw).toLocaleString();
-  return raw;
 }
 function remoteDateOf(r: any): string {
   const raw = pickField(r, ['日期', '开始日期']);
@@ -180,6 +181,14 @@ function remoteDateOf(r: any): string {
 function remoteStoreOf(r: any): string { return pickField(r, ['门店', '门店名称', '店铺']) || storeName.value; }
 // 按日期倒序（与业绩看板明细栏一致）
 const remoteRows = computed(() => [...remoteRecords.value].sort((a, b) => remoteDateOf(b).localeCompare(remoteDateOf(a))));
+// 列显示设置：全字段可选、按屏幕排版自动分配默认列数、用户勾选持久化
+const PREFERRED_COLS = ['实操总金额', '卡扣金额', '充值金额', '总营业额', '美团收款', '收款码收款', 'Pos收款', '总到店人数', '境外'];
+const cols = useTableColumns({
+  storageKey: 'yyh.reconcile.columns.v1',
+  records: remoteRows,
+  fieldsOf: (r: any) => Object.entries(r.fields || {}).map(([label, value]) => ({ label, value })),
+  preferred: PREFERRED_COLS,
+});
 
 async function loadLocal() {
   try { records.value = await api.bizList('reconcile'); } catch (e: any) { ElMessage.error(e.message || '加载本地记录失败'); }
@@ -292,6 +301,12 @@ async function saveReconcile() {
 .err { color: #c45656; }
 .result-box { background: var(--green-l); border-radius: 8px; padding: 12px; font-size: 13px; color: var(--green-d); }
 .hint-box { background: #FAFBF9; border: 1px dashed var(--line); border-radius: 8px; padding: 16px; font-size: 12.5px; color: var(--ink2); line-height: 1.8; }
+.col-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.col-panel-h { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 6px; }
+.col-panel-h span { font-size: 11px; color: var(--ink2); }
+.col-ops { display: flex; gap: 4px; border-bottom: 1px solid var(--line2); padding-bottom: 6px; margin-bottom: 6px; }
+.col-list { max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.col-list .el-checkbox { margin-right: 0; height: 26px; }
 .ledger-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 980px; }
 .ledger-table th { text-align: left; padding: 11px 12px; background: #FAFBF9; color: var(--ink2); font-weight: 600; white-space: nowrap; border-bottom: 1px solid var(--line2); }
 .ledger-table td { padding: 10px 12px; border-bottom: 1px solid var(--line2); }

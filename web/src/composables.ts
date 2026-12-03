@@ -1,5 +1,5 @@
 import * as echarts from 'echarts';
-import { onMounted, onBeforeUnmount, ref, type Ref } from 'vue';
+import { computed, onMounted, onBeforeUnmount, ref, watch, type Ref, type ComputedRef } from 'vue';
 
 /** ECharts 容器绑定：响应式 + 自动销毁。 */
 export function useChart(elRef: Ref<HTMLElement | null>, option: () => any) {
@@ -21,3 +21,93 @@ export const axis = {
   axisLabel: { color: '#9AA8A2', fontSize: 11 },
   splitLine: { lineStyle: { color: '#F0F3F0' } },
 };
+
+/** 台账表格「列显示设置」：全字段可选 + 按屏幕宽度自动分配默认列数 + 用户勾选持久化。 */
+export interface TableField { label: string; value: any }
+
+export function useTableColumns(opts: {
+  storageKey: string;                       // localStorage key（按页面区分）
+  records: Ref<any[]>;                      // 记录数据源
+  fieldsOf: (r: any) => TableField[];       // 归一化出字段数组（兼容两种数据结构）
+  preferred?: string[];                     // 核心字段，排在可选列表最前、autoFit 时优先显示
+}) {
+  const { storageKey, records, fieldsOf, preferred = [] } = opts;
+
+  // 所有字段：核心字段优先（按 preferred 顺序），其余按数据首次出现顺序
+  const allColumns = computed(() => {
+    const names: string[] = [];
+    for (const r of records.value) for (const f of fieldsOf(r)) {
+      const n = String(f.label ?? '').trim();
+      if (n && !names.includes(n)) names.push(n);
+    }
+    const head = preferred.filter((p) => names.includes(p));
+    return [...head, ...names.filter((n) => !head.includes(n))];
+  });
+
+  // 按屏幕宽度决定默认显示几列（窄屏少放，避免横向滚太久）
+  const fitCount = () => {
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1440;
+    if (w >= 1600) return 12;
+    if (w >= 1280) return 10;
+    if (w >= 1024) return 8;
+    if (w >= 768) return 6;
+    return 4;
+  };
+  const readSaved = (): string[] | null => {
+    try { const s = localStorage.getItem(storageKey); return s ? JSON.parse(s) : null; } catch { return null; }
+  };
+  const saved = readSaved();
+  const userSet = ref(Array.isArray(saved));           // 用户是否手动勾选过（勾选后不再自动适配）
+  const selected = ref<string[]>(Array.isArray(saved) ? (saved as string[]) : []);
+
+  function autoFit() {
+    if (userSet.value) return;                          // 用户手动设过就尊重其选择
+    selected.value = allColumns.value.slice(0, fitCount());
+  }
+  function persist() {
+    userSet.value = true;
+    try { localStorage.setItem(storageKey, JSON.stringify(selected.value)); } catch { /* 隐私模式忽略 */ }
+  }
+  function toggle(col: string) {
+    const i = selected.value.indexOf(col);
+    if (i >= 0) selected.value.splice(i, 1); else selected.value.push(col);
+    // 保持与 allColumns 同序，表格渲染稳定
+    selected.value = allColumns.value.filter((c) => selected.value.includes(c));
+    persist();
+  }
+  function selectAll() { selected.value = [...allColumns.value]; persist(); }
+  function clearAll() { selected.value = []; persist(); }
+  function resetAuto() {
+    userSet.value = false;
+    try { localStorage.removeItem(storageKey); } catch { /* ignore */ }
+    autoFit();
+  }
+
+  autoFit();
+  watch(allColumns, () => autoFit());                  // 数据加载后字段齐了，再按排版适配一次
+  onMounted(() => { autoFit(); window.addEventListener('resize', autoFit); });
+  onBeforeUnmount(() => window.removeEventListener('resize', autoFit));
+
+  const visibleColumns: ComputedRef<string[]> = computed(() => allColumns.value.filter((c) => selected.value.includes(c)));
+  function isMoney(col: string) { return /金额|收款|营业额|卡扣|充值|实操|消费|收入/.test(col) && !/人数|人次|客数/.test(col); }
+  function valueOf(r: any, col: string): string {
+    const fs = fieldsOf(r);
+    const f = fs.find((x) => String(x.label).trim() === col) || fs.find((x) => String(x.label).includes(col));
+    if (!f) return '—';
+    const v = f.value;
+    if (v === undefined || v === null || v === '') return '—';
+    const s = String(v).trim();
+    if (isMoney(col) && /^[\d,，.¥\s]+$/.test(s)) return '¥' + Number(s.replace(/[,，¥\s]/g, '')).toLocaleString();
+    if (typeof v === 'object') return JSON.stringify(v);
+    return s;
+  }
+  function sumOf(recordsIn: any[], col: string): number {
+    return recordsIn.reduce((s, r) => {
+      const fs = fieldsOf(r);
+      const f = fs.find((x) => String(x.label).trim() === col) || fs.find((x) => String(x.label).includes(col));
+      return s + (Number(String(f?.value ?? '').replace(/[,，¥\s]/g, '')) || 0);
+    }, 0);
+  }
+
+  return { allColumns, visibleColumns, selected, userSet, toggle, selectAll, clearAll, resetAuto, isMoney, valueOf, sumOf, fitCount };
+}

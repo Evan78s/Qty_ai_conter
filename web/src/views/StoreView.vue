@@ -42,26 +42,45 @@
     </div>
 
     <div class="card" style="margin-top:16px">
-      <div class="card-h"><h3>门店每日台账 · 明细记录</h3><span class="page-desc">共 {{ ledgerDetail.length }} 条 · 取自「门店每日台账」逐条原始字段</span></div>
+      <div class="card-h"><h3>门店每日台账 · 明细记录</h3>
+        <div class="col-actions">
+          <span class="page-desc">共 {{ ledgerDetail.length }} 条 · 显示 {{ cols.visibleColumns.value.length }}/{{ cols.allColumns.value.length }} 字段</span>
+          <el-popover placement="bottom-end" :width="290" trigger="click">
+            <template #reference><el-button size="small"><el-icon><Tools /></el-icon>列设置</el-button></template>
+            <div class="col-panel">
+              <div class="col-panel-h"><b>显示字段</b><span>勾选要显示的列</span></div>
+              <div class="col-ops">
+                <el-button link type="primary" size="small" @click="cols.selectAll()">全选</el-button>
+                <el-button link size="small" @click="cols.clearAll()">清空</el-button>
+                <el-button link size="small" @click="cols.resetAuto()">按排版推荐</el-button>
+              </div>
+              <div class="col-list">
+                <el-checkbox v-for="c in cols.allColumns.value" :key="c" :model-value="cols.selected.value.includes(c)" @change="cols.toggle(c)">{{ c }}</el-checkbox>
+                <div v-if="!cols.allColumns.value.length" class="page-desc">暂无字段，点「读取数据」拉取台账</div>
+              </div>
+            </div>
+          </el-popover>
+        </div>
+      </div>
       <div class="card-b" style="padding:0">
         <div class="table-scroll">
           <table class="detail-table">
             <thead><tr>
               <th>日期</th><th>门店</th>
-              <th v-for="c in DETAIL_COLS" :key="c.lb">{{ c.lb }}</th>
+              <th v-for="c in cols.visibleColumns.value" :key="c">{{ c }}</th>
             </tr></thead>
             <tbody>
               <tr v-for="(r,i) in ledgerDetail" :key="i">
                 <td class="nowrap">{{ dateOf(r) || '—' }}</td>
                 <td class="nowrap">{{ storeNameOf(r.storeId) }}</td>
-                <td v-for="c in DETAIL_COLS" :key="c.lb" :class="c.money ? 'num' : ''">{{ detailCell(r, c) }}</td>
+                <td v-for="c in cols.visibleColumns.value" :key="c" :class="cols.isMoney(c) ? 'num' : ''">{{ cols.valueOf(r, c) }}</td>
               </tr>
-              <tr v-if="!ledgerDetail.length"><td :colspan="DETAIL_COLS.length + 2" style="text-align:center;padding:24px;color:var(--ink2)">暂无台账数据，点「读取数据」拉取</td></tr>
+              <tr v-if="!ledgerDetail.length"><td :colspan="cols.visibleColumns.value.length + 2" style="text-align:center;padding:24px;color:var(--ink2)">暂无台账数据，点「读取数据」拉取</td></tr>
             </tbody>
             <tfoot v-if="ledgerDetail.length"><tr>
               <td colspan="2" style="text-align:right;padding:10px 12px;font-weight:700">合计（{{ ledgerDetail.length }} 条）</td>
-              <td v-for="c in DETAIL_COLS" :key="c.lb" :class="c.money ? 'num' : ''" style="padding:10px 12px">
-                {{ c.money ? '¥' + ledgerDetail.reduce((s,r)=>s+toNum(rawFieldVal(r,c.names)),0).toLocaleString() : ledgerDetail.reduce((s,r)=>s+toNum(rawFieldVal(r,c.names)),0) || '—' }}
+              <td v-for="c in cols.visibleColumns.value" :key="c" :class="cols.isMoney(c) ? 'num' : ''" style="padding:10px 12px">
+                {{ cols.isMoney(c) ? '¥' + cols.sumOf(ledgerDetail, c).toLocaleString() : cols.sumOf(ledgerDetail, c) || '—' }}
               </td>
             </tr></tfoot>
           </table>
@@ -143,7 +162,7 @@ import { ElMessage } from 'element-plus';
 import { Tools, Refresh } from '@element-plus/icons-vue';
 import { useAppStore } from '../stores/app';
 import { api } from '../api';
-import { useChart, axis } from '../composables';
+import { useChart, axis, useTableColumns } from '../composables';
 
 const app = useAppStore();
 const period = ref('day'); const klineUnit = ref('week'); const metric = ref('revenue');
@@ -222,36 +241,19 @@ const LABEL: Record<string, string> = {
   meituanPay: '美团收款', codePay: '收款码收款', posPay: 'Pos收款',
 };
 
-// 台账明细记录栏：按用户指定的列逐条显示「门店每日台账」原始字段值（不求和）
-const DETAIL_COLS: Array<{ lb: string; names: string[]; money: boolean }> = [
-  { lb: '实操总金额', names: ['实操总金额', '实操合计', '实操'], money: true },
-  { lb: '卡扣金额', names: ['卡扣金额', '卡扣合计', '卡扣', '耗卡金额'], money: true },
-  { lb: '充值金额', names: ['充值金额', '充值合计', '充值总额'], money: true },
-  { lb: '总营业额', names: ['总营业额', '营业额合计', '营业额'], money: true },
-  { lb: '美团收款', names: ['美团收款金额', '美团收款', '美团支付'], money: true },
-  { lb: '收款码收款', names: ['收款码收款', '收款码金额', '收款码'], money: true },
-  { lb: 'Pos收款', names: ['Pos收款', 'POS收款', 'pos收款', 'POS机收款', '刷卡收款', 'POS'], money: true },
-  { lb: '总到店人数', names: ['总到店人数', '到店人数', '到店客数'], money: false },
-  { lb: '境外', names: ['境外充值新增人数', '境外充值新增', '境外新增', '境外'], money: false },
-];
-function rawFieldVal(r: any, names: string[]): string {
-  const fs = r.payload?.fields || [];
-  for (const n of names) { const f = fs.find((x: any) => String(x.label).trim() === n); if (f) return String(f.value ?? '').trim(); }
-  for (const n of names) { const f = fs.find((x: any) => String(x.label).includes(n)); if (f) return String(f.value ?? '').trim(); }
-  for (const n of names) { const v = r.payload?.[n]; if (v !== undefined && v !== null && v !== '') return String(v).trim(); }
-  return '';
-}
-function detailCell(r: any, col: { names: string[]; money: boolean }): string {
-  const raw = rawFieldVal(r, col.names);
-  if (!raw) return '—';
-  if (col.money && /^[\d,，.¥\s]+$/.test(raw)) return '¥' + toNum(raw).toLocaleString();
-  return raw;
-}
 // 明细固定取「门店每日台账」日数据：按门店 + 自定义时间段过滤，日期倒序（最新在上）
 const ledgerDetail = computed(() => {
   let rows = app.currentStore === 'all' ? dailyRows.value : dailyRows.value.filter((r) => r.storeId === app.currentStore);
   if (dateRange.value && dateRange.value.length === 2) rows = rows.filter(inRange);
   return [...rows].sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
+});
+// 列显示设置：全字段可选、按屏幕排版自动分配默认列数、用户勾选持久化
+const PREFERRED_COLS = ['实操总金额', '卡扣金额', '充值金额', '总营业额', '美团收款', '收款码收款', 'Pos收款', '总到店人数', '境外'];
+const cols = useTableColumns({
+  storageKey: 'yyh.store.columns.v1',
+  records: ledgerDetail,
+  fieldsOf: (r: any) => (r.payload?.fields || []).map((f: any) => ({ label: String(f.label ?? '').trim(), value: f.value })),
+  preferred: PREFERRED_COLS,
 });
 function toNum(v: any): number { return Number(String(v ?? '').replace(/[,，¥\s]/g, '')) || 0; }
 function fieldVal(r: any, names: string[]): number {
@@ -533,6 +535,12 @@ async function writeFeishu() {
 .field-hint { font-size: 11px; color: var(--ink2); background: #FAFBF9; border: 1px solid var(--line2); border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; line-height: 1.6; }
 .range-hint { font-size: 12px; color: #2E7D6B; background: var(--green-l); border: 1px solid rgba(46,125,107,.2); border-radius: 6px; padding: 9px 12px; margin-bottom: 12px; line-height: 1.6; display: flex; align-items: center; flex-wrap: wrap; }
 .chart-note { font-size: 11px; color: var(--ink2); text-align: center; margin-top: -4px; }
+.col-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.col-panel-h { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 6px; }
+.col-panel-h span { font-size: 11px; color: var(--ink2); }
+.col-ops { display: flex; gap: 4px; border-bottom: 1px solid var(--line2); padding-bottom: 6px; margin-bottom: 6px; }
+.col-list { max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.col-list .el-checkbox { margin-right: 0; height: 26px; }
 .table-scroll { width: 100%; overflow-x: auto; }
 .detail-table { width: 100%; border-collapse: collapse; font-size: 12px; min-width: 980px; }
 .detail-table th { text-align: left; padding: 11px 12px; background: #FAFBF9; color: var(--ink2); font-weight: 600; white-space: nowrap; border-bottom: 1px solid var(--line2); }
