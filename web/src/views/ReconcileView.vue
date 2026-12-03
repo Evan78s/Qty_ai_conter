@@ -72,14 +72,14 @@
         <el-popover placement="bottom-end" :width="290" trigger="click">
           <template #reference><el-button size="small"><el-icon><Tools /></el-icon>列设置</el-button></template>
           <div class="col-panel">
-            <div class="col-panel-h"><b>显示字段</b><span>勾选要显示的列</span></div>
+            <div class="col-panel-h"><b>显示字段</b><span>最多 9 列 · 加一先隐藏一</span></div>
             <div class="col-ops">
               <el-button link type="primary" size="small" @click="cols.selectAll()">全选</el-button>
               <el-button link size="small" @click="cols.clearAll()">清空</el-button>
               <el-button link size="small" @click="cols.resetAuto()">按排版推荐</el-button>
             </div>
             <div class="col-list">
-              <el-checkbox v-for="c in cols.allColumns.value" :key="c" :model-value="cols.selected.value.includes(c)" @change="cols.toggle(c)">{{ c }}</el-checkbox>
+              <el-checkbox v-for="c in cols.allColumns.value" :key="c" :model-value="cols.selected.value.includes(c)" @change="onToggle(c)">{{ c }}</el-checkbox>
               <div v-if="!cols.allColumns.value.length" class="page-desc">暂无字段，点「读取台账」拉取</div>
             </div>
           </div>
@@ -119,7 +119,7 @@ import { ref, computed, onMounted, nextTick } from 'vue';
 import { ElMessage } from 'element-plus';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
-import { useTableColumns } from '../composables';
+import { useTableColumns, MAX_TABLE_COLUMNS } from '../composables';
 
 interface Msg { role: 'user' | 'assistant'; content: string; fields?: Record<string, any> }
 const app = useAppStore();
@@ -189,6 +189,7 @@ const cols = useTableColumns({
   fieldsOf: (r: any) => Object.entries(r.fields || {}).map(([label, value]) => ({ label, value })),
   preferred: PREFERRED_COLS,
 });
+function onToggle(c: string) { if (!cols.toggle(c)) ElMessage.warning(`最多显示 ${MAX_TABLE_COLUMNS} 列，请先隐藏一个字段再勾选新字段`); }
 
 async function loadLocal() {
   try { records.value = await api.bizList('reconcile'); } catch (e: any) { ElMessage.error(e.message || '加载本地记录失败'); }

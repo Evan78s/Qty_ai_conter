@@ -48,14 +48,14 @@
           <el-popover placement="bottom-end" :width="290" trigger="click">
             <template #reference><el-button size="small"><el-icon><Tools /></el-icon>列设置</el-button></template>
             <div class="col-panel">
-              <div class="col-panel-h"><b>显示字段</b><span>勾选要显示的列</span></div>
+              <div class="col-panel-h"><b>显示字段</b><span>最多 9 列 · 加一先隐藏一</span></div>
               <div class="col-ops">
                 <el-button link type="primary" size="small" @click="cols.selectAll()">全选</el-button>
                 <el-button link size="small" @click="cols.clearAll()">清空</el-button>
                 <el-button link size="small" @click="cols.resetAuto()">按排版推荐</el-button>
               </div>
               <div class="col-list">
-                <el-checkbox v-for="c in cols.allColumns.value" :key="c" :model-value="cols.selected.value.includes(c)" @change="cols.toggle(c)">{{ c }}</el-checkbox>
+                <el-checkbox v-for="c in cols.allColumns.value" :key="c" :model-value="cols.selected.value.includes(c)" @change="onToggle(c)">{{ c }}</el-checkbox>
                 <div v-if="!cols.allColumns.value.length" class="page-desc">暂无字段，点「读取数据」拉取台账</div>
               </div>
             </div>
@@ -162,7 +162,7 @@ import { ElMessage } from 'element-plus';
 import { Tools, Refresh } from '@element-plus/icons-vue';
 import { useAppStore } from '../stores/app';
 import { api } from '../api';
-import { useChart, axis, useTableColumns } from '../composables';
+import { useChart, axis, useTableColumns, MAX_TABLE_COLUMNS } from '../composables';
 
 const app = useAppStore();
 const period = ref('day'); const klineUnit = ref('week'); const metric = ref('revenue');
@@ -255,6 +255,7 @@ const cols = useTableColumns({
   fieldsOf: (r: any) => (r.payload?.fields || []).map((f: any) => ({ label: String(f.label ?? '').trim(), value: f.value })),
   preferred: PREFERRED_COLS,
 });
+function onToggle(c: string) { if (!cols.toggle(c)) ElMessage.warning(`最多显示 ${MAX_TABLE_COLUMNS} 列，请先隐藏一个字段再勾选新字段`); }
 function toNum(v: any): number { return Number(String(v ?? '').replace(/[,，¥\s]/g, '')) || 0; }
 function fieldVal(r: any, names: string[]): number {
   const fs = r.payload?.fields || [];

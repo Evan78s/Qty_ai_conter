@@ -25,6 +25,9 @@ export const axis = {
 /** 台账表格「列显示设置」：全字段可选 + 按屏幕宽度自动分配默认列数 + 用户勾选持久化。 */
 export interface TableField { label: string; value: any }
 
+/** 业务字段最多显示 9 列（日期、门店两个固定列不计入）；要加一个新字段必须先隐藏一个。 */
+export const MAX_TABLE_COLUMNS = 9;
+
 export function useTableColumns(opts: {
   storageKey: string;                       // localStorage key（按页面区分）
   records: Ref<any[]>;                      // 记录数据源
@@ -44,21 +47,18 @@ export function useTableColumns(opts: {
     return [...head, ...names.filter((n) => !head.includes(n))];
   });
 
-  // 按屏幕宽度决定默认显示几列（窄屏少放，避免横向滚太久）
+  // 按屏幕宽度决定默认显示几列（窄屏少放，避免横向滚太久）；硬上限 9 列
   const fitCount = () => {
     const w = typeof window !== 'undefined' ? window.innerWidth : 1440;
-    if (w >= 1600) return 12;
-    if (w >= 1280) return 10;
-    if (w >= 1024) return 8;
-    if (w >= 768) return 6;
-    return 4;
+    const n = w >= 1600 ? 12 : w >= 1280 ? 10 : w >= 1024 ? 8 : w >= 768 ? 6 : 4;
+    return Math.min(n, MAX_TABLE_COLUMNS);
   };
   const readSaved = (): string[] | null => {
     try { const s = localStorage.getItem(storageKey); return s ? JSON.parse(s) : null; } catch { return null; }
   };
   const saved = readSaved();
   const userSet = ref(Array.isArray(saved));           // 用户是否手动勾选过（勾选后不再自动适配）
-  const selected = ref<string[]>(Array.isArray(saved) ? (saved as string[]) : []);
+  const selected = ref<string[]>(Array.isArray(saved) ? (saved as string[]).slice(0, MAX_TABLE_COLUMNS) : []); // 旧版本可能存了 >9 列，裁剪
 
   function autoFit() {
     if (userSet.value) return;                          // 用户手动设过就尊重其选择
@@ -68,14 +68,20 @@ export function useTableColumns(opts: {
     userSet.value = true;
     try { localStorage.setItem(storageKey, JSON.stringify(selected.value)); } catch { /* 隐私模式忽略 */ }
   }
-  function toggle(col: string) {
+  // 勾选/取消：已满 9 列时不允许再新增（必须先隐藏一个），返回是否成功
+  function toggle(col: string): boolean {
     const i = selected.value.indexOf(col);
-    if (i >= 0) selected.value.splice(i, 1); else selected.value.push(col);
+    if (i >= 0) selected.value.splice(i, 1);
+    else {
+      if (selected.value.length >= MAX_TABLE_COLUMNS) return false;
+      selected.value.push(col);
+    }
     // 保持与 allColumns 同序，表格渲染稳定
     selected.value = allColumns.value.filter((c) => selected.value.includes(c));
     persist();
+    return true;
   }
-  function selectAll() { selected.value = [...allColumns.value]; persist(); }
+  function selectAll() { selected.value = allColumns.value.slice(0, MAX_TABLE_COLUMNS); persist(); }
   function clearAll() { selected.value = []; persist(); }
   function resetAuto() {
     userSet.value = false;
