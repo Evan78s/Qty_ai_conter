@@ -78,6 +78,53 @@ export class BizRemoteController {
     return result;
   }
 
+  /**
+   * 数据源元信息：一次返回各模块「真正读到的子表名 / 条数 / 日期范围」，供看板状态栏显示与核对。
+   * 与 diagnose 的区别：这里只做轻量解析+计数，不列字段样本，前端每次点「读取数据」都会刷新。
+   * 必须声明在 @Get(':type') 之前，否则会被动态路由当成 type 吃掉。
+   */
+  @Get('meta')
+  async meta(@Query('storeId') storeId?: string) {
+    const sid = !storeId || storeId === 'all' ? '' : String(storeId);
+    const rows = await db.select().from(schema.storeFeishuBindings);
+    const binding = sid ? rows.find((r) => r.storeId === sid) : rows.find((r) => r.status === 'active');
+    const empty = () => ({ tableId: '', tableName: '', count: 0, minDate: '', maxDate: '', error: '' });
+    const out: any = { ledger: empty(), performance: empty(), store: empty(), price: empty() };
+    if (!binding) {
+      const msg = sid ? '当前门店未绑定飞书表格' : '尚无启用的飞书表格绑定';
+      for (const k of Object.keys(out)) out[k].error = msg;
+      return out;
+    }
+    let tables: { tableId: string; name: string }[] = [];
+    try { tables = await this.feishu.listTables(binding); }
+    catch (e: any) {
+      const msg = `拉取子表列表失败：${e?.message || '未知错误'}`;
+      for (const k of Object.keys(out)) out[k].error = msg;
+      return out;
+    }
+    const inspect = async (key: string, resolve: () => Promise<string>) => {
+      try {
+        const tableId = await resolve();
+        const tableName = tables.find((t) => t.tableId === tableId)?.name || tableId;
+        const records = await this.feishu.listRecords(binding, tableId, 500);
+        const dates = records
+          .map((r) => this.feishu.normalizeRecord(r, key, sid).payload?.date)
+          .filter((d: any) => !!d).map((d: any) => String(d)).sort();
+        out[key] = {
+          tableId, tableName, count: records.length,
+          minDate: dates[0] || '', maxDate: dates[dates.length - 1] || '', error: '',
+        };
+      } catch (e: any) { out[key].error = e?.message || '读取失败'; }
+    };
+    await Promise.all([
+      inspect('ledger', () => this.feishu.resolveLedgerTable(binding)),
+      inspect('performance', () => this.feishu.resolvePerformanceTable(binding)),
+      inspect('store', () => this.feishu.resolveStoreTable(binding)),
+      inspect('price', () => this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格'])),
+    ]);
+    return out;
+  }
+
   /** 按模块读取：type = performance(店铺周月汇总) / ledger(门店每日台账) / store(门店档案) / price(价目表)。 */
   @Get(':type')
   async read(@Req() req: Request, @Param('type') type: string, @Query('storeId') storeId?: string) {

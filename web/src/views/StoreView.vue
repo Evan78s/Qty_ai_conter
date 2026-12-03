@@ -4,6 +4,7 @@
       <div><div class="page-title">店铺业绩看板</div><div class="page-desc">日读「门店每日台账」· 周/月读「门店周月汇总」按类型筛选</div></div>
       <div class="toolbar">
         <el-radio-group v-model="period"><el-radio-button value="day">日</el-radio-button><el-radio-button value="week">周</el-radio-button><el-radio-button value="month">月</el-radio-button></el-radio-group>
+        <el-button type="primary" plain :loading="loading" @click="load(true)"><el-icon><Refresh /></el-icon>读取数据</el-button>
         <el-button @click="openDiagnose"><el-icon><Tools /></el-icon>数据源诊断</el-button>
         <el-button type="primary" @click="openAi"><el-icon><Sparkles /></el-icon>AI 对账核对</el-button>
       </div>
@@ -105,7 +106,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, nextTick } from 'vue';
 import { ElMessage } from 'element-plus';
-import { Tools } from '@element-plus/icons-vue';
+import { Tools, Refresh } from '@element-plus/icons-vue';
 import { useAppStore } from '../stores/app';
 import { api } from '../api';
 import { useChart, axis } from '../composables';
@@ -114,9 +115,11 @@ const app = useAppStore();
 const period = ref('day'); const klineUnit = ref('week'); const metric = ref('revenue');
 const aiOpen = ref(false); const aiLoading = ref(false); const aiResult = ref('');
 // 双数据源：日维度读「门店每日台账」，周/月维度读「门店周月汇总」并按「类型」字段筛选
-const dailyRows = ref<any[]>([]);   // 门店每日台账（日数据，28条）
+const dailyRows = ref<any[]>([]);   // 门店每日台账（日数据，严格来自该表）
 const summaryRows = ref<any[]>([]); // 门店周月汇总（含周/月两类，按「类型」区分）
-const remoteError = ref(''); const remoteOk = ref(false);
+const loading = ref(false);         // 「读取数据」按钮 loading，防并发
+const sourceMeta = ref<any>(null);  // 后端返回的真实子表名/条数/日期范围
+const ledgerErr = ref(''); const summaryErr = ref('');
 const diagOpen = ref(false); const diagLoading = ref(false); const diag = ref<any>(null);
 
 // 「类型」字段值：周月汇总表用「周」/「月」区分两类统计
@@ -131,13 +134,24 @@ const all = computed(() => {
   const want = period.value === 'week' ? '周' : '月';
   return summaryRows.value.filter((r) => typeOf(r).includes(want));
 });
+const sourceKey = computed(() => period.value === 'day' ? 'ledger' : 'performance');
 const sourceName = computed(() => period.value === 'day' ? '门店每日台账' : period.value === 'week' ? '门店周月汇总·周' : '门店周月汇总·月');
-const sourceOk = computed(() => remoteOk.value && all.value.length > 0);
+const curMeta = computed(() => sourceMeta.value?.[sourceKey.value] || null);
+const curErr = computed(() => sourceKey.value === 'ledger' ? ledgerErr.value : summaryErr.value);
+const sourceOk = computed(() => !curErr.value && all.value.length > 0);
+const dateRange = computed(() => {
+  const m = curMeta.value;
+  return m?.minDate ? `${m.minDate}${m.maxDate && m.maxDate !== m.minDate ? ' ~ ' + m.maxDate : ''}` : '';
+});
 const sourceText = computed(() => {
-  if (remoteOk.value) return all.value.length
-    ? `数据源：飞书「${sourceName.value}」（${all.value.length} 条）`
-    : `数据源：飞书「${sourceName.value}」已连通，但该分类暂无数据`;
-  return `数据源：本地降级${remoteError.value ? '（' + remoteError.value.slice(0, 60) + '）' : ''}`;
+  const realName = curMeta.value?.tableName ? curMeta.value.tableName : sourceName.value;
+  const range = dateRange.value ? `，日期 ${dateRange.value}` : '';
+  if (curErr.value) return `数据源：${realName} 读取失败（${curErr.value.slice(0, 40)}）— 点「读取数据」重试`;
+  if (sourceMeta.value && curMeta.value?.count && !all.value.length)
+    return `数据源：飞书「${realName}」（${curMeta.value.count} 条${range}），当前分类无匹配数据`;
+  return all.value.length
+    ? `数据源：飞书「${realName}」（${all.value.length} 条${range}）`
+    : '数据源：暂无数据，请检查绑定后点「读取数据」';
 });
 
 // 字段别名：按精确优先、包含兜底匹配飞书子表列名。越具体的名字放越前。
@@ -206,7 +220,15 @@ const missingHint = computed(() => {
 const filtered = computed(() => app.currentStore === 'all' ? all.value : all.value.filter((r) => r.storeId === app.currentStore));
 // K 线固定取「门店每日台账」的日数据（开高低收需要日粒度），不受日/周/月切换影响
 const dailyFiltered = computed(() => app.currentStore === 'all' ? dailyRows.value : dailyRows.value.filter((r) => r.storeId === app.currentStore));
-const periodLabel = computed(() => period.value === 'day' ? '今日' : period.value === 'week' ? '本周' : '本月');
+// 日维度显示台账里实际取到的日期，不再写死"今日"——避免台账最新数据不是当天时误导
+const currentDate = computed(() => {
+  const sorted = [...dailyFiltered.value].filter((r) => !!dateOf(r)).sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
+  return dateOf(sorted[0] || {});
+});
+const periodLabel = computed(() => {
+  if (period.value === 'day') return currentDate.value ? currentDate.value.slice(5) : '当日';
+  return period.value === 'week' ? '本周' : '本月';
+});
 function bucketOf(d: string): string {
   if (period.value === 'month') return monthKey(d);
   if (period.value === 'week') return weekKey(d);
@@ -327,24 +349,39 @@ const rTrend = useChart(trendEl, () => {
 });
 renders.push(rKline.render, rAdd.render, rGood.render, rTrend.render);
 function redrawAll() { nextTick(() => renders.forEach((r) => r())); }
-watch([period, klineUnit, metric, () => app.currentStore], redrawAll);
+watch([klineUnit, metric], redrawAll);
+// 切换维度只重绘；若目标维度当前无数据（首次没拉到/失败），自动补拉一次
+watch(period, () => {
+  redrawAll();
+  const empty = period.value === 'day' ? !dailyRows.value.length : !summaryRows.value.length;
+  if (empty && !loading.value) load();
+});
+// 切换门店必须重新拉该门店的飞书数据，否则看到的还是上一家店的数据
+watch(() => app.currentStore, () => { if (!loading.value) load(); });
 
-async function load() {
-  remoteError.value = ''; remoteOk.value = false;
-  const errs: string[] = [];
-  // 两张表分别读取：任一张失败不影响另一张，也不静默吞掉错误
+async function load(force = false) {
+  if (loading.value) return;
+  loading.value = true;
+  ledgerErr.value = ''; summaryErr.value = '';
+  // 真实子表名/条数/日期范围：让状态栏能核对"日维度读的到底是不是每日台账"
+  try { sourceMeta.value = await api.bizRemoteMeta(app.currentStore); }
+  catch { sourceMeta.value = null; }
+  // 两张表独立读取：任一张失败不影响另一张，也不静默吞掉错误
   try { dailyRows.value = await api.bizRemote('ledger', app.currentStore); }
-  catch (e: any) { dailyRows.value = []; errs.push('每日台账：' + (e?.message || '读取失败')); }
+  catch (e: any) { dailyRows.value = []; ledgerErr.value = e?.message || '读取失败'; }
   try { summaryRows.value = await api.bizRemote('performance', app.currentStore); }
-  catch (e: any) { summaryRows.value = []; errs.push('周月汇总：' + (e?.message || '读取失败')); }
-  remoteError.value = errs.join('；');
-  remoteOk.value = dailyRows.value.length > 0 || summaryRows.value.length > 0;
-  // 两张都读不到时才降级本地，保留错误供诊断
-  if (!remoteOk.value) {
-    try { const local = await api.bizList('reconcile', app.currentStore); dailyRows.value = local; summaryRows.value = local; }
-    catch { dailyRows.value = []; summaryRows.value = []; }
+  catch (e: any) { summaryRows.value = []; summaryErr.value = e?.message || '读取失败'; }
+  // 关键：日维度严格只用「每日台账」数据，绝不把本地降级行塞进 dailyRows，
+  // 否则"日"看到的就不是台账数据了。本地降级只作为周/月维度的最后兜底并明确标注。
+  if (!summaryRows.value.length && !summaryErr.value) {
+    try {
+      const local = await api.bizList('reconcile', app.currentStore);
+      if (local?.length) { summaryRows.value = local; summaryErr.value = '飞书无数据，暂用本地留痕（非台账）'; }
+    } catch { /* 本地也无数据，留空 */ }
   }
   redrawAll();
+  loading.value = false;
+  if (force) ElMessage.success('数据已重新读取');
 }
 async function openDiagnose() {
   diagOpen.value = true; diagLoading.value = true; diag.value = null;
