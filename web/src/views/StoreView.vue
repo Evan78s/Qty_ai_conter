@@ -3,7 +3,9 @@
     <div class="page-head">
       <div><div class="page-title">店铺业绩看板</div><div class="page-desc">日读「门店每日台账」· 周/月读「门店周月汇总」按类型筛选</div></div>
       <div class="toolbar">
-        <el-radio-group v-model="period"><el-radio-button value="day">日</el-radio-button><el-radio-button value="week">周</el-radio-button><el-radio-button value="month">月</el-radio-button></el-radio-group>
+        <el-radio-group v-model="period" :disabled="!!dateRange"><el-radio-button value="day">日</el-radio-button><el-radio-button value="week">周</el-radio-button><el-radio-button value="month">月</el-radio-button></el-radio-group>
+        <el-date-picker v-model="dateRange" type="daterange" value-format="YYYY-MM-DD" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" style="width:250px" :clearable="true" />
+        <el-button :type="isLastMonth ? 'primary' : 'default'" :plain="!isLastMonth" @click="setLastMonth">上月</el-button>
         <el-button type="primary" plain :loading="loading" @click="load(true)"><el-icon><Refresh /></el-icon>读取数据</el-button>
         <el-button @click="openDiagnose"><el-icon><Tools /></el-icon>数据源诊断</el-button>
         <el-button type="primary" @click="openAi"><el-icon><Sparkles /></el-icon>AI 对账核对</el-button>
@@ -14,6 +16,10 @@
       <span>{{ sourceText }}</span>
       <el-button link type="primary" size="small" @click="openDiagnose" style="margin-left:auto">查看诊断</el-button>
     </div>
+    <div v-if="dateRange && dateRange.length === 2" class="range-hint">
+      <b>自定义时间段</b>：{{ dateRange[0] }} 至 {{ dateRange[1] }}（按「门店每日台账」逐日汇总，共 {{ all.length }} 条记录）
+      <el-button link type="primary" size="small" style="margin-left:8px" @click="dateRange=null">清除，回到日/周/月</el-button>
+    </div>
     <div v-if="detected.length" class="field-hint">已识别字段：{{ detected.join('、') }}　<span v-if="missingHint">· {{ missingHint }}</span></div>
 
     <div class="grid g4">
@@ -22,10 +28,10 @@
 
     <div class="grid g2" style="margin-top:16px">
       <div class="card"><div class="card-h">
-        <h3>业绩 K 线图</h3>
-        <el-radio-group v-model="klineUnit" size="small"><el-radio-button value="week">按周</el-radio-button><el-radio-button value="month">按月</el-radio-button></el-radio-group>
+        <h3>营业额趋势波形图</h3>
+        <el-radio-group v-model="klineUnit" size="small"><el-radio-button value="day">按日</el-radio-button><el-radio-button value="week">按周</el-radio-button><el-radio-button value="month">按月</el-radio-button></el-radio-group>
       </div><div class="card-b"><div ref="klineEl" class="chart"></div>
-        <div class="chart-note">取自「门店每日台账」日数据，每根 K 线 = 一周期营业额的开 / 收 / 低 / 高；<span style="color:#C0392B">红涨</span> / <span style="color:#2E7D6B">绿跌</span></div>
+        <div class="chart-note">取自「门店每日台账」日数据，按日 / 周 / 月聚合成平滑趋势波形；可直观看出营业额的起伏走势</div>
       </div></div>
       <div class="card"><div class="card-h"><h3>新增人数构成</h3><span class="page-desc">{{ periodLabel }}汇总</span></div><div class="card-b"><div ref="addEl" class="chart"></div></div></div>
     </div>
@@ -113,6 +119,7 @@ import { useChart, axis } from '../composables';
 
 const app = useAppStore();
 const period = ref('day'); const klineUnit = ref('week'); const metric = ref('revenue');
+const dateRange = ref<string[] | null>(null); // 自定义时间段（YYYY-MM-DD），优先于日/周/月
 const aiOpen = ref(false); const aiLoading = ref(false); const aiResult = ref('');
 // 双数据源：日维度读「门店每日台账」，周/月维度读「门店周月汇总」并按「类型」字段筛选
 const dailyRows = ref<any[]>([]);   // 门店每日台账（日数据，严格来自该表）
@@ -128,24 +135,35 @@ function typeOf(r: any): string {
   const v = p['类型'] ?? (p.fields || []).find((x: any) => String(x.label).trim() === '类型')?.value;
   return String(v ?? '').trim();
 }
-// 当前维度使用的记录集：日=每日台账；周/月=周月汇总里「类型=周/月」的行
+// 当前使用的记录集：
+// ① 选了自定义时间段 → 一律按「门店每日台账」逐日过滤（时间段要精确到日，周月汇总做不到）；
+// ② 否则 日=每日台账；周/月=周月汇总里「类型=周/月」的行。
+const inRange = (r: any): boolean => {
+  if (!dateRange.value || dateRange.value.length !== 2) return true;
+  const d = dateOf(r); if (!d) return false;
+  return d >= dateRange.value[0] && d <= dateRange.value[1];
+};
 const all = computed(() => {
+  if (dateRange.value && dateRange.value.length === 2) return dailyRows.value.filter(inRange);
   if (period.value === 'day') return dailyRows.value;
   const want = period.value === 'week' ? '周' : '月';
   return summaryRows.value.filter((r) => typeOf(r).includes(want));
 });
-const sourceKey = computed(() => period.value === 'day' ? 'ledger' : 'performance');
-const sourceName = computed(() => period.value === 'day' ? '门店每日台账' : period.value === 'week' ? '门店周月汇总·周' : '门店周月汇总·月');
+const sourceKey = computed(() => (dateRange.value && dateRange.value.length === 2) || period.value === 'day' ? 'ledger' : 'performance');
+const sourceName = computed(() => {
+  if ((dateRange.value && dateRange.value.length === 2) || period.value === 'day') return '门店每日台账';
+  return period.value === 'week' ? '门店周月汇总·周' : '门店周月汇总·月';
+});
 const curMeta = computed(() => sourceMeta.value?.[sourceKey.value] || null);
 const curErr = computed(() => sourceKey.value === 'ledger' ? ledgerErr.value : summaryErr.value);
 const sourceOk = computed(() => !curErr.value && all.value.length > 0);
-const dateRange = computed(() => {
+const sourceDateRange = computed(() => {
   const m = curMeta.value;
   return m?.minDate ? `${m.minDate}${m.maxDate && m.maxDate !== m.minDate ? ' ~ ' + m.maxDate : ''}` : '';
 });
 const sourceText = computed(() => {
   const realName = curMeta.value?.tableName ? curMeta.value.tableName : sourceName.value;
-  const range = dateRange.value ? `，日期 ${dateRange.value}` : '';
+  const range = sourceDateRange.value ? `，日期 ${sourceDateRange.value}` : '';
   if (curErr.value) return `数据源：${realName} 读取失败（${curErr.value.slice(0, 40)}）— 点「读取数据」重试`;
   if (sourceMeta.value && curMeta.value?.count && !all.value.length)
     return `数据源：飞书「${realName}」（${curMeta.value.count} 条${range}），当前分类无匹配数据`;
@@ -226,6 +244,7 @@ const currentDate = computed(() => {
   return dateOf(sorted[0] || {});
 });
 const periodLabel = computed(() => {
+  if (dateRange.value && dateRange.value.length === 2) return '本时段';
   if (period.value === 'day') return currentDate.value ? currentDate.value.slice(5) : '当日';
   return period.value === 'week' ? '本周' : '本月';
 });
@@ -235,6 +254,8 @@ function bucketOf(d: string): string {
   return d;
 }
 const currentBucket = computed(() => {
+  // 自定义时间段：整个区间全部记录都算进来（all 已按日期过滤）
+  if (dateRange.value && dateRange.value.length === 2) return filtered.value;
   const sorted = [...filtered.value].sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
   const latest = dateOf(sorted[0] || {}); if (!latest) return [];
   const key = bucketOf(latest);
@@ -273,16 +294,17 @@ const channels = computed(() => {
   }
   return Object.entries(m).map(([name, value]) => ({ name, value }));
 });
+// 波形趋势数据：按日/周/月聚合每日台账的营业额（合计），形成平滑走势
 const klineData = computed(() => {
-  const g: Record<string, number[]> = {};
+  const g: Record<string, number> = {};
   for (const r of dailyFiltered.value) {
     const d = dateOf(r); if (!d) continue;
-    const k = klineUnit.value === 'month' ? monthKey(d) : weekKey(d);
-    (g[k] ||= []).push(fieldVal(r, F.revenue));
+    const k = klineUnit.value === 'month' ? monthKey(d) : klineUnit.value === 'week' ? weekKey(d) : d;
+    g[k] = (g[k] || 0) + fieldVal(r, F.revenue);
   }
-  return Object.keys(g).sort().map((k) => {
-    const a = g[k]; return { key: k, o: a[0], c: a[a.length - 1], l: Math.min(...a), h: Math.max(...a) };
-  }).slice(-14);
+  const points = Object.keys(g).sort().map((k) => ({ key: k, value: g[k] }));
+  // 自定义时间段完整显示区间内所有点；常规模式只取最近 30 个避免过密
+  return (dateRange.value && dateRange.value.length === 2) ? points : points.slice(-30);
 });
 
 const klineEl = ref<HTMLElement|null>(null); const addEl = ref<HTMLElement|null>(null);
@@ -291,12 +313,16 @@ const renders: Array<() => void> = [];
 const rKline = useChart(klineEl, () => {
   const d = klineData.value;
   return {
-    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+    tooltip: { trigger: 'axis', valueFormatter: (v: any) => '¥' + Number(v).toLocaleString() },
     grid: { left: 56, right: 16, top: 20, bottom: 30 },
-    xAxis: { type: 'category', data: d.length ? d.map((x) => x.key) : ['无数据'], ...axis },
+    xAxis: { type: 'category', boundaryGap: false, data: d.length ? d.map((x) => x.key) : ['无数据'], ...axis, axisLabel: { ...axis.axisLabel, rotate: d.length > 15 ? 35 : 0, interval: d.length > 30 ? 1 : 0 } },
     yAxis: { type: 'value', scale: true, ...axis },
-    series: [{ type: 'candlestick', data: d.length ? d.map((x) => [x.o, x.c, x.l, x.h]) : [],
-      itemStyle: { color: '#C0392B', color0: '#2E7D6B', borderColor: '#C0392B', borderColor0: '#2E7D6B' } }],
+    series: [{
+      name: '营业额', type: 'line', smooth: true, showSymbol: d.length <= 14, symbolSize: 6,
+      data: d.map((x) => x.value),
+      lineStyle: { color: '#2E7D6B', width: 2.5 }, itemStyle: { color: '#2E7D6B' },
+      areaStyle: { color: 'rgba(46,125,107,.16)' },
+    }],
   };
 });
 const rAdd = useChart(addEl, () => {
@@ -349,7 +375,29 @@ const rTrend = useChart(trendEl, () => {
 });
 renders.push(rKline.render, rAdd.render, rGood.render, rTrend.render);
 function redrawAll() { nextTick(() => renders.forEach((r) => r())); }
+// 自定义时间段变化时重绘所有图表（KPI/表格是 computed 自动更新）
+watch(dateRange, redrawAll);
 watch([klineUnit, metric], redrawAll);
+
+// 「上月」按钮：一键把时间段设为上一个自然月的 1 号 ~ 月末
+const isLastMonth = computed(() => {
+  if (!dateRange.value || dateRange.value.length !== 2) return false;
+  const lm = lastMonthBounds();
+  return dateRange.value[0] === lm[0] && dateRange.value[1] === lm[1];
+});
+function lastMonthBounds(): [string, string] {
+  const now = new Date();
+  const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const last = new Date(now.getFullYear(), now.getMonth(), 0);
+  const fmtD = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  return [fmtD(first), fmtD(last)];
+}
+function setLastMonth() {
+  const [s, e] = lastMonthBounds();
+  if (isLastMonth.value) { dateRange.value = null; return; } // 再点一次取消
+  dateRange.value = [s, e];
+  if (!dailyRows.value.length && !loading.value) load();
+}
 // 切换维度只重绘；若目标维度当前无数据（首次没拉到/失败），自动补拉一次
 watch(period, () => {
   redrawAll();
@@ -418,6 +466,7 @@ async function writeFeishu() {
 </script>
 <style scoped>
 .field-hint { font-size: 11px; color: var(--ink2); background: #FAFBF9; border: 1px solid var(--line2); border-radius: 6px; padding: 8px 12px; margin-bottom: 14px; line-height: 1.6; }
+.range-hint { font-size: 12px; color: #2E7D6B; background: var(--green-l); border: 1px solid rgba(46,125,107,.2); border-radius: 6px; padding: 9px 12px; margin-bottom: 12px; line-height: 1.6; display: flex; align-items: center; flex-wrap: wrap; }
 .chart-note { font-size: 11px; color: var(--ink2); text-align: center; margin-top: -4px; }
 .card-h :deep(.el-radio-button__inner) { font-size: 11px; padding: 5px 9px; }
 .source-bar { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 9px 12px; border-radius: 7px; margin-bottom: 14px; }
