@@ -221,6 +221,10 @@ location /api/ {
     proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto \$scheme;
     client_max_body_size 20m;
+    # AI 对话/图片识别可能超时，避免 Nginx 默认 60s 返回 504
+    proxy_connect_timeout 60s;
+    proxy_send_timeout 300s;
+    proxy_read_timeout 300s;
 }
 
 # 前端 history 路由回退（必须加，否则 /setup 等页面 404）
