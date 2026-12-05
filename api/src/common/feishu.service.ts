@@ -171,9 +171,16 @@ export class FeishuService {
     return this.resolveTable(binding, 'ledger', '门店每日台账', ['门店每日台账', '台账', '对账']);
   }
 
-  /** 店铺业绩子表。 */
-  resolvePerformanceTable(binding: any): Promise<string> {
-    return this.resolveTable(binding, 'performance', '店铺业绩', ['店铺业绩', '每日业绩', '业绩']);
+  /**
+   * 周月汇总子表（看板周/月维度的数据源）。
+   * 优先用后台单独绑定的 table_ids.performance（兼容别名 summary），
+   * 再按名称匹配「门店周月汇总 / 周月汇总 / 店铺业绩」，避免老库配置失效。
+   */
+  async resolvePerformanceTable(binding: any): Promise<string> {
+    const ids = this.tableIds(binding);
+    if (ids.performance) return ids.performance;
+    if (ids.summary) return ids.summary;
+    return this.resolveTable(binding, 'performance', '门店周月汇总', ['门店周月汇总', '周月汇总', '店铺业绩', '每日业绩', '业绩']);
   }
 
   /** 门店档案子表（门店基础资料）。 */

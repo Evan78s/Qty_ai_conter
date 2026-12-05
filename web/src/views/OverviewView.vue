@@ -56,7 +56,7 @@
             <div v-if="b.lastError" class="diag-bad">上次错误：{{ b.lastError }}</div>
           </div>
         </div>
-        <div class="diag-section"><h4>② 店铺业绩子表（周/月）</h4>
+        <div class="diag-section"><h4>② 门店周月汇总子表（周/月）</h4>
           <template v-if="diag.performance">
             <div :class="diag.performance.tableId ? 'diag-good' : 'diag-bad'">{{ diag.performance.tableId ? `已选子表「${diag.performance.tableName}」(${diag.performance.tableId})` : '未解析到子表' }}</div>
             <div class="diag-sub">记录数：{{ diag.performance.recordCount }} 条 · 字段：{{ (diag.performance.fields||[]).join('、') || '（无）' }}</div>

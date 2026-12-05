@@ -124,7 +124,7 @@
           </div>
         </div>
         <div class="diag-section">
-          <h4>② 店铺业绩子表</h4>
+          <h4>② 门店周月汇总子表（周/月）</h4>
           <template v-if="diag.performance">
             <div :class="diag.performance.tableId ? 'diag-good' : 'diag-bad'">
               {{ diag.performance.tableId ? `已选子表「${diag.performance.tableName}」(${diag.performance.tableId})` : '未解析到子表' }}

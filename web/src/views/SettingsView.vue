@@ -262,7 +262,7 @@ const metaSaving = ref(false); const metaTesting = ref(false); const metaTestRes
 
 // 三个核心业务模块各自独立绑定子表，可单独选择/更换
 const coreModules = [
-  { key: 'performance', label: '店铺业绩看板', desc: '业绩/KPI 数据来源', placeholder: '默认自动匹配「店铺业绩」' },
+  { key: 'performance', label: '门店周月汇总（周/月业绩）', desc: '看板周/月维度数据来源，按「类型」字段区分', placeholder: '默认自动匹配「门店周月汇总」' },
   { key: 'ledger', label: '每日对账录入', desc: '台账读取与写回', placeholder: '默认自动匹配「门店每日台账」' },
   { key: 'price', label: '门店档案 · 价目表', desc: '项目价目与售价', placeholder: '默认自动匹配「项目价目表」' },
 ];

@@ -73,7 +73,7 @@ export class BizRemoteController {
         return { tableId: '', tableName: '', fields: [], recordCount: 0, sample: [], candidateTables: [] };
       }
     };
-    result.performance = await inspect('店铺业绩', () => this.feishu.resolvePerformanceTable(binding));
+    result.performance = await inspect('门店周月汇总', () => this.feishu.resolvePerformanceTable(binding));
     result.ledger = await inspect('每日对账', () => this.feishu.resolveLedgerTable(binding));
     return result;
   }
