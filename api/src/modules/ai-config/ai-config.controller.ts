@@ -187,8 +187,12 @@ export class AiConfigController {
         const err = errText || await readAiText(res).catch(() => '');
         const upstream = (res.status >= 500 && res.status <= 504) || /upstream unavailable|bad gateway/i.test(err);
         let hint = '';
+        // 429 每日额度耗尽：不是系统故障，是供应商账号今天的调用额度用完了。给出明确的恢复路径。
+        if (res.status === 429 || /quota|daily_credits|insufficient.*(credit|quota)|rate.?limit|额度|超限/i.test(err)) {
+          hint = '；【今日额度已用完】服务商返回 429 / daily_credits，表示这个 Key 当天的调用额度已耗尽（不是系统故障，也不是 Key 填错）。可这样恢复：①等次日额度自动重置后再用；②到 ' + keyConsoleUrl(url) + ' 查看剩余额度/升级套餐；③在「AI 模型与密钥」换一个还有额度的模型或 Key。你已保存的会话和数据不受影响';
+        }
         // 401 最常见是「切换供应商后 Key 没换」：Aiporto 的 sk-wb- 拿去问 DeepSeek 必被拒。
-        if (res.status === 401 || /authentication|invalid.*key|unauthorized/i.test(err)) {
+        else if (res.status === 401 || /authentication|invalid.*key|unauthorized/i.test(err)) {
           const looksAiportoKey = /^sk-wb-/i.test(apiKey);
           if (/aiporto\.net/i.test(url) && !looksAiportoKey) {
             hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 https://www.aiporto.net/workbench 模型配置页创建 Key 并填入保存';

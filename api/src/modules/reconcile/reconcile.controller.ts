@@ -13,7 +13,7 @@ import { decrypt } from '../../common/crypto';
 import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
-import { openAiUrl } from '../../common/openai-url';
+import { openAiUrl, keyConsoleUrl } from '../../common/openai-url';
 import { parseAiResponse, buildChatMessages, readAiText, looksLikeGarbage } from '../../common/openai-response';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
@@ -115,7 +115,13 @@ export class ReconcileController {
       }
       const raw = await readAiText(res);
       const parsed = parseAiResponse(raw);
-      if (!res.ok) throw new Error(`HTTP ${res.status} ${errText || raw.slice(0, 120)}`);
+      if (!res.ok) {
+        const detail = errText || raw.slice(0, 120);
+        if (res.status === 429 || /quota|daily_credits|insufficient.*(credit|quota)|rate.?limit|额度|超限/i.test(detail)) {
+          throw new Error(`今日 AI 额度已用完（服务商 429 / daily_credits，非系统故障）。等次日额度重置、到 ${keyConsoleUrl(url)} 查看额度/升级套餐，或到「AI 模型与密钥」换有额度的模型/Key 后重试；已保存数据不受影响`);
+        }
+        throw new Error(`HTTP ${res.status} ${detail}`);
+      }
       const content = parsed.content || (looksLikeGarbage(raw)
         ? '（网关返回二进制/乱码内容，已尝试 gzip/zstd/deflate/brotli 自动解压；请换通用对话模型名或联系供应商核查该模型的响应格式）'
         : '（模型未返回内容）');
