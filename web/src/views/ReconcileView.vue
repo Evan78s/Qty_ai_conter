@@ -63,6 +63,12 @@
           <el-button type="primary" style="margin-top:12px" @click="saveReconcile">确认并写入台账</el-button>
         </div>
         <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后可一键写入飞书台账和本地记录；普通 AI 助理问答不会写入台账。</div>
+        <el-divider content-position="left">周月汇总</el-divider>
+        <div class="rollup-box">
+          <div class="rollup-tip">把「门店每日台账」的逐日数据按门店汇总成周 / 月，覆盖写入「门店周月汇总」；重复执行不会翻倍。</div>
+          <el-button :loading="rolling" @click="previewRollup">预览重算</el-button>
+          <el-button type="primary" :loading="rolling" @click="runRollup">重算并写入周月汇总</el-button>
+        </div>
       </div></div>
     </div>
 
@@ -116,7 +122,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, nextTick } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import { useTableColumns, MAX_TABLE_COLUMNS } from '../composables';
@@ -140,6 +146,7 @@ const remoteRecords = ref<any[]>([]);
 const tableId = ref('');
 const remoteError = ref('');
 const loadingRemote = ref(false);
+const rolling = ref(false);
 const reconcilePrompts = ['总营业额 18620，耗卡 6340，充值 9800，请核对', '请帮我检查这段对账文本有没有异常', '把识别结果整理成台账字段'];
 const assistantPrompts = ['帮我分析本周营业额下滑的可能原因', '写一条门店新客体验活动文案', '顾客投诉排队太久，帮我拟一段回复话术'];
 /** 只有包含台账字段的 JSON 才视为「可写回台账」，避免 AI 助理的普通回答被误识别。 */
@@ -272,6 +279,46 @@ async function saveReconcile() {
     await Promise.all([loadLocal(), loadRemote()]);
   } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
 }
+
+/** 预览：先看有多少周/月行会被覆盖或新增、识别到哪些列，再决定是否真写。 */
+async function previewRollup() {
+  if (rolling.value) return;
+  rolling.value = true;
+  try {
+    const r = await api.reconcileRollup({ storeId: app.currentStore, preview: true });
+    const cols = r.columns || {};
+    const colText = [cols.type && `类型=「${cols.type}」`, cols.date && `开始日期=「${cols.date}」`,
+      cols.metrics?.length ? `金额列=${cols.metrics.length} 个` : '金额列=未识别'].filter(Boolean).join('；');
+    await ElMessageBox.alert(
+      `台账 ${r.ledgerRows} 条 → 生成 ${r.toUpdate + r.toCreate} 行（覆盖 ${r.toUpdate} 行 / 新增 ${r.toCreate} 行）\n` +
+      `识别列：${colText || '未识别'}\n` +
+      `目标子表：${r.tableId || '—'}\n\n` +
+      `覆盖口径：按「门店 + 类型 + 周期开始日期」定位，匹配到就整行覆盖，不涉及的行不动。`,
+      '重算预览', { confirmButtonText: '知道了', type: 'info' },
+    );
+  } catch (e: any) { ElMessage.error(e.message || '预览失败'); }
+  finally { rolling.value = false; }
+}
+
+/** 真正写入：二次确认后覆盖周月汇总。 */
+async function runRollup() {
+  if (rolling.value) return;
+  try {
+    await ElMessageBox.confirm(
+      '将用「门店每日台账」逐日数据重算，覆盖写入「门店周月汇总」中对应周/月的行。\n' +
+      '同一行被覆盖时以台账数据为准；未匹配到的行不动。重复执行不会翻倍。\n\n' +
+      '确定继续吗？',
+      '确认重算并写入', { type: 'warning', confirmButtonText: '确认写入', cancelButtonText: '取消' },
+    );
+  } catch { return; }
+  rolling.value = true;
+  try {
+    const r = await api.reconcileRollup({ storeId: app.currentStore });
+    if (r.failed) ElMessage.warning(`完成：覆盖 ${r.updated} 行、新增 ${r.created} 行、失败 ${r.failed} 行。${r.errors?.[0] || ''}`);
+    else ElMessage.success(`完成：覆盖 ${r.updated} 行、新增 ${r.created} 行（台账 ${r.ledgerRows} 条）`);
+  } catch (e: any) { ElMessage.error(e.message || '重算写入失败'); }
+  finally { rolling.value = false; }
+}
 </script>
 
 <style scoped>
@@ -302,6 +349,8 @@ async function saveReconcile() {
 .err { color: #c45656; }
 .result-box { background: var(--green-l); border-radius: 8px; padding: 12px; font-size: 13px; color: var(--green-d); }
 .hint-box { background: #FAFBF9; border: 1px dashed var(--line); border-radius: 8px; padding: 16px; font-size: 12.5px; color: var(--ink2); line-height: 1.8; }
+.rollup-box { background: #FAFBF9; border: 1px solid var(--line2); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.rollup-tip { font-size: 12px; color: var(--ink2); line-height: 1.7; }
 .col-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .col-panel-h { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 6px; }
 .col-panel-h span { font-size: 11px; color: var(--ink2); }

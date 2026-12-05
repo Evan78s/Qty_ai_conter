@@ -183,4 +183,181 @@ export class ReconcileController {
     await this.audit.log('保存对账并同步飞书', 'reconcile', { userId: user.id, storeId, ip: req.ip }, syncError ? 'failed' : 'success', id);
     return { ok: true, id, feishuRecordId, syncError };
   }
+
+  /**
+   * 从「门店每日台账」逐日数据重算周/月汇总，覆盖写入「门店周月汇总」。
+   * 匹配键 = 门店 + 类型(周/月) + 周期开始日期；匹配到就更新（覆盖，不累加），匹配不到就新增。
+   * 因此重复执行结果一致，不会把数字翻倍。不改动汇总表里没有被台账覆盖到的行。
+   */
+  @Post('rollup')
+  @RequirePerm('reconcile', PERM.EDIT)
+  async rollup(@Req() req: Request, @Body() body: { storeId?: string; preview?: boolean }) {
+    const user = (req as any).authUser as AuthUser;
+    const sid = !body.storeId || body.storeId === 'all' ? '' : String(body.storeId);
+    const binding = await this.binding(sid);
+    const [ledgerTable, summaryTable] = await Promise.all([
+      this.feishu.resolveLedgerTable(binding),
+      this.feishu.resolvePerformanceTable(binding),
+    ]);
+    const [summaryFields, ledgerRaw, summaryRaw] = await Promise.all([
+      this.feishu.listFields(binding, summaryTable),
+      this.feishu.listRecords(binding, ledgerTable, 500),
+      this.feishu.listRecords(binding, summaryTable, 500),
+    ]);
+
+    // 目标列名：只写汇总表里真实存在的列，别名精确优先、包含兜底
+    const pickCol = (aliases: string[]) => {
+      for (const a of aliases) { const hit = summaryFields.find((f) => f.trim() === a); if (hit) return hit; }
+      for (const a of aliases) { const hit = summaryFields.find((f) => f.includes(a)); if (hit) return hit; }
+      return '';
+    };
+    const colType = pickCol(['类型', '周期类型', '统计类型', '汇总类型']);
+    const colDate = pickCol(['开始日期', '日期', '周期开始', '开始']);
+    const colStore = pickCol(['门店', '门店名称', '店铺', '店名']);
+    if (!colType || !colDate) {
+      throw new BadRequestException(`「门店周月汇总」缺少必要列「类型 / 开始日期」，无法定位要覆盖的行。现有字段：${summaryFields.join('、') || '无'}`);
+    }
+
+    // 门店名兜底：台账没写门店列时用绑定门店的名字
+    let storeLabel = '全部门店';
+    if (sid) {
+      const [s] = await db.select().from(schema.stores).where(eq(schema.stores.id, sid)).limit(1);
+      storeLabel = (s as any)?.name || sid;
+    }
+
+    const METRICS: Record<string, string[]> = {
+      revenue: ['总营业额', '营业额合计', '营业额', '营收', '业绩'],
+      card: ['卡扣合计', '卡扣金额', '耗卡金额', '耗卡合计', '耗卡', '卡扣'],
+      recharge: ['充值金额', '充值合计', '充值总额', '充值收入'],
+      practical: ['实操总金额', '实操合计', '实操'],
+      visit: ['总到店人数', '到店人数', '到店客数', '到店'],
+      meituanPay: ['美团收款金额', '美团收款', '美团支付'],
+      codePay: ['收款码收款', '收款码金额', '收款码'],
+      posPay: ['Pos收款', 'POS收款', 'pos收款', 'POS机收款', '刷卡收款', 'POS'],
+      overseas: ['境外充值新增人数', '境外新增', '境外充值', '境外'],
+      good: ['好评合计', '好评数', '好评'],
+      renew: ['老客续卡人数', '老客续卡', '续卡人数', '续卡'],
+    };
+    // 每个指标在汇总表里对应的目标列（没有就跳过，不会写错列）
+    const metricCols = Object.entries(METRICS)
+      .map(([key, aliases]) => ({ key, aliases, col: pickCol(aliases) }))
+      .filter((m) => !!m.col);
+
+    const num = (v: any): number => {
+      const n = Number(String(v ?? '').replace(/[,，¥\s]/g, ''));
+      return Number.isFinite(n) ? n : 0;
+    };
+    const valueOf = (p: any, aliases: string[]): any => {
+      for (const a of aliases) { const v = p[a]; if (v !== undefined && v !== null && v !== '') return v; }
+      for (const a of aliases) {
+        const f = (p.fields || []).find((x: any) => String(x.label).trim().includes(a));
+        if (f && f.value !== '' && f.value !== undefined && f.value !== null) return f.value;
+      }
+      return '';
+    };
+    // 日期归一：毫秒/秒时间戳、文本日期都转成 YYYY-MM-DD（按北京时间 +8，与 normalizeRecord 一致）
+    const toDateStr = (v: any): string => {
+      if (v === undefined || v === null || v === '') return '';
+      if (typeof v === 'number' || /^\d{10,13}$/.test(String(v).trim())) {
+        const n = Number(v); const ms = n < 1e11 ? n * 1000 : n;
+        const d = new Date(ms + 8 * 3600 * 1000);
+        if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+      }
+      const m = String(v).trim().match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
+      return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : '';
+    };
+    const weekStart = (d: string): string => {
+      const [y, m, dd] = d.split('-').map(Number);
+      const day = new Date(Date.UTC(y, m - 1, dd)).getUTCDay();
+      const diff = (day + 6) % 7;
+      return new Date(Date.UTC(y, m - 1, dd - diff)).toISOString().slice(0, 10);
+    };
+    const monthStart = (d: string): string => `${d.slice(0, 7)}-01`;
+    const toTs = (d: string): number => {
+      const [y, m, dd] = d.split('-').map(Number);
+      return Date.UTC(y, m - 1, dd) - 8 * 3600 * 1000;
+    };
+    const normType = (v: any): string => {
+      const s = String(v ?? '').trim();
+      return s.includes('月') ? '月' : s.includes('周') ? '周' : s;
+    };
+
+    // 台账逐日 → 按 门店+周/月 分桶累加
+    const ledger = ledgerRaw.map((r) => this.feishu.normalizeRecord(r, 'ledger', sid));
+    const buckets = new Map<string, { store: string; type: string; start: string; sums: Record<string, number>; seen: Record<string, boolean> }>();
+    for (const row of ledger) {
+      const p = row.payload || {};
+      const d = toDateStr(p.date || p['日期'] || p['开始日期']);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+      const store = String(p['门店'] || p['门店名称'] || p['店铺'] || storeLabel).trim() || storeLabel;
+      for (const type of ['周', '月']) {
+        const start = type === '周' ? weekStart(d) : monthStart(d);
+        const key = `${store}|${type}|${start}`;
+        let b = buckets.get(key);
+        if (!b) { b = { store, type, start, sums: {}, seen: {} }; buckets.set(key, b); }
+        for (const m of metricCols) {
+          const raw = valueOf(p, m.aliases);
+          if (raw === '') continue;
+          b.sums[m.key] = (b.sums[m.key] || 0) + num(raw);
+          b.seen[m.key] = true;
+        }
+      }
+    }
+
+    // 汇总表已有行建索引：同键则覆盖，不重复新增
+    const summary = summaryRaw.map((r) => this.feishu.normalizeRecord(r, 'performance', sid));
+    const index = new Map<string, { recordId: string; rawType: string }>();
+    for (const r of summary) {
+      const p = r.payload || {};
+      const type = normType(p[colType]);
+      const d = toDateStr(p[colDate] || p.date);
+      const store = String(p[colStore] ?? '').trim();
+      if (!type || !d) continue;
+      index.set(`${store}|${type}|${d}`, { recordId: r.id, rawType: String(p[colType] ?? type) });
+    }
+    // 日期列写数字还是文本：跟汇总表现有值保持一致
+    const sampleDate = summaryRaw[0]?.fields?.[colDate];
+    const sampleDateStr = String(sampleDate ?? '');
+    const dateIsNumber = typeof sampleDate === 'number' || /^\d{10,13}$/.test(sampleDateStr);
+    const writeSeconds = /^\d{10}$/.test(sampleDateStr);
+
+    const writes = [...buckets.entries()].map(([key, b]) => {
+      const hit = index.get(key);
+      const fields: Record<string, any> = {};
+      if (colStore) fields[colStore] = b.store;
+      // 更新时保留原「类型」单元格写法（如单选选项原文），新增时写标准值
+      fields[colType] = hit?.rawType || b.type;
+      fields[colDate] = dateIsNumber ? (writeSeconds ? Math.floor(toTs(b.start) / 1000) : toTs(b.start)) : b.start;
+      for (const m of metricCols) {
+        if (b.seen[m.key] && m.col) fields[m.col] = Number((b.sums[m.key] || 0).toFixed(2));
+      }
+      return { key, type: b.type, start: b.start, store: b.store, recordId: hit?.recordId || '', fields };
+    });
+
+    if (body.preview) {
+      return {
+        ok: true, preview: true,
+        ledgerRows: ledger.length, summaryRows: summary.length,
+        toUpdate: writes.filter((w) => w.recordId).length,
+        toCreate: writes.filter((w) => !w.recordId).length,
+        columns: { type: colType, date: colDate, store: colStore, metrics: metricCols.map((m) => m.col) },
+        sample: writes.slice(0, 8), tableId: summaryTable,
+      };
+    }
+
+    let created = 0, updated = 0, failed = 0;
+    const errors: string[] = [];
+    for (const w of writes) {
+      try {
+        if (w.recordId) { await this.feishu.updateRecord(binding, summaryTable, w.recordId, w.fields); updated++; }
+        else { await this.feishu.createRecord(binding, summaryTable, w.fields); created++; }
+      } catch (e: any) { failed++; errors.push(`${w.store} ${w.type} ${w.start}：${e?.message || '写入失败'}`); }
+    }
+    await this.audit.log('重算并覆盖周月汇总', 'reconcile', { userId: user.id, storeId: sid, ip: req.ip }, failed ? 'failed' : 'success');
+    return {
+      ok: true, ledgerRows: ledger.length, total: writes.length,
+      created, updated, failed, errors, tableId: summaryTable,
+      columns: { type: colType, date: colDate, store: colStore, metrics: metricCols.map((m) => m.col) },
+    };
+  }
 }

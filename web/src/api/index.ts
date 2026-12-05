@@ -242,4 +242,5 @@ export const api = {
   reconcileRemote: (storeId = 'all') => raw(`/reconcile/remote?storeId=${encodeURIComponent(storeId)}`),
   reconcileAgent: (body: { storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string }) => raw('/reconcile/agent', { method: 'POST', body: JSON.stringify(body) }),
   reconcileSync: (body: any) => raw('/reconcile/sync', { method: 'POST', body: JSON.stringify(body) }),
+  reconcileRollup: (body: any) => raw('/reconcile/rollup', { method: 'POST', body: JSON.stringify(body) }),
 };
