@@ -3,6 +3,7 @@ import { NestFactory } from '@nestjs/core';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import cookieParser from 'cookie-parser';
+import express from 'express';
 import { AuthModule } from './modules/auth/auth.module';
 import { StoresModule } from './modules/stores/stores.module';
 import { UsersModule } from './modules/users/users.module';
@@ -45,7 +46,11 @@ async function bootstrap() {
     }
   }
 
-  const app = await NestFactory.create(AppModule);
+  // 请求体上限调到 20MB：对账 Agent 支持多图上传（base64 图片会明显大于默认 100KB）。
+  // 关掉 Nest 默认 json parser（默认 100kb），改挂 20mb 的，避免默认 parser 先报 413。
+  const app = await NestFactory.create(AppModule, { bodyParser: false });
+  app.use(express.json({ limit: '20mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '20mb' }));
   app.use(cookieParser());
   const reflector = app.get(Reflector);
   // 守卫顺序至关重要：

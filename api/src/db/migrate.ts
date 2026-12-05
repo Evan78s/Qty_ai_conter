@@ -191,6 +191,7 @@ export const DDL: string[] = [
     id VARCHAR(36) PRIMARY KEY,
     tenant_id VARCHAR(36) NULL,
     user_id VARCHAR(36) NOT NULL,
+    scene VARCHAR(32) NOT NULL DEFAULT 'assistant',
     title VARCHAR(128) NOT NULL DEFAULT '新对话',
     model VARCHAR(64) NOT NULL DEFAULT '',
     created_at BIGINT NOT NULL,
@@ -230,6 +231,8 @@ const COLUMN_UPGRADES: ColumnUpgrade[] = [
   { table: 'audit_logs', column: 'tenant_id', ddl: "ALTER TABLE audit_logs ADD COLUMN tenant_id VARCHAR(36) NULL AFTER id" },
   // Agent Skill：管理员统一配置的场景提示词
   { table: 'ai_scenes', column: 'system_prompt', ddl: 'ALTER TABLE ai_scenes ADD COLUMN system_prompt TEXT NULL AFTER temperature' },
+  // AI 会话场景隔离：assistant=AI助手页 / reconcile=每日对账Agent，老库补列默认归到 assistant
+  { table: 'ai_conversations', column: 'scene', ddl: "ALTER TABLE ai_conversations ADD COLUMN scene VARCHAR(32) NOT NULL DEFAULT 'assistant' AFTER user_id" },
 ];
 
 const INDEX_UPGRADES: IndexUpgrade[] = [

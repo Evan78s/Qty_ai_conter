@@ -14,7 +14,7 @@ import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, keyConsoleUrl } from '../../common/openai-url';
-import { parseAiResponse, buildChatMessages, readAiText, looksLikeGarbage } from '../../common/openai-response';
+import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage } from '../../common/openai-response';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
 
@@ -71,14 +71,19 @@ export class ReconcileController {
   @Post('agent')
   @RequirePerm('reconcile', PERM.EDIT)
   async agent(@Req() req: Request, @Body() body: {
-    storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string;
+    storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string; images?: string[];
   }) {
     const user = (req as any).authUser as AuthUser;
     const history = (body.messages || []).slice(-20)
       .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
       .map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }));
     const text = (body.text || '').trim();
-    if (!history.length && !text) throw new BadRequestException('请粘贴对账文本或输入问题');
+    // 图片：仅接受 data:image/* base64，最多 9 张、单张 <= 6MB，防止超大请求/误传文件
+    const images = (Array.isArray(body.images) ? body.images : [])
+      .filter((u: any) => typeof u === 'string' && /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(u))
+      .filter((u: string) => u.length <= 6 * 1024 * 1024 * 1.4)
+      .slice(0, 9);
+    if (!history.length && !text && !images.length) throw new BadRequestException('请粘贴对账文本、输入问题或上传图片');
 
     // 管理员统一配置的 Skill：场景 reconcile 的 system_prompt，未配置则用内置默认。
     const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, 'reconcile')).limit(1);
@@ -90,13 +95,19 @@ export class ReconcileController {
     let apiKey: string;
     try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存全局 Key'); }
     const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
-    const messages = history.length ? history : [{ role: 'user' as const, content: text }];
+    // 历史 + 本轮输入拼成完整对话：本轮文字/图片必须作为最后一条 user 消息。
+    // 旧实现 `history.length ? history : [text]` 会在追问时丢掉本轮输入，图片也就附不上，这里修正。
+    const baseMessages = [...history, { role: 'user', content: text || (images.length ? '[图片] 请识别图中的对账信息' : '') }];
     const model = (scene as any)?.modelOverride || cfg.model || 'deepseek-chat';
+    const hasImages = images.length > 0;
     try {
-      // 与 AI 助手一致：5xx 自动用兼容模式重试，响应兼容 JSON / SSE / 纯文本
+      // 与 AI 助手一致：5xx 自动重试，响应兼容 JSON / SSE / 纯文本。
+      // 有图片时不做「兼容模式」（并入 system 到 user）降级——多模态网关普遍要求标准 system role。
       let res: any = null;
       let errText = '';
-      for (let attempt = 0; attempt < 2; attempt++) {
+      const attempts = hasImages ? 1 : 2;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        const degrade = attempt === 1 && !hasImages;
         res = await fetch(url, {
           method: 'POST',
           // 与 AI 助手一致：要求网关回明文，避免网关压缩/二进制字节被误当文本
@@ -104,8 +115,10 @@ export class ReconcileController {
           body: JSON.stringify({
             model,
             stream: true,
-            messages: buildChatMessages(system, messages, attempt === 1),
-            ...(attempt === 1 ? { max_tokens: 2048 } : {}),
+            messages: hasImages
+              ? buildVisionMessages(system, baseMessages as any, images, false)
+              : buildChatMessages(system, baseMessages as any, degrade),
+            ...(degrade ? { max_tokens: 2048 } : {}),
           }),
           signal: AbortSignal.timeout(180000),
         } as any);
@@ -119,6 +132,10 @@ export class ReconcileController {
         const detail = errText || raw.slice(0, 120);
         if (res.status === 429 || /quota|daily_credits|insufficient.*(credit|quota)|rate.?limit|额度|超限/i.test(detail)) {
           throw new Error(`今日 AI 额度已用完（服务商 429 / daily_credits，非系统故障）。等次日额度重置、到 ${keyConsoleUrl(url)} 查看额度/升级套餐，或到「AI 模型与密钥」换有额度的模型/Key 后重试；已保存数据不受影响`);
+        }
+        // 图片解读失败：当前模型不支持视觉是最常见原因（DeepSeek/deepseek-chat 纯文本模型不认 image_url）。
+        if (hasImages && (res.status === 400 || res.status === 422 || /image|vision|multimodal|不支持.*图|does not support/i.test(detail))) {
+          throw new Error(`图片发送失败：当前模型「${model}」可能不支持图片识别（纯文本模型会拒绝 image_url）。请到「AI 模型与密钥 → 对账核对场景」把模型改为支持视觉的模型（如 gpt-4o / qwen-vl-plus / doubao-vision 等，具体以你供应商支持的为准），保存后再试。原始错误：${detail.slice(0, 160)}`);
         }
         throw new Error(`HTTP ${res.status} ${detail}`);
       }

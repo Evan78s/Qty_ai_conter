@@ -216,8 +216,8 @@ export const api = {
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) => raw('/ai-config/chat', { method: 'POST', body: JSON.stringify(body) }),
   // AI 助手会话（每个用户独立保存在服务器）
-  aiConversations: () => raw('/ai-assistant/conversations'),
-  aiConversationCreate: (body: { title?: string; firstMessage?: string; model?: string } = {}) => raw('/ai-assistant/conversations', { method: 'POST', body: JSON.stringify(body) }),
+  aiConversations: (scene = 'assistant') => raw(`/ai-assistant/conversations?scene=${encodeURIComponent(scene)}`),
+  aiConversationCreate: (body: { title?: string; firstMessage?: string; model?: string; scene?: string } = {}) => raw('/ai-assistant/conversations', { method: 'POST', body: JSON.stringify(body) }),
   aiConversationRename: (id: string, title: string) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
   aiConversationDelete: (id: string) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   aiMessages: (id: string) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}/messages`),
@@ -240,7 +240,7 @@ export const api = {
   bizRemoteDelete: (type: string, recordId: string) => raw(`/biz-remote/${type}/${encodeURIComponent(recordId)}`, { method: 'DELETE' }),
   reconcileTables: (storeId = 'all') => raw(`/reconcile/tables?storeId=${encodeURIComponent(storeId)}`),
   reconcileRemote: (storeId = 'all') => raw(`/reconcile/remote?storeId=${encodeURIComponent(storeId)}`),
-  reconcileAgent: (body: { storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string }) => raw('/reconcile/agent', { method: 'POST', body: JSON.stringify(body) }),
+  reconcileAgent: (body: { storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string; images?: string[] }) => raw('/reconcile/agent', { method: 'POST', body: JSON.stringify(body) }),
   reconcileSync: (body: any) => raw('/reconcile/sync', { method: 'POST', body: JSON.stringify(body) }),
   reconcileRollup: (body: any) => raw('/reconcile/rollup', { method: 'POST', body: JSON.stringify(body) }),
 };

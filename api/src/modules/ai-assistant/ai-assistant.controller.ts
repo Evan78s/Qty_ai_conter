@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Req, UseGuards, HttpCode, BadRequestException, NotFoundException } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req, UseGuards, HttpCode, BadRequestException, NotFoundException } from '@nestjs/common';
 import { Request } from 'express';
 import { eq, and, desc, asc } from 'drizzle-orm';
 import { db, schema } from '../../db';
@@ -17,13 +17,15 @@ export class AiAssistantController {
   constructor(private readonly audit: AuditService) {}
 
   private user(req: Request): AuthUser { return (req as any).authUser as AuthUser; }
+  private scene(v: any): string { return v === 'reconcile' ? 'reconcile' : 'assistant'; }
 
-  /** 当前用户的会话列表（按最近更新排序）。 */
+  /** 当前用户的会话列表（按最近更新排序）。scene 区分 AI助手 / 对账Agent，互不串。 */
   @Get('conversations')
-  async listConversations(@Req() req: Request) {
+  async listConversations(@Req() req: Request, @Query('scene') scene?: string) {
     const user = this.user(req);
+    const sc = this.scene(scene);
     const rows = await db.select().from(schema.aiConversations)
-      .where(eq(schema.aiConversations.userId, user.id))
+      .where(and(eq(schema.aiConversations.userId, user.id), eq(schema.aiConversations.scene, sc)))
       .orderBy(desc(schema.aiConversations.updatedAt));
     return rows.map((r) => ({
       id: r.id, title: r.title, model: r.model,
@@ -31,15 +33,26 @@ export class AiAssistantController {
     }));
   }
 
-  /** 新建会话；可带首条用户消息一并落库。 */
+  /** 新建会话；可带首条用户消息一并落库。对账 Agent 场景最多保留 10 个，超出自动淘汰最旧的。 */
   @Post('conversations')
   @HttpCode(200)
-  async createConversation(@Req() req: Request, @Body() body: { title?: string; firstMessage?: string; model?: string }) {
+  async createConversation(@Req() req: Request, @Body() body: { title?: string; firstMessage?: string; model?: string; scene?: string }) {
     const user = this.user(req);
+    const sc = this.scene(body?.scene);
     const now = Date.now();
     const id = newId('conv');
+    if (sc === 'reconcile') {
+      const existing = await db.select({ id: schema.aiConversations.id }).from(schema.aiConversations)
+        .where(and(eq(schema.aiConversations.userId, user.id), eq(schema.aiConversations.scene, sc)))
+        .orderBy(asc(schema.aiConversations.updatedAt));
+      // 留 9 个位置给新会话；连同正在建的这个正好 10 个
+      for (const old of existing.slice(0, Math.max(0, existing.length - 9))) {
+        await db.delete(schema.aiMessages).where(eq(schema.aiMessages.conversationId, old.id));
+        await db.delete(schema.aiConversations).where(eq(schema.aiConversations.id, old.id));
+      }
+    }
     await db.insert(schema.aiConversations).values({
-      id, tenantId: user.tenantId || '', userId: user.id,
+      id, tenantId: user.tenantId || '', userId: user.id, scene: sc,
       title: (body?.title || '').trim() || '新对话',
       model: (body?.model || '').trim(),
       createdAt: now, updatedAt: now,

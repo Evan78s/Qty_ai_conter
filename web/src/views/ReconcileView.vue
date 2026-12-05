@@ -10,12 +10,21 @@
 
     <div class="grid g2">
       <!-- Agent 对话窗口 -->
-      <div class="card"><div class="card-h"><h3>对账 Agent · AI 助理</h3><span class="page-desc">对账识别台账字段，也能回答运营问题 · 使用管理员配置的 Skill</span></div><div class="card-b" style="padding:0">
-        <div ref="chatBody" class="agent-body">
+      <div class="card"><div class="card-h"><h3>对账 Agent · AI 助理</h3><span class="page-desc">对账识别台账字段 · 可上传图片解读 · 使用管理员配置的 Skill</span></div><div class="card-b" style="padding:0">
+        <div class="conv-bar">
+          <el-select v-model="currentId" placeholder="新对话（未保存）" size="small" clearable @change="openConversation" style="flex:1;min-width:0">
+            <el-option v-for="c in conversations" :key="c.id" :label="c.title" :value="c.id" />
+          </el-select>
+          <el-button size="small" @click="newConversation">新建</el-button>
+          <el-button v-if="currentId" size="small" link title="重命名" @click="renameConversation">✎</el-button>
+          <el-button v-if="currentId" size="small" link title="删除" @click="deleteConversation">🗑</el-button>
+          <span class="conv-count">{{ conversations.length }}/{{ MAX_CONVS }}</span>
+        </div>
+        <div ref="chatBody" class="agent-body" :class="{ dragging: dragging }" @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
           <div v-if="!messages.length" class="agent-empty">
             <div class="empty-icon">✦</div>
             <div class="empty-title">把对账单或问题交给 Agent</div>
-            <div class="empty-desc">粘贴收银系统文本可识别台账字段；也可以直接问经营分析、文案、话术等问题。图片请先补充图中金额文字。</div>
+            <div class="empty-desc">粘贴收银文本、上传截图或直接拖图片进来，可识别台账字段；也能问经营分析、文案、话术。对话自动保存，最多保留 10 个。</div>
             <div class="quick-group"><span>对账</span><div class="quick-list">
               <button v-for="q in reconcilePrompts" :key="q" class="quick" @click="input = q">{{ q }}</button>
             </div></div>
@@ -23,7 +32,7 @@
               <button v-for="q in assistantPrompts" :key="q" class="quick" @click="input = q">{{ q }}</button>
             </div></div>
           </div>
-          <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
+          <div v-for="(m, i) in messages" :key="m.id || i" class="msg" :class="m.role">
             <div class="avatar">{{ m.role === 'user' ? '我' : 'AI' }}</div>
             <div class="bubble">
               <div class="role">{{ m.role === 'user' ? '你' : '对账 Agent' }}</div>
@@ -34,15 +43,23 @@
             </div>
           </div>
           <div v-if="sending" class="msg assistant"><div class="avatar">AI</div><div class="bubble"><div class="typing">正在核对…</div></div></div>
+          <div v-if="dragging" class="drop-mask">松开即可上传图片 / 文本</div>
+        </div>
+        <div v-if="pendingImages.length" class="img-preview">
+          <div v-for="(im, idx) in pendingImages" :key="idx" class="img-thumb">
+            <img :src="im.url" :alt="im.name" />
+            <span class="img-remove" title="移除" @click="removeImage(idx)">×</span>
+          </div>
+          <span class="img-note">{{ pendingImages.length }} 张图片待发送（最多 9 张）</span>
         </div>
         <div class="agent-input">
-          <el-input v-model="input" type="textarea" :rows="3" resize="none" :disabled="sending" placeholder="粘贴对账文本识别台账字段，或直接问运营问题…（Enter 发送，Shift+Enter 换行）" @keydown.enter.exact.prevent="sendAgent" />
+          <el-input v-model="input" type="textarea" :rows="3" resize="none" :disabled="sending" placeholder="粘贴对账文本、拖入图片或直接问运营问题…（Enter 发送，Shift+Enter 换行）" @keydown.enter.exact.prevent="sendAgent" />
           <div class="agent-actions">
-            <input ref="fileInput" type="file" accept=".txt,.csv,.md,text/plain,image/*" style="display:none" @change="onFile" />
-            <el-button size="small" :disabled="sending" @click="fileInput?.click()">上传文本/截图</el-button>
+            <input ref="fileInput" type="file" multiple accept=".txt,.csv,.md,text/plain,image/*" style="display:none" @change="onFiles" />
+            <el-button size="small" :disabled="sending" @click="fileInput?.click()">上传图片/文本</el-button>
             <span v-if="fileName" class="mini-note" style="margin:0">{{ fileName }}</span>
-            <el-button size="small" :disabled="sending || !messages.length" @click="clearChat">清空对话</el-button>
-            <el-button size="small" type="primary" :loading="sending" :disabled="!input.trim()" @click="sendAgent">发送给 Agent</el-button>
+            <el-button size="small" :disabled="sending || (!messages.length && !pendingImages.length)" @click="clearChat">清空</el-button>
+            <el-button size="small" type="primary" :loading="sending" :disabled="!input.trim() && !pendingImages.length" @click="sendAgent">发送给 Agent</el-button>
           </div>
         </div>
       </div></div>
@@ -127,7 +144,10 @@ import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import { useTableColumns, MAX_TABLE_COLUMNS } from '../composables';
 
-interface Msg { role: 'user' | 'assistant'; content: string; fields?: Record<string, any> }
+interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
+interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; fields?: Record<string, any>; model?: string }
+interface PendingImage { url: string; name: string }
+const MAX_CONVS = 10;
 const app = useAppStore();
 const storeName = computed(() => app.currentStore === 'all' ? '全部门店' : (app.stores.find((s: any) => s.id === app.currentStore)?.name || '—'));
 function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
@@ -141,6 +161,13 @@ const chatBody = ref<HTMLElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const fileName = ref('');
 const hasImage = ref(false);
+// 会话管理（对账 Agent 专属 scene=reconcile，与 AI 助手页互不串）
+const conversations = ref<Conv[]>([]);
+const currentId = ref('');
+// 图片：待发送的图片 dataURL + 拖放高亮
+const pendingImages = ref<PendingImage[]>([]);
+const dragging = ref(false);
+const dragDepth = ref(0);
 const records = ref<any[]>([]);
 const remoteRecords = ref<any[]>([]);
 const tableId = ref('');
@@ -214,43 +241,181 @@ async function loadRemote() {
     remoteError.value = e.message || '读取飞书台账失败';
   } finally { loadingRemote.value = false; }
 }
-onMounted(() => { loadLocal(); loadRemote(); });
+onMounted(() => { loadLocal(); loadRemote(); loadConversations(); });
 
-async function onFile(e: Event) {
-  const f = (e.target as HTMLInputElement).files?.[0];
-  if (!f) return;
-  fileName.value = f.name;
-  if (f.type.startsWith('image/')) {
-    hasImage.value = true;
-    input.value += `${input.value ? '\n' : ''}[已上传截图：${f.name}，请补充图中金额文字]`;
-    ElMessage.info('图片已附加；当前模型仅处理文字，请粘贴图中金额便于识别');
-  } else {
-    const text = await f.text();
-    input.value += `${input.value ? '\n' : ''}${text.slice(0, 20000)}`;
-  }
-  (e.target as HTMLInputElement).value = '';
+/* ---------- 会话管理（scene=reconcile，与 AI 助手页隔离） ---------- */
+async function loadConversations() {
+  try {
+    const data = await api.aiConversations('reconcile');
+    conversations.value = Array.isArray(data) ? data : [];
+  } catch { /* 会话列表加载失败不阻断主流程 */ }
+}
+async function newConversation() {
+  currentId.value = '';
+  messages.value = [];
+  lastFields.value = null;
+  pendingImages.value = [];
+  scrollChat();
+}
+async function openConversation(id: string) {
+  if (!id || id === currentId.value) return;
+  currentId.value = id;
+  messages.value = [];
+  lastFields.value = null;
+  pendingImages.value = [];
+  try {
+    const data = await api.aiMessages(id);
+    messages.value = Array.isArray(data) ? data : [];
+    // 回看历史时把最近一条识别到的字段恢复到右侧，方便继续写入
+    for (let i = messages.value.length - 1; i >= 0; i--) {
+      const f = extractFields(messages.value[i].content || '');
+      if (f) { lastFields.value = f; break; }
+    }
+    scrollChat();
+  } catch (e: any) { ElMessage.error(e?.message || '加载对话失败'); }
+}
+async function renameConversation() {
+  const c = conversations.value.find((x) => x.id === currentId.value);
+  if (!c) return;
+  let title = '';
+  try {
+    const res = await ElMessageBox.prompt('给会话起个名字', '重命名', { inputValue: c.title, confirmButtonText: '保存', cancelButtonText: '取消' });
+    title = (res.value || '').trim();
+  } catch { return; }
+  if (!title) return;
+  try { await api.aiConversationRename(c.id, title); c.title = title; ElMessage.success('已重命名'); }
+  catch (e: any) { ElMessage.error(e?.message || '重命名失败'); }
+}
+async function deleteConversation() {
+  const c = conversations.value.find((x) => x.id === currentId.value);
+  if (!c) return;
+  try {
+    await ElMessageBox.confirm(`删除会话「${c.title}」及其全部对话？删除后无法恢复。`, '删除会话', { type: 'warning' });
+  } catch { return; }
+  try {
+    await api.aiConversationDelete(c.id);
+    conversations.value = conversations.value.filter((x) => x.id !== c.id);
+    await newConversation();
+    ElMessage.success('已删除');
+  } catch (e: any) { ElMessage.error(e?.message || '删除失败'); }
 }
 
-function clearChat() { messages.value = []; lastFields.value = null; }
+/* ---------- 图片：多选 / 拖拽 / 压缩为 dataURL ---------- */
+function compressImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片解码失败'));
+      img.onload = () => {
+        // 长边压到 1280，兼顾识别清晰度与请求体大小
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) { reject(new Error('浏览器不支持图片处理')); return; }
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+async function addFiles(files: FileList | File[]) {
+  const arr = Array.from(files || []);
+  if (!arr.length) return;
+  let imgCount = 0, textCount = 0;
+  for (const f of arr) {
+    if (f.type.startsWith('image/')) {
+      if (pendingImages.value.length >= 9) { ElMessage.warning('最多上传 9 张图片'); continue; }
+      try {
+        const url = await compressImage(f);
+        pendingImages.value.push({ url, name: f.name });
+        hasImage.value = true;
+        imgCount++;
+      } catch (e: any) { ElMessage.warning(`${f.name}：${e?.message || '读取失败'}`); }
+    } else if (/\.(txt|csv|md|json|log)$/i.test(f.name) || f.type.startsWith('text/')) {
+      try {
+        const t = await f.text();
+        input.value += `${input.value ? '\n' : ''}${t.slice(0, 20000)}`;
+        textCount++;
+      } catch { /* 忽略读不到的文本文件 */ }
+    } else {
+      ElMessage.warning(`${f.name}：仅支持图片和文本文件`);
+    }
+  }
+  fileName.value = imgCount || textCount ? `${imgCount} 张图片${textCount ? ` / ${textCount} 个文本` : ''}` : '';
+  if (imgCount) ElMessage.success(`已附加 ${imgCount} 张图片，可继续输入说明后发送`);
+}
+async function onFiles(e: Event) {
+  await addFiles((e.target as HTMLInputElement).files || []);
+  (e.target as HTMLInputElement).value = '';
+}
+function removeImage(idx: number) { pendingImages.value.splice(idx, 1); }
+// 拖放：用计数器嵌套 enter/leave，避免子元素触发导致高亮闪烁
+function onDragEnter() { dragDepth.value++; dragging.value = true; }
+function onDragOver() { dragging.value = true; }
+function onDragLeave() { dragDepth.value = Math.max(0, dragDepth.value - 1); if (!dragDepth.value) dragging.value = false; }
+async function onDrop(e: DragEvent) {
+  dragDepth.value = 0; dragging.value = false;
+  await addFiles(e.dataTransfer?.files || []);
+}
+function clearChat() {
+  messages.value = []; lastFields.value = null; pendingImages.value = [];
+}
 
 async function sendAgent() {
   const text = input.value.trim();
-  if (!text || sending.value) return;
+  const images = pendingImages.value.map((x) => x.url);
+  if ((!text && !images.length) || sending.value) return;
   input.value = '';
-  messages.value.push({ role: 'user', content: text });
+  const userText = text || '[图片] 请识别图中的对账信息';
+  messages.value.push({ role: 'user', content: userText });
   sending.value = true;
   scrollChat();
+  // 没有当前会话时，先用首条消息建会话（自动命名），后续消息都落到该会话
+  if (!currentId.value) {
+    try {
+      const created = await api.aiConversationCreate({ title: userText.replace(/\s+/g, ' ').slice(0, 18) || '对账对话', firstMessage: userText, scene: 'reconcile' });
+      currentId.value = created.id;
+      await loadConversations();
+    } catch (e: any) { ElMessage.warning(e?.message || '会话保存失败，本次对话可能不会留痕'); }
+  }
+  const convId = currentId.value;
+  // 历史消息排除错误提示；图片只随本次请求发，不重复塞进历史
+  const history = messages.value.slice(0, -1)
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
   try {
     const data = await api.reconcileAgent({
       storeId: app.currentStore,
-      messages: messages.value.filter((m) => !m.fields).map((m) => ({ role: m.role, content: m.content })),
+      messages: history,
+      text: userText,
+      images,
     });
     const fields = extractFields(data.content || '');
     messages.value.push({ role: 'assistant', content: data.content || '（无返回）', fields: fields || undefined });
     if (fields) lastFields.value = fields;
+    pendingImages.value = [];
+    // 落库：用户消息 + AI 回复（错误也留痕）
+    if (convId) {
+      const last = messages.value[messages.value.length - 1];
+      await api.aiMessagesAppend(convId, [
+        { role: 'user', content: userText },
+        { role: last.role === 'error' ? 'error' : 'assistant', content: last.content },
+      ]).catch(() => {});
+      await loadConversations();
+    }
   } catch (e: any) {
     const msg = e?.message || 'Agent 处理失败';
-    messages.value.push({ role: 'assistant', content: `⚠️ ${msg}` });
+    messages.value.push({ role: 'error', content: `⚠️ ${msg}` });
+    if (convId) await api.aiMessagesAppend(convId, [{ role: 'error', content: `⚠️ ${msg}` }]).catch(() => {});
     if (String(msg).includes('Key')) ElMessage.warning('请先到「AI 模型与密钥」配置系统全局 Key');
     else ElMessage.error(msg);
   } finally {
@@ -322,7 +487,16 @@ async function runRollup() {
 </script>
 
 <style scoped>
-.agent-body { height: 400px; overflow-y: auto; padding: 10px 14px; }
+.conv-bar { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line2); }
+.conv-count { font-size: 11px; color: var(--ink2); white-space: nowrap; }
+.agent-body { height: 400px; overflow-y: auto; padding: 10px 14px; position: relative; }
+.agent-body.dragging { outline: 2px dashed var(--green-d); outline-offset: -4px; background: var(--green-l); }
+.drop-mask { position: sticky; bottom: 0; left: 0; right: 0; text-align: center; font-size: 13px; color: var(--green-d); font-weight: 700; background: var(--green-l); border: 1px dashed var(--green-d); border-radius: 8px; padding: 10px; margin-top: 8px; pointer-events: none; }
+.img-preview { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px 0; }
+.img-thumb { position: relative; width: 56px; height: 56px; border-radius: 6px; overflow: visible; border: 1px solid var(--line2); }
+.img-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 6px; display: block; }
+.img-remove { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; line-height: 16px; text-align: center; border-radius: 50%; background: #c45656; color: #fff; font-size: 13px; cursor: pointer; }
+.img-note { font-size: 11px; color: var(--ink2); }
 .agent-empty { text-align: center; padding: 36px 10px; color: var(--ink2); }
 .empty-icon { font-size: 34px; color: var(--green-d); }
 .empty-title { font-size: 15px; font-weight: 700; color: var(--ink); margin-top: 8px; }

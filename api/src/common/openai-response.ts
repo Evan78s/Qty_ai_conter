@@ -72,6 +72,40 @@ export function buildChatMessages(system: string, messages: { role: string; cont
   return [{ role: 'user', content: merged }, ...messages.slice(1)];
 }
 
+/** 多模态消息片段：文本或图片（OpenAI chat/completions 标准 content 数组格式）。 */
+export type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string; detail?: string } };
+
+/**
+ * 构造支持图片的多模态消息。系统提示词始终单独作为 system role；
+ * 兼容模式（degrade=true）下把 system 并入首条 user 的文本片段，供不认 system role 的网关。
+ * images 只附加到最后一条 user 消息上，历史消息仍为纯文本，避免历史图片反复传输。
+ */
+export function buildVisionMessages(system: string, messages: { role: string; content: string }[], images: string[], degrade: boolean): any[] {
+  const sys = (system || '').trim();
+  const imgs = Array.isArray(images) ? images.filter((u) => typeof u === 'string' && u.startsWith('data:image/')) : [];
+  const out: any[] = messages.map((m) => ({ role: m.role, content: m.content }));
+  if (out.length && imgs.length && out[out.length - 1].role === 'user') {
+    const parts: ContentPart[] = [{ type: 'text', text: out[out.length - 1].content || '请识别这张图片中的内容' }];
+    for (const url of imgs) parts.push({ type: 'image_url', image_url: { url, detail: 'auto' } });
+    out[out.length - 1] = { role: 'user', content: parts };
+  }
+  if (!degrade) return sys ? [{ role: 'system', content: sys }, ...out] : out;
+  // 兼容模式：system 并入首条 user（若首条是多模态数组，并入其文本片段）
+  const first = out[0];
+  if (first && first.role === 'user') {
+    if (Array.isArray(first.content)) {
+      const textIdx = first.content.findIndex((p: ContentPart) => p.type === 'text');
+      if (textIdx >= 0) first.content[textIdx].text = `${sys}\n\n${(first.content[textIdx] as any).text || ''}`.trim();
+      else first.content.unshift({ type: 'text', text: sys });
+    } else {
+      first.content = `${sys}${sys && first.content ? '\n\n' : ''}${first.content || ''}`.trim();
+    }
+  } else if (sys) {
+    out.unshift({ role: 'user', content: sys });
+  }
+  return out;
+}
+
 /**
  * 解析 OpenAI 兼容网关的响应。
  * 部分网关（如 Aiporto 的某些模型）返回的是纯文本而非标准 JSON，

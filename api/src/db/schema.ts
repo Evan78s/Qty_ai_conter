@@ -243,6 +243,8 @@ export const aiConversations = mysqlTable('ai_conversations', {
   id: id('id'),
   tenantId: tenantId(),
   userId: varchar('user_id', { length: 36 }).notNull(),
+  // 场景来源：assistant=AI助手页，reconcile=每日对账Agent。用于把两处会话彻底隔开，互不显示。
+  scene: varchar('scene', { length: 32 }).notNull().default('assistant'),
   title: varchar('title', { length: 128 }).notNull().default('新对话'),
   model: varchar('model', { length: 64 }).notNull().default(''),
   createdAt: createdAt(),
