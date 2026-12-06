@@ -52,7 +52,15 @@
             <el-option v-for="s in app.stores" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
           <el-badge :value="4" :hidden="!app.can('service',1)"><el-button circle text><el-icon><Bell /></el-icon></el-button></el-badge>
-          <div class="top-avatar">{{ roleShort }}</div>
+          <el-dropdown trigger="click" @command="onUserCommand">
+            <div class="top-avatar" title="账号菜单">{{ roleShort }}</div>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="chpwd"><el-icon><Lock /></el-icon>修改密码</el-dropdown-item>
+                <el-dropdown-item command="logout" divided><el-icon><SwitchButton /></el-icon>退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </header>
       <main class="content">
@@ -60,15 +68,16 @@
       </main>
     </div>
 
-    <!-- 首次登录强制改密 -->
-    <el-dialog v-model="showPwd" title="首次登录 · 请修改密码" width="420px" :close-on-click-modal="false" :show-close="false">
-      <p style="color:var(--ink2);font-size:13px;margin-bottom:16px">为保障账号安全，首次登录需设置新密码（至少 8 位）。</p>
+    <!-- 改密弹窗：首次强制（不可关）与自助修改（可关）复用 -->
+    <el-dialog v-model="showPwd" :title="pwdMode === 'force' ? '首次登录 · 请修改密码' : '修改密码'" width="420px" :close-on-click-modal="pwdMode === 'force'" :show-close="pwdMode === 'force'">
+      <p style="color:var(--ink2);font-size:13px;margin-bottom:16px">{{ pwdMode === 'force' ? '为保障账号安全，首次登录需设置新密码（至少 8 位）。' : '修改密码后需重新登录，请输入原密码并两次输入新密码（至少 8 位）。' }}</p>
       <el-form label-position="top">
         <el-form-item label="原密码"><el-input v-model="oldPwd" type="password" show-password /></el-form-item>
         <el-form-item label="新密码"><el-input v-model="newPwd" type="password" show-password /></el-form-item>
         <el-form-item label="确认新密码"><el-input v-model="confirmPwd" type="password" show-password /></el-form-item>
       </el-form>
       <template #footer>
+        <el-button v-if="pwdMode === 'self'" @click="closePwd">取消</el-button>
         <el-button type="primary" @click="submitPwd" :loading="pwdLoading">确认修改</el-button>
       </template>
     </el-dialog>
@@ -80,7 +89,7 @@
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { Menu, Bell, Grid, ChatDotRound, Shop, Document, DataAnalysis, Headset, VideoCamera, MagicStick, Lock, Setting, Connection, Phone, Files } from '@element-plus/icons-vue';
+import { Menu, Bell, Grid, ChatDotRound, Shop, Document, DataAnalysis, Headset, VideoCamera, MagicStick, Lock, SwitchButton, Setting, Connection, Phone, Files } from '@element-plus/icons-vue';
 import { useAppStore } from './stores/app';
 import { api } from './api';
 import { APP_VERSION, APP_EDITION, APP_AUTHOR } from './version';
@@ -141,16 +150,33 @@ onUnmounted(() => window.removeEventListener('stores-changed', onStoresChanged))
 async function onLogout() { await app.logout(); router.push('/login'); }
 
 const showPwd = ref(false);
+const pwdMode = ref<'force' | 'self'>('force');
 const oldPwd = ref(''); const newPwd = ref(''); const confirmPwd = ref(''); const pwdLoading = ref(false);
-watch(() => app.mustChangePassword, (v) => { showPwd.value = v; }, { immediate: true });
+watch(() => app.mustChangePassword, (v) => { if (v) openPwd('force'); }, { immediate: true });
+
+function onUserCommand(cmd: string) {
+  if (cmd === 'chpwd') openPwd('self');
+  else if (cmd === 'logout') onLogout();
+}
+function openPwd(mode: 'force' | 'self') {
+  pwdMode.value = mode;
+  oldPwd.value = newPwd.value = confirmPwd.value = '';
+  showPwd.value = true;
+}
+function closePwd() {
+  showPwd.value = false;
+  oldPwd.value = newPwd.value = confirmPwd.value = '';
+}
 async function submitPwd() {
+  if (!oldPwd.value) return ElMessage.warning('请输入原密码');
+  if (newPwd.value.length < 8) return ElMessage.warning('新密码至少 8 位');
   if (newPwd.value !== confirmPwd.value) return ElMessage.error('两次输入的新密码不一致');
   pwdLoading.value = true;
   try {
     await api.changePassword(oldPwd.value, newPwd.value);
     app.mustChangePassword = false;
-    oldPwd.value = newPwd.value = confirmPwd.value = '';
-    ElMessage.success('密码已修改，请重新登录');
+    closePwd();
+    ElMessage.success('密码已修改，请用新密码重新登录');
     await app.logout(); router.push('/login');
   } catch (e: any) { ElMessage.error(e.message || '修改失败'); }
   finally { pwdLoading.value = false; }

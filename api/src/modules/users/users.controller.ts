@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Patch, Delete, Body, Param, Req, UseGuards, NotFoundException, BadRequestException } from '@nestjs/common';
 import { Request } from 'express';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import bcrypt from 'bcrypt';
 import { db, schema } from '../../db';
 import { AuthGuard } from '../../common/guards/auth.guard';
@@ -55,6 +55,23 @@ export class UsersController {
     const [target] = await db.select().from(schema.users).where(eq(schema.users.id, id)).limit(1);
     if (!target) throw new NotFoundException('用户不存在');
 
+    // 护栏 1：不能停用/降级/重置自己，避免把自己锁在系统外（改自己姓名/门店允许）
+    if (id === user.id) {
+      if (body.status !== undefined && body.status !== 'active') throw new BadRequestException('不能停用当前登录账号');
+      if (body.roleCode !== undefined && body.roleCode !== target.roleCode) throw new BadRequestException('不能修改自己的角色');
+      if (body.password) throw new BadRequestException('重置自己的密码请使用右上角头像菜单的「修改密码」');
+    }
+    // 护栏 2：最后一个总管理员不可被降级或停用，防止全公司无人可管账号
+    if (target.roleCode === 'super_admin') {
+      const demoting = body.roleCode !== undefined && body.roleCode !== 'super_admin';
+      const disabling = body.status !== undefined && body.status !== 'active';
+      if (demoting || disabling) {
+        const supers = await db.select({ id: schema.users.id }).from(schema.users)
+          .where(and(eq(schema.users.roleCode, 'super_admin'), eq(schema.users.status, 'active')));
+        if (supers.length <= 1) throw new BadRequestException('不能降级或停用最后一个总管理员，请先指定另一位总管理员');
+      }
+    }
+
     const patch: any = { displayName: body.displayName ?? target.displayName };
     if (body.roleCode !== undefined) patch.roleCode = body.roleCode;
     if (body.status !== undefined) patch.status = body.status;
@@ -64,6 +81,10 @@ export class UsersController {
       patch.mustChangePassword = true;
     }
     await db.update(schema.users).set(patch).where(eq(schema.users.id, id));
+    // 护栏 3：管理员重置他人密码后吊销其全部会话，旧会话立即失效（前端会强制重新登录）
+    if (body.password) {
+      await db.update(schema.sessions).set({ revokedAt: Date.now() }).where(eq(schema.sessions.userId, id));
+    }
 
     if (body.storeIds !== undefined) {
       await db.delete(schema.userStores).where(eq(schema.userStores.userId, id));
@@ -87,6 +108,11 @@ export class UsersController {
     if (id === user.id) throw new BadRequestException('不能删除当前登录账号');
     const [target] = await db.select().from(schema.users).where(eq(schema.users.id, id)).limit(1);
     if (!target) throw new NotFoundException('用户不存在');
+    if (target.roleCode === 'super_admin') {
+      const supers = await db.select({ id: schema.users.id }).from(schema.users)
+        .where(and(eq(schema.users.roleCode, 'super_admin'), eq(schema.users.status, 'active')));
+      if (supers.length <= 1) throw new BadRequestException('不能删除最后一个总管理员');
+    }
     await db.delete(schema.userStores).where(eq(schema.userStores.userId, id));
     await db.delete(schema.sessions).where(eq(schema.sessions.userId, id));
     await db.delete(schema.users).where(eq(schema.users.id, id));
