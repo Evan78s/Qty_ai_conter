@@ -3,6 +3,23 @@ import * as zlib from 'zlib';
 import { decompress as fzstdDecompress } from 'fzstd';
 
 /**
+ * AI 调用软超时：50 秒，必须小于 Nginx 默认 proxy_read_timeout 60s。
+ * 这样模型慢时由后端先返回可读提示，而不是被网关掐断成裸 504。
+ * 返回的 signal 同时交给 fetch；调用方务必在 finally 里 clear 掉 timer。
+ */
+export const AI_SOFT_TIMEOUT_MS = 50_000;
+export function aiSoftTimeout(): { signal: AbortSignal; clear: () => void } {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), AI_SOFT_TIMEOUT_MS);
+  return { signal: ctrl.signal, clear: () => clearTimeout(timer) };
+}
+/** 判断是否为我们主动触发的软超时（而非上游返回的错误状态）。 */
+export function isAiTimeout(e: any): boolean {
+  return !!e && (e.name === 'AbortError' || e.name === 'TimeoutError' || /aborted|abort error/i.test(String(e?.message || '')));
+}
+export const AI_TIMEOUT_HINT = 'AI 响应超时（已等待 50 秒，服务端主动停止以免网关返回 504）。这不是额度用完或系统故障：①稍后重试；②到「AI 模型与密钥」换响应更快的模型；③图片改文字粘贴或减少图片数量。已保存的会话和数据不受影响';
+
+/**
  * 从 fetch Response 读取文本，兼容网关返回但未被自动解压的压缩内容。
  * 部分 OpenAI 兼容网关用 zstd/gzip 压缩响应却没有正确声明 Content-Encoding，
  * 或声明了但运行时不自动解压；直接 res.text() 会把二进制当 UTF-8 解出乱码。

@@ -14,7 +14,7 @@ import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, keyConsoleUrl } from '../../common/openai-url';
-import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage } from '../../common/openai-response';
+import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT } from '../../common/openai-response';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
 
@@ -100,6 +100,8 @@ export class ReconcileController {
     const baseMessages = [...history, { role: 'user', content: text || (images.length ? '[图片] 请识别图中的对账信息' : '') }];
     const model = (scene as any)?.modelOverride || cfg.model || 'deepseek-chat';
     const hasImages = images.length > 0;
+    // 软超时 50s < Nginx 默认 60s：网关还没掐断，后端先给出人话提示
+    const soft = aiSoftTimeout();
     try {
       // 与 AI 助手一致：5xx 自动重试，响应兼容 JSON / SSE / 纯文本。
       // 有图片时不做「兼容模式」（并入 system 到 user）降级——多模态网关普遍要求标准 system role。
@@ -120,7 +122,7 @@ export class ReconcileController {
               : buildChatMessages(system, baseMessages as any, degrade),
             ...(degrade ? { max_tokens: 2048 } : {}),
           }),
-          signal: AbortSignal.timeout(180000),
+          signal: soft.signal,
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await readAiText(res).catch(() => '');
@@ -145,7 +147,10 @@ export class ReconcileController {
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
       return { ok: true, content, model };
     } catch (e: any) {
+      if (isAiTimeout(e)) throw new BadRequestException(`AI 处理失败：${AI_TIMEOUT_HINT}`);
       throw new BadRequestException(`AI 处理失败：${e?.message || e}`);
+    } finally {
+      soft.clear();
     }
   }
 

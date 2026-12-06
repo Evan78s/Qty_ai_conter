@@ -139,6 +139,7 @@ async function raw(path: string, options: RequestInit = {}, retry = true): Promi
     throw new Error('登录已过期');
   }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 504) throw new Error('服务器网关超时（504）：AI 这次响应太慢，被 Nginx 在 60 秒掐断。请重试；若反复出现，到「AI 模型与密钥」换响应更快的模型，或把图片改为文字粘贴。你已保存的数据不受影响');
   if (!res.ok) throw new Error(data.message || `请求失败(${res.status})`);
   return data;
 }

@@ -370,6 +370,22 @@ function clearChat() {
   messages.value = []; lastFields.value = null; pendingImages.value = [];
 }
 
+// 新会话默认名：本地日期 + 从首条内容自动提取的关键词（纯图片用「图片对账」）。
+// 不额外调用 AI，避免消耗额度或拖慢发送。
+function autoConvTitle(raw: string): string {
+  const now = new Date();
+  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const s = (raw || '').trim();
+  let kw = s.startsWith('[图片]')
+    ? '图片对账'
+    : s.replace(/\s+/g, ' ')
+       .replace(/^(请帮我|帮我|请|麻烦|请问|核对一下|分析一下|看看)/, '')
+       .trim()
+       .slice(0, 16);
+  if (!kw) kw = '对账对话';
+  return `${day} · ${kw}`;
+}
+
 async function sendAgent() {
   const text = input.value.trim();
   const images = pendingImages.value.map((x) => x.url);
@@ -382,7 +398,7 @@ async function sendAgent() {
   // 没有当前会话时，先用首条消息建会话（自动命名），后续消息都落到该会话
   if (!currentId.value) {
     try {
-      const created = await api.aiConversationCreate({ title: userText.replace(/\s+/g, ' ').slice(0, 18) || '对账对话', firstMessage: userText, scene: 'reconcile' });
+      const created = await api.aiConversationCreate({ title: autoConvTitle(userText), firstMessage: userText, scene: 'reconcile' });
       currentId.value = created.id;
       await loadConversations();
     } catch (e: any) { ElMessage.warning(e?.message || '会话保存失败，本次对话可能不会留痕'); }

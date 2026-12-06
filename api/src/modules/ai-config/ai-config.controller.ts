@@ -13,7 +13,7 @@ import { newId } from '../../db/schema';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-url';
-import { parseAiResponse, buildChatMessages, readAiText, looksLikeGarbage } from '../../common/openai-response';
+import { parseAiResponse, buildChatMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT } from '../../common/openai-response';
 
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
 @Controller('api/ai-config')
@@ -155,6 +155,8 @@ export class AiConfigController {
         .map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }))
       : [{ role: 'user' as const, content: prompt }];
     if (!messages.length) throw new BadRequestException('对话内容不能为空');
+    // 软超时 50s < Nginx 默认 60s：网关还没掐断，后端先给出人话提示
+    const soft = aiSoftTimeout();
     try {
       // 5xx 时用「兼容模式」重试：把 system 提示词并入首条 user 消息并显式给 max_tokens。
       // 用流式请求：带 reasoning 的模型（如 ark-code-latest）在非流式下会先思考
@@ -177,7 +179,7 @@ export class AiConfigController {
             messages: buildChatMessages(systemText, messages, degraded),
             ...(degraded ? { max_tokens: 2048 } : {}),
           }),
-          signal: AbortSignal.timeout(180000),
+          signal: soft.signal,
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await readAiText(res).catch(() => '');
@@ -226,7 +228,10 @@ export class AiConfigController {
       await this.audit.log('AI 内容生成', 'social', { userId: user.id, ip: req.ip });
       return { ok: true, content: parsed.content, model, degraded, format: parsed.format };
     } catch (e: any) {
+      if (isAiTimeout(e)) throw new BadRequestException(`生成失败：${AI_TIMEOUT_HINT}`);
       throw new BadRequestException(`生成失败：${e?.message || e}`);
+    } finally {
+      soft.clear();
     }
   }
 
@@ -291,6 +296,7 @@ export class AiConfigController {
     // 用真实中文对话测试，而不是 ping：ping 通但带 system 的文案请求 502 会让「测试通过」变成假象。
     const testSystem = '你是运营助手。请用中文输出一句简洁、专业、可直接使用的宣传语。';
     const testPrompt = '请写一句养生馆新店开业的宣传语。';
+    const soft = aiSoftTimeout();
     try {
       let res: any = null;
       let errText = '';
@@ -308,7 +314,7 @@ export class AiConfigController {
             messages: buildChatMessages(testSystem, [{ role: 'user', content: testPrompt }], degraded),
             ...(degraded ? { max_tokens: 64 } : {}),
           }),
-          signal: AbortSignal.timeout(120000),
+          signal: soft.signal,
         } as any);
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await readAiText(res).catch(() => '');
@@ -355,7 +361,10 @@ export class AiConfigController {
           : formatHint,
       };
     } catch (e: any) {
+      if (isAiTimeout(e)) throw new BadRequestException(`连接失败：${AI_TIMEOUT_HINT}`);
       throw new BadRequestException(`连接失败：${e?.message || e}`);
+    } finally {
+      soft.clear();
     }
   }
 }
