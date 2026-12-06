@@ -1,5 +1,5 @@
-import { Controller, Get, Post, Delete, Body, Param, Query, Req, UseGuards, BadRequestException } from '@nestjs/common';
-import { Request } from 'express';
+import { Controller, Get, Post, Delete, Body, Param, Query, Req, Res, UseGuards, BadRequestException } from '@nestjs/common';
+import { Request, Response } from 'express';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../../db';
 import { AuthGuard } from '../../common/guards/auth.guard';
@@ -125,21 +125,71 @@ export class BizRemoteController {
     return out;
   }
 
-  /** 按模块读取：type = performance(店铺周月汇总) / ledger(门店每日台账) / store(门店档案) / price(价目表)。 */
+  /**
+   * 按模块读取：type = performance(店铺周月汇总) / ledger(门店每日台账) / store(门店档案) / price(价目表)。
+   * 飞书读取成功时把结果写入 sync_mappings 只读快照；飞书故障/限流时返回最近快照并通过响应头标注离线。
+   * 快照仅作只读降级，不改变"业务以飞书为准"的原则。
+   */
   @Get(':type')
-  async read(@Req() req: Request, @Param('type') type: string, @Query('storeId') storeId?: string) {
+  async read(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Param('type') type: string, @Query('storeId') storeId?: string) {
     const user = (req as any).authUser as AuthUser;
     const visible = await resolveStoreIds(user);
     const { binding, sid } = await this.binding(storeId);
+    const scope = sid || '__all__';
+    const snapKey = `${type}_${scope}`;
     let tableId: string;
     if (type === 'performance') tableId = await this.feishu.resolvePerformanceTable(binding);
     else if (type === 'ledger') tableId = await this.feishu.resolveLedgerTable(binding);
     else if (type === 'store') tableId = await this.feishu.resolveStoreTable(binding);
     else if (type === 'price') tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
     else throw new BadRequestException(`暂不支持的飞书模块：${type}`);
-    const records = await this.feishu.listRecords(binding, tableId, 500);
-    const rows = records.map((r) => this.feishu.normalizeRecord(r, type, sid));
+
+    let rows: any[];
+    try {
+      const records = await this.feishu.listRecords(binding, tableId, 500);
+      rows = records.map((r) => this.feishu.normalizeRecord(r, type, sid));
+      // 读成功写快照（整批一个 mapping，bizKey 固定 latest）。失败不影响主流程。
+      this.saveSnapshot(binding, scope, snapKey, type, rows, tableId).catch(() => {});
+    } catch (e: any) {
+      const snap = await this.loadSnapshot(scope, snapKey);
+      if (!snap) throw e; // 没有快照可降级：保持原报错
+      rows = snap;
+      res.setHeader('X-Data-Offline', '1');
+      res.setHeader('X-Data-Snapshot-At', String((snap[0] as any)?.snapshotAt || ''));
+      res.setHeader('X-Data-Error', String(e?.message || '飞书读取失败').slice(0, 200));
+    }
     return rows.filter((r) => user.isSuper || r.storeId === '' || visible.includes(r.storeId));
+  }
+
+  /** 写只读降级快照：整批记录存一个 mapping 的 snapshotJson，附时间戳。 */
+  private async saveSnapshot(binding: any, scope: string, bizKey: string, type: string, rows: any[], tableId: string) {
+    const payload = JSON.stringify({ snapshotAt: Date.now(), bizType: type, rows });
+    const where = [eq(schema.syncMappings.storeId, scope), eq(schema.syncMappings.bizType, 'read_snapshot'), eq(schema.syncMappings.bizKey, bizKey)] as const;
+    const existing = (await db.select().from(schema.syncMappings).where(where as any).limit(1))[0];
+    const patch: any = {
+      snapshotJson: payload, lastSyncedAt: Date.now(), lastError: '', status: 'synced',
+      feishuAppToken: binding.appToken || '', feishuTableId: tableId,
+    };
+    if (existing) await db.update(schema.syncMappings).set(patch).where(where as any);
+    else await db.insert(schema.syncMappings).values({
+      id: (await import('../../db/schema')).newId('sm'),
+      tenantId: (binding as any).tenantId || '', storeId: scope, bizType: 'read_snapshot', bizKey,
+      ...patch,
+    } as any);
+  }
+
+  /** 读只读降级快照：解析 rows 并附带时间戳供前端标注。 */
+  private async loadSnapshot(scope: string, bizKey: string): Promise<any[] | null> {
+    try {
+      const where = [eq(schema.syncMappings.storeId, scope), eq(schema.syncMappings.bizType, 'read_snapshot'), eq(schema.syncMappings.bizKey, bizKey)] as const;
+      const row = (await db.select().from(schema.syncMappings).where(where as any).limit(1))[0];
+      if (!row?.snapshotJson) return null;
+      const obj = JSON.parse(row.snapshotJson);
+      if (!Array.isArray(obj?.rows)) return null;
+      const stamp = obj.snapshotAt || row.lastSyncedAt || 0;
+      for (const r of obj.rows) r.snapshotAt = stamp; // 单行也带时间戳，便于逐条核对
+      return obj.rows;
+    } catch { return null; }
   }
 
   /** 直接写飞书子表（price 项目价目表）：新增或按 record_id 更新。 */

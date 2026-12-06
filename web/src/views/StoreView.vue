@@ -174,6 +174,8 @@ const summaryRows = ref<any[]>([]); // 门店周月汇总（含周/月两类，�
 const loading = ref(false);         // 「读取数据」按钮 loading，防并发
 const sourceMeta = ref<any>(null);  // 后端返回的真实子表名/条数/日期范围
 const ledgerErr = ref(''); const summaryErr = ref('');
+const ledgerOffline = ref<any>(null);  // 飞书故障降级：{ at, err } 或 null
+const summaryOffline = ref<any>(null);
 const diagOpen = ref(false); const diagLoading = ref(false); const diag = ref<any>(null);
 
 // 「类型」字段值：周月汇总表用「周」/「月」区分两类统计
@@ -211,6 +213,11 @@ const sourceDateRange = computed(() => {
 const sourceText = computed(() => {
   const realName = curMeta.value?.tableName ? curMeta.value.tableName : sourceName.value;
   const range = sourceDateRange.value ? `，日期 ${sourceDateRange.value}` : '';
+  const offline = sourceKey.value === 'ledger' ? ledgerOffline.value : summaryOffline.value;
+  if (offline) {
+    const t = offline.at ? new Date(Number(offline.at)).toLocaleString('zh-CN', { hour12: false }) : '未知时间';
+    return `⚠️ 离线数据：飞书暂不可用，正显示 ${t} 的只读快照（非实时）— 恢复后点「读取数据」刷新`;
+  }
   if (curErr.value) return `数据源：${realName} 读取失败（${curErr.value.slice(0, 40)}）— 点「读取数据」重试`;
   if (sourceMeta.value && curMeta.value?.count && !all.value.length)
     return `数据源：飞书「${realName}」（${curMeta.value.count} 条${range}），当前分类无匹配数据`;
@@ -479,14 +486,21 @@ async function load(force = false) {
   if (loading.value) return;
   loading.value = true;
   ledgerErr.value = ''; summaryErr.value = '';
+  ledgerOffline.value = null; summaryOffline.value = null;
   // 真实子表名/条数/日期范围：让状态栏能核对"日维度读的到底是不是每日台账"
   try { sourceMeta.value = await api.bizRemoteMeta(app.currentStore); }
   catch { sourceMeta.value = null; }
   // 两张表独立读取：任一张失败不影响另一张，也不静默吞掉错误
-  try { dailyRows.value = await api.bizRemote('ledger', app.currentStore); }
-  catch (e: any) { dailyRows.value = []; ledgerErr.value = e?.message || '读取失败'; }
-  try { summaryRows.value = await api.bizRemote('performance', app.currentStore); }
-  catch (e: any) { summaryRows.value = []; summaryErr.value = e?.message || '读取失败'; }
+  try {
+    const rows: any = await api.bizRemote('ledger', app.currentStore);
+    dailyRows.value = rows;
+    if (rows?.__offline) ledgerOffline.value = { at: rows.__offlineAt, err: rows.__offlineErr };
+  } catch (e: any) { dailyRows.value = []; ledgerErr.value = e?.message || '读取失败'; }
+  try {
+    const rows: any = await api.bizRemote('performance', app.currentStore);
+    summaryRows.value = rows;
+    if (rows?.__offline) summaryOffline.value = { at: rows.__offlineAt, err: rows.__offlineErr };
+  } catch (e: any) { summaryRows.value = []; summaryErr.value = e?.message || '读取失败'; }
   // 关键：日维度严格只用「每日台账」数据，绝不把本地降级行塞进 dailyRows，
   // 否则"日"看到的就不是台账数据了。本地降级只作为周/月维度的最后兜底并明确标注。
   if (!summaryRows.value.length && !summaryErr.value) {

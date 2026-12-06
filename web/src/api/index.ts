@@ -141,6 +141,15 @@ async function raw(path: string, options: RequestInit = {}, retry = true): Promi
   const data = await res.json().catch(() => ({}));
   if (res.status === 504) throw new Error('服务器网关超时（504）：AI 这次响应太慢，被 Nginx 在 60 秒掐断。请重试；若反复出现，到「AI 模型与密钥」换响应更快的模型，或把图片改为文字粘贴。你已保存的数据不受影响');
   if (!res.ok) throw new Error(data.message || `请求失败(${res.status})`);
+  // 飞书故障降级：后端用响应头标注数据来自只读快照，挂到结果上供看板状态栏显示，不改变数据形状。
+  const offline = res.headers.get('X-Data-Offline');
+  if (offline && data && typeof data === 'object') {
+    try {
+      Object.defineProperty(data, '__offline', { value: true, enumerable: false });
+      Object.defineProperty(data, '__offlineAt', { value: res.headers.get('X-Data-Snapshot-At') || '', enumerable: false });
+      Object.defineProperty(data, '__offlineErr', { value: res.headers.get('X-Data-Error') || '', enumerable: false });
+    } catch { /* 忽略：只读标记失败不影响数据使用 */ }
+  }
   return data;
 }
 
