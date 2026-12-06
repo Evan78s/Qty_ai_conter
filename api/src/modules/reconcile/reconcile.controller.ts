@@ -88,17 +88,21 @@ export class ReconcileController {
     // 管理员统一配置的 Skill：场景 reconcile 的 system_prompt，未配置则用内置默认。
     const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, 'reconcile')).limit(1);
     const system = (scene as any)?.systemPrompt || DEFAULT_SKILL;
-    const cfg = (await db.select().from(schema.aiConfigs))
-      .find((c: any) => c.scope === 'platform' && c.apiKeyEnc)
-      || (await db.select().from(schema.aiConfigs)).find((c: any) => c.isDefault && c.apiKeyEnc);
-    if (!cfg?.apiKeyEnc) throw new BadRequestException('尚未配置系统全局 AI Key，请到「AI 模型与密钥」页配置');
+    // 与个人 Key 的全局策略一致：优先本人自带 Key，没配才用公司全局；地址/模型仍跟随全局。
+    const allCfg = await db.select().from(schema.aiConfigs);
+    const globalCfg = allCfg.find((c: any) => c.scope === 'platform' && c.apiKeyEnc)
+      || allCfg.find((c: any) => c.isDefault && c.apiKeyEnc);
+    const personalCfg = allCfg.find((c: any) => c.scope === 'user' && c.scopeId === user.id && c.apiKeyEnc);
+    const cfg = personalCfg || globalCfg;
+    if (!cfg?.apiKeyEnc) throw new BadRequestException('尚未配置 AI Key，请到「AI 模型与密钥」页配置全局 Key 或个人自带 Key');
     let apiKey: string;
-    try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存全局 Key'); }
-    const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
+    try { apiKey = decrypt(cfg.apiKeyEnc); } catch { throw new BadRequestException('密钥解密失败，请重新保存 Key'); }
+    const routeCfg = (cfg.scope === 'user' && globalCfg) ? globalCfg : cfg;
+    const url = openAiUrl(routeCfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
     // 历史 + 本轮输入拼成完整对话：本轮文字/图片必须作为最后一条 user 消息。
     // 旧实现 `history.length ? history : [text]` 会在追问时丢掉本轮输入，图片也就附不上，这里修正。
     const baseMessages = [...history, { role: 'user', content: text || (images.length ? '[图片] 请识别图中的对账信息' : '') }];
-    const model = (scene as any)?.modelOverride || cfg.model || 'deepseek-chat';
+    const model = (scene as any)?.modelOverride || routeCfg.model || 'deepseek-chat';
     const hasImages = images.length > 0;
     // 软超时 50s < Nginx 默认 60s：网关还没掐断，后端先给出人话提示
     const soft = aiSoftTimeout();

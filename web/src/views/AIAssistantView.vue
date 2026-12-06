@@ -280,7 +280,8 @@ async function send() {
 
   let reply: Msg;
   try {
-    const data = await api.aiChat({ messages: history, system: SYSTEM, preferGlobal: true });
+    // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
+    const data = await api.aiChat({ messages: history, system: SYSTEM });
     reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '' };
   } catch (e: any) {
     reply = { role: 'error', content: `⚠️ ${e?.message || '请求失败'}` };

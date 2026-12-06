@@ -76,9 +76,9 @@ export class AiConfigController {
     return { ok: true };
   }
 
-  /** 保存个人自带 Key（优先级高于全局）。传空字符串清空。 */
+  /** 保存个人自带 Key（优先级高于全局）。传空字符串清空。
+   * 只影响本人，不改动公司全局配置，因此任何已登录成员都可保存/清空自己的 Key。 */
   @Post('personal')
-  @RequirePerm('system', PERM.EDIT)
   async savePersonal(@Req() req: Request, @Body() body: { apiKey: string; provider?: string; model?: string; baseUrl?: string }) {
     const user = (req as any).authUser as AuthUser;
     const all = await db.select().from(schema.aiConfigs);
@@ -237,9 +237,12 @@ export class AiConfigController {
 
   /** 拉取 OpenAI 兼容网关的可用模型名（Aiporto 的模型名通常与厂商官方名相同）。 */
   @Post('models')
-  @RequirePerm('system', PERM.EDIT)
   async models(@Req() req: Request, @Body() body: { which?: 'global' | 'personal'; apiKey?: string; baseUrl?: string }) {
     const user = (req as any).authUser as AuthUser;
+    // 拉取全局模型列表需管理员权限；个人 Key 拉取只碰自己的 Key，任何成员可用
+    if (body.which !== 'personal' && !user.isSuper && !(user.permissions?.system & PERM.EDIT)) {
+      throw new BadRequestException('拉取公司全局模型需要管理员权限，请改用个人 Key 或联系管理员');
+    }
     const all = await db.select().from(schema.aiConfigs);
     const cfg = body.which === 'personal'
       ? all.find((c) => c.scope === 'user' && c.scopeId === user.id)
@@ -278,11 +281,14 @@ export class AiConfigController {
 
   /** 测试连接：后端用已保存的 Key 调一次 OpenAI 兼容 chat 接口，不把 Key 返回前端。 */
   @Post('test')
-  @RequirePerm('system', PERM.EDIT)
   async test(@Req() req: Request, @Body() body: { which?: 'global' | 'personal' }) {
     const user = (req as any).authUser as AuthUser;
     const all = await db.select().from(schema.aiConfigs);
     const globalCfg = all.find((c) => c.scope === 'platform') || all.find((c) => c.isDefault);
+    // 普通成员只能测试自己的 Key；测试全局需 system 编辑权限（仅回显脱敏结果，不泄露 Key 明文）
+    if (body.which !== 'personal' && !user.isSuper && !(user.permissions?.system & PERM.EDIT)) {
+      throw new BadRequestException('测试公司全局配置需要管理员权限，请改用「测试个人 Key」');
+    }
     const cfg = body.which === 'personal'
       ? all.find((c) => c.scope === 'user' && c.scopeId === user.id)
       : globalCfg;

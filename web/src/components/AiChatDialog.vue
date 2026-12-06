@@ -106,11 +106,10 @@ async function send() {
   sending.value = true;
   scrollBottom();
   try {
-    // 不传 scene，也不传个人 Key：强制走系统全局默认模型。
+    // 不传 scene；后端默认个人 Key 优先（没配才回退全局）
     const data = await api.aiChat({
       messages: messages.value.map((m) => ({ role: m.role, content: m.content })),
       system: props.system,
-      preferGlobal: true,
     });
     if (data?.model) modelLabel.value = data.model;
     messages.value.push({ role: 'assistant', content: data?.content || '（模型未返回内容）' });
