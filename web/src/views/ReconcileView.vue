@@ -32,7 +32,7 @@
           <div v-for="(m, i) in messages" :key="m.id || i" class="msg" :class="m.role">
             <div class="avatar">{{ m.role === 'user' ? '我' : 'AI' }}</div>
             <div class="bubble">
-              <div class="role">{{ m.role === 'user' ? '你' : '对账 Agent' }}</div>
+              <div class="role">{{ m.role === 'user' ? '你' : m.role === 'error' ? '系统提示' : '对账 Agent' }}</div>
               <div class="content">{{ m.content }}</div>
               <div v-if="m.fields" class="field-chips">
                 <span v-for="(v, k) in m.fields" :key="k" class="chip flat">{{ k }}：{{ v }}</span>

@@ -131,7 +131,15 @@ async function raw(path: string, options: RequestInit = {}, retry = true): Promi
   }
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.headers as any || {}) };
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-  const res = await fetch(`/api${path}`, { ...options, headers, credentials: 'include' });
+  // 浏览器网络层失败（Safari 显示 "Load failed"、Chrome 显示 "Failed to fetch"）不会走到 res.ok 判断，
+  // 原生错误会原样冒泡到页面。转成可操作的人话，并明确区分「网络断了」和「网关掐断」。
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, { ...options, headers, credentials: 'include' });
+  } catch (e: any) {
+    const detail = String(e?.message || e || '').trim();
+    throw new Error(`网络连接中断或请求被服务器掐断${detail ? `（浏览器提示：${detail}）` : ''}。常见原因：①AI 响应太慢被网关超时掐断——请确认服务器站点配置 location /api/ 内已设 proxy_read_timeout 300s 并 reload nginx；②网络波动、切换 App/锁屏导致连接断开。已保存的数据不受影响，请重试；反复出现可换更快的模型或减少图片`);
+  }
   if (res.status === 401 && retry && !path.includes('/auth/')) {
     const token = await refreshAccess();
     if (token) return raw(path, options, false);
@@ -139,7 +147,7 @@ async function raw(path: string, options: RequestInit = {}, retry = true): Promi
     throw new Error('登录已过期');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 504) throw new Error('服务器网关超时（504）：AI 这次响应太慢，被 Nginx 在 60 秒掐断。请重试；若反复出现，到「AI 模型与密钥」换响应更快的模型，或把图片改为文字粘贴。你已保存的数据不受影响');
+  if (res.status === 504) throw new Error('服务器网关超时（504）：AI 这次响应太慢，被网关掐断。请重试；若反复出现，确认服务器 Nginx 的 proxy_read_timeout 已设为 300s，或到「AI 模型与密钥」换响应更快的模型、把图片改为文字粘贴。你已保存的数据不受影响');
   if (!res.ok) throw new Error(data.message || `请求失败(${res.status})`);
   // 飞书故障降级：后端用响应头标注数据来自只读快照，挂到结果上供看板状态栏显示，不改变数据形状。
   const offline = res.headers.get('X-Data-Offline');
