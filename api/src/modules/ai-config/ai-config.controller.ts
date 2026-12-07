@@ -13,7 +13,7 @@ import { newId } from '../../db/schema';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-url';
-import { parseAiResponse, buildChatMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT } from '../../common/openai-response';
+import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT } from '../../common/openai-response';
 
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
 @Controller('api/ai-config')
@@ -121,13 +121,19 @@ export class AiConfigController {
   @Post('chat')
   @RequirePerm('social', PERM.EDIT)
   async chat(@Req() req: Request, @Body() body: {
-    prompt?: string; system?: string; scene?: string; preferGlobal?: boolean;
+    prompt?: string; system?: string; scene?: string; preferGlobal?: boolean; images?: string[];
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) {
     const user = (req as any).authUser as AuthUser;
     const history = Array.isArray(body.messages) ? body.messages.slice(-20) : [];
     const prompt = body.prompt?.trim() || '';
-    if (!prompt && !history.length) throw new BadRequestException('提示词不能为空');
+    // 图片：仅接受 data:image/* base64，最多 9 张、单张 <= 6MB，与对账 Agent 一致
+    const images = (Array.isArray(body.images) ? body.images : [])
+      .filter((u: any) => typeof u === 'string' && /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(u))
+      .filter((u: string) => u.length <= 6 * 1024 * 1024 * 1.4)
+      .slice(0, 9);
+    const hasImages = images.length > 0;
+    if (!prompt && !history.length && !hasImages) throw new BadRequestException('提示词不能为空');
     const all = await db.select().from(schema.aiConfigs);
     // 默认优先个人 Key；preferGlobal 用于「必须用系统全局默认模型」的场景（如自媒体 AI 助手）。
     const globalCfg = all.find((c) => c.scope === 'platform' && c.apiKeyEnc) || all.find((c) => c.isDefault && c.apiKeyEnc);
@@ -154,20 +160,25 @@ export class AiConfigController {
         .filter((m) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
         .map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }))
       : [{ role: 'user' as const, content: prompt }];
+    // 图片必须附加到最后一条 user 消息；若调用方只传了图片没带文字，补一条占位 user。
+    if (hasImages && (!messages.length || messages[messages.length - 1].role !== 'user')) {
+      messages.push({ role: 'user' as const, content: '[图片] 请识别图中的内容' });
+    }
     if (!messages.length) throw new BadRequestException('对话内容不能为空');
-    // 软超时 50s < Nginx 默认 60s：网关还没掐断，后端先给出人话提示
+    // 软超时可配置（默认 150s）< Nginx 部署模板的 300s：网关还没掐断，后端先给出人话提示
     const soft = aiSoftTimeout();
     try {
       // 5xx 时用「兼容模式」重试：把 system 提示词并入首条 user 消息并显式给 max_tokens。
-      // 用流式请求：带 reasoning 的模型（如 ark-code-latest）在非流式下会先思考
-      // 很久才返回响应头，容易触发网关的响应头超时并返回 502 upstream unavailable；
+      // 有图片时不做兼容降级——多模态网关普遍要求标准 system role，且降级会丢图片。
+      // 用流式请求：带 reasoning 的模型在非流式下会先思考很久才返回响应头，容易触发 502；
       // 流式上游立刻返回响应头，parseAiResponse 会自动把 SSE delta 聚合成正文。
       const systemText = body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。';
       let res: any = null;
       let errText = '';
       let degraded = false;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        degraded = attempt === 1;
+      const attempts = hasImages ? 1 : 2;
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        degraded = attempt === 1 && !hasImages;
         res = await fetch(url, {
           method: 'POST',
           // 显式要求网关回明文：Aiporto 部分模型会返回 zstd 字节却不声明编码，
@@ -176,7 +187,9 @@ export class AiConfigController {
           body: JSON.stringify({
             model,
             stream: true,
-            messages: buildChatMessages(systemText, messages, degraded),
+            messages: hasImages
+              ? buildVisionMessages(systemText, messages, images, false)
+              : buildChatMessages(systemText, messages, degraded),
             ...(degraded ? { max_tokens: 2048 } : {}),
           }),
           signal: soft.signal,
@@ -207,6 +220,8 @@ export class AiConfigController {
           } else {
             hint = `；当前生效的这把 Key 本身无效/已过期/余额不足，请到 ${keyConsoleUrl(url)} 重新生成一把新 Key，填入「全局 API Key」保存后重试`;
           }
+        } else if (hasImages && (res.status === 400 || res.status === 422 || /image|vision|multimodal|不支持.*图|does not support/i.test(err))) {
+          hint = `；图片发送失败：当前模型「${model}」可能不支持图片识别（纯文本模型会拒绝 image_url）。请到「AI 模型与密钥」把生效模型改为支持视觉的模型（如 deepseek-flash / gpt-4o / qwen-vl-plus 等，以供应商实际支持为准），保存后再试。原始错误：${err.slice(0, 160)}`;
         } else if (/aiporto\.net/i.test(url)) {
           if (res.status === 404 || /not found|no route/i.test(err)) {
             hint = '；Aiporto 报 no route for model 说明这个模型名未配置或厂商密钥未就绪：到 https://www.aiporto.net/workbench 模型配置页一键复制模型名，或点「拉取可用模型」重新选后保存；仍失败请点「接入指南」联系运营方核查';

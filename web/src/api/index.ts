@@ -222,7 +222,7 @@ export const api = {
   testAi: (which: 'global' | 'personal') => raw('/ai-config/test', { method: 'POST', body: JSON.stringify({ which }) }),
   aiModels: (body: { which?: 'global' | 'personal'; apiKey?: string; baseUrl?: string } = {}) => raw('/ai-config/models', { method: 'POST', body: JSON.stringify(body) }),
   aiChat: (body: {
-    prompt?: string; system?: string; scene?: string; preferGlobal?: boolean;
+    prompt?: string; system?: string; scene?: string; preferGlobal?: boolean; images?: string[];
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) => raw('/ai-config/chat', { method: 'POST', body: JSON.stringify(body) }),
   // AI 助手会话（每个用户独立保存在服务器）

@@ -52,16 +52,24 @@
         <div class="chat-panel-head">
           <div>
             <div class="chat-panel-title">{{ currentTitle || '新的对话' }}</div>
-            <div class="chat-panel-sub">接入系统全局默认模型 · 密钥由后端代理，不暴露到浏览器</div>
+            <div class="chat-panel-sub">可上传图片让 AI 解读 · 密钥由后端代理，不暴露到浏览器</div>
           </div>
           <span v-if="currentModel" class="model-tag">{{ currentModel }}</span>
         </div>
 
-        <div ref="bodyRef" class="chat-body">
+        <div
+          ref="bodyRef"
+          class="chat-body"
+          :class="{ dragging: dragging }"
+          @dragenter.prevent="onDragEnter"
+          @dragover.prevent="onDragOver"
+          @dragleave.prevent="onDragLeave"
+          @drop.prevent="onDrop"
+        >
           <div v-if="!messages.length && !sending" class="chat-empty">
             <div class="empty-icon">✦</div>
             <div class="empty-title">有什么可以帮你？</div>
-            <div class="empty-desc">写文案、想选题、改回复，直接问就行。</div>
+            <div class="empty-desc">写文案、想选题、改回复直接问；也能上传或拖入图片让 AI 解读。（需支持视觉的模型）</div>
             <div class="quick-list">
               <button v-for="q in quickPrompts" :key="q" class="quick" @click="input = q">{{ q }}</button>
             </div>
@@ -81,6 +89,15 @@
             <div class="avatar">AI</div>
             <div class="bubble"><div class="typing">正在思考…</div></div>
           </div>
+          <div v-if="dragging" class="drop-mask">松开即可上传图片</div>
+        </div>
+
+        <div v-if="pendingImages.length" class="img-preview">
+          <div v-for="(im, idx) in pendingImages" :key="idx" class="img-thumb">
+            <img :src="im.url" :alt="im.name" />
+            <span class="img-remove" title="移除" @click="removeImage(idx)">×</span>
+          </div>
+          <span class="img-note">{{ pendingImages.length }} 张图片待发送（最多 9 张）</span>
         </div>
 
         <div class="chat-input">
@@ -90,12 +107,14 @@
             :rows="2"
             :disabled="sending"
             resize="none"
-            placeholder="输入你的问题，Enter 发送，Shift + Enter 换行"
+            placeholder="输入问题，或拖入图片让 AI 解读（Enter 发送，Shift + Enter 换行）"
             @keydown.enter.exact.prevent="send"
           />
           <div class="input-actions">
+            <input ref="fileInput" type="file" multiple accept="image/*" style="display:none" @change="onFiles" />
+            <el-button size="small" :disabled="sending" @click="fileInput?.click()">上传图片</el-button>
             <span class="tip">对话自动保存到你的账号</span>
-            <el-button size="small" type="primary" :loading="sending" :disabled="!input.trim()" @click="send">发送</el-button>
+            <el-button size="small" type="primary" :loading="sending" :disabled="!input.trim() && !pendingImages.length" @click="send">发送</el-button>
           </div>
         </div>
       </section>
@@ -111,6 +130,7 @@ import { api } from '../api';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
 interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number }
+interface PendingImage { url: string; name: string }
 
 const SYSTEM = '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。';
 const quickPrompts = ['帮我写一条小红书种草笔记', '给我 5 个本周选题', '给这条评论写 3 条回复'];
@@ -122,6 +142,11 @@ const input = ref('');
 const search = ref('');
 const sending = ref(false);
 const bodyRef = ref<HTMLElement | null>(null);
+// 图片：待发送的 dataURL + 拖放高亮（与对账 Agent 一致）
+const pendingImages = ref<PendingImage[]>([]);
+const fileInput = ref<HTMLInputElement | null>(null);
+const dragging = ref(false);
+const dragDepth = ref(0);
 
 const currentTitle = computed(() => conversations.value.find((c) => c.id === currentId.value)?.title || '');
 const currentModel = computed(() => messages.value.slice().reverse().find((m) => m.model)?.model || '');
@@ -249,18 +274,71 @@ async function removeConversation(c: Conv) {
   } catch (e: any) { ElMessage.error(e?.message || '删除失败'); }
 }
 
+/* ---------- 图片：多选 / 拖拽 / 压缩为 dataURL ---------- */
+function compressImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片解码失败'));
+      img.onload = () => {
+        const maxSide = 1280; // 长边压到 1280，兼顾识别清晰度与请求体大小
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) { reject(new Error('浏览器不支持图片处理')); return; }
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+async function addFiles(files: FileList | File[]) {
+  let count = 0;
+  for (const f of Array.from(files || [])) {
+    if (!f.type.startsWith('image/')) { ElMessage.warning(`${f.name}：仅支持图片`); continue; }
+    if (pendingImages.value.length >= 9) { ElMessage.warning('最多上传 9 张图片'); break; }
+    try {
+      pendingImages.value.push({ url: await compressImage(f), name: f.name });
+      count++;
+    } catch (e: any) { ElMessage.warning(`${f.name}：${e?.message || '读取失败'}`); }
+  }
+  if (count) ElMessage.success(`已附加 ${count} 张图片，可继续输入说明后发送`);
+}
+async function onFiles(e: Event) {
+  await addFiles((e.target as HTMLInputElement).files || []);
+  (e.target as HTMLInputElement).value = '';
+}
+function removeImage(idx: number) { pendingImages.value.splice(idx, 1); }
+function onDragEnter() { dragDepth.value++; dragging.value = true; }
+function onDragOver() { dragging.value = true; }
+function onDragLeave() { dragDepth.value = Math.max(0, dragDepth.value - 1); if (!dragDepth.value) dragging.value = false; }
+async function onDrop(e: DragEvent) {
+  dragDepth.value = 0; dragging.value = false;
+  await addFiles(e.dataTransfer?.files || []);
+}
+
 async function send() {
   const text = input.value.trim();
-  if (!text || sending.value) return;
+  const images = pendingImages.value.map((x) => x.url);
+  if ((!text && !images.length) || sending.value) return;
   input.value = '';
 
+  const userText = text || '[图片] 请识别图中的内容';
   // 没有当前会话时，用首条用户消息建会话并自动命名。
   if (!currentId.value) {
     try {
-      const title = text.replace(/\s+/g, ' ').slice(0, 18) || '新对话';
-      const created = await api.aiConversationCreate({ title, firstMessage: text });
+      const title = userText.replace(/\s+/g, ' ').slice(0, 18) || '新对话';
+      const created = await api.aiConversationCreate({ title, firstMessage: userText });
       currentId.value = created.id;
-      messages.value = [{ role: 'user', content: text }];
+      messages.value = [{ role: 'user', content: userText }];
       await loadConversations();
     } catch (e: any) {
       input.value = text;
@@ -268,7 +346,7 @@ async function send() {
       return;
     }
   } else {
-    messages.value.push({ role: 'user', content: text });
+    messages.value.push({ role: 'user', content: userText });
   }
 
   const convId = currentId.value;
@@ -281,8 +359,9 @@ async function send() {
   let reply: Msg;
   try {
     // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
-    const data = await api.aiChat({ messages: history, system: SYSTEM });
+    const data = await api.aiChat({ messages: history, system: SYSTEM, images });
     reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '' };
+    pendingImages.value = []; // 发送成功才清图，失败时保留方便重试
   } catch (e: any) {
     reply = { role: 'error', content: `⚠️ ${e?.message || '请求失败'}` };
   }
@@ -362,6 +441,14 @@ onMounted(loadConversations);
 .chat-input { border-top: 1px solid var(--line2); padding: 12px 16px; }
 .input-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .tip { margin-right: auto; font-size: 11px; color: var(--ink2); }
+/* 图片：拖拽提示 / 缩略图预览 */
+.chat-body.dragging { outline: 2px dashed var(--green-d); outline-offset: -4px; background: var(--green-l); }
+.drop-mask { position: sticky; bottom: 0; text-align: center; font-size: 13px; color: var(--green-d); font-weight: 700; background: var(--green-l); border: 1px dashed var(--green-d); border-radius: 8px; padding: 10px; margin-top: 8px; pointer-events: none; }
+.img-preview { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px 0; }
+.img-thumb { position: relative; width: 52px; height: 52px; border-radius: 6px; border: 1px solid var(--line2); }
+.img-thumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 6px; display: block; }
+.img-remove { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; line-height: 16px; text-align: center; border-radius: 50%; background: #c45656; color: #fff; font-size: 13px; cursor: pointer; }
+.img-note { font-size: 11px; color: var(--ink2); }
 
 /* iPad：收窄会话列表，保持左右分栏 */
 @media (max-width: 1024px) {
