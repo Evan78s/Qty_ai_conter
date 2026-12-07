@@ -34,10 +34,11 @@
         <tr v-for="s in scenes" :key="s.code"><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{s.name}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-input v-model="s.model" size="small" placeholder="留空用全局" style="width:180px" :disabled="!canEditGlobal" /></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-input v-model="s.temperature" size="small" style="width:80px" :disabled="!canEditGlobal" /></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-switch v-model="s.enabled" :disabled="!canEditGlobal" /></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-button size="small" text :disabled="!canEditGlobal" @click="saveScene(s)">保存</el-button></td></tr>
       </tbody></table>
     </div></div>
-    <div class="card" style="margin-top:16px"><div class="card-h"><h3>Agent Skill 提示词</h3><span class="page-desc">无需安装插件 · 在这里配置全公司统一使用的 Skill（对账为主，兼作 AI 助理）</span></div><div class="card-b">
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>Agent Skill 提示词</h3><span class="page-desc">无需安装插件 · 在这里配置全公司统一使用的 Skill（对账 Agent 仅负责对账核对）</span></div><div class="card-b">
       <el-select v-model="skillScene" style="width:220px;margin-bottom:10px"><el-option v-for="s in scenes" :key="s.code" :label="s.name" :value="s.code" /></el-select>
       <el-input v-model="skillPrompt" type="textarea" :rows="8" placeholder="留空则使用系统内置默认提示词" :disabled="!canEditGlobal" />
-      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><el-button size="small" type="primary" :disabled="!canEditGlobal" @click="saveSkill">保存提示词</el-button><el-button size="small" :disabled="!canEditGlobal" @click="applyDefaultSkill">套用默认 Skill 模板</el-button><span class="mini-note" style="margin:0;align-self:center">点「套用默认 Skill 模板」会自动填入「对账核对 + AI 运营助理」双能力提示词，再点保存即可生效；留空则运行内置默认。</span></div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><el-button size="small" type="primary" :disabled="!canEditGlobal" @click="saveSkill">保存提示词</el-button><el-button size="small" :disabled="!canEditGlobal" @click="applyDefaultSkill">套用默认 Skill 模板</el-button><span class="mini-note" style="margin:0;align-self:center">点「套用默认 Skill 模板」会自动填入「仅对账核对」提示词，再点保存即可生效；留空则运行内置默认。</span></div>
+      <div v-if="skillScene === 'reconcile' && skillIsOldDual" class="mini-note" style="margin-top:8px;color:#b45309">检测到旧版「对账 + AI 助理」双能力模板：对账 Agent 现在只负责对账。请点上方「套用默认 Skill 模板」再「保存提示词」更新一次。</div>
     </div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>个人自带密钥</h3><span class="tag y">优先级高于全局</span></div><div class="card-b"><el-form label-position="top"><el-form-item label="我的 API Key（留空保存=清空，改用全局）"><el-input v-model="personal.apiKey" type="password" :placeholder="personal.hasKey ? ('已配置 '+personal.apiKeyMasked+'，留空并保存即清空') : 'sk-...'" show-password /></el-form-item></el-form><div style="display:flex;gap:8px;flex-wrap:wrap"><el-button size="small" @click="savePersonal">保存个人 Key</el-button><el-button size="small" type="danger" plain :disabled="!personal.hasKey" @click="clearPersonal">清空个人 Key（改用全局）</el-button><el-button size="small" :loading="testingPersonal" @click="test('personal')">测试连接</el-button></div><div class="mini-note">密钥优先级：个人自带 Key &gt; 全局默认 Key，<b>AI 助手、对账 Agent、通用对话框三处都生效</b>（接口地址和模型名仍跟随公司全局，个人只提供密钥）。每位成员都可保存自己的 Key，不影响他人。<b>如果全局换了 Key 仍报 401，多半是这里留着旧 Key 顶住了全局</b>——点「清空个人 Key」即可让全局生效。</div></div></div>
   </div>
@@ -84,6 +85,8 @@ const skillPrompt = computed({
   get: () => scenes.value.find((s) => s.code === skillScene.value)?.systemPrompt || '',
   set: (v: string) => { const s = scenes.value.find((x) => x.code === skillScene.value); if (s) s.systemPrompt = v; },
 });
+// 旧版「对账 + AI 助理」双能力模板仍保存在库里时，提示管理员重新套用默认模板
+const skillIsOldDual = computed(() => /能力二：AI 运营助理|同时兼任运营 AI 助理/.test(skillPrompt.value || ''));
 async function saveSkill() {
   const s = scenes.value.find((x) => x.code === skillScene.value);
   if (!s) return;
@@ -91,7 +94,7 @@ async function saveSkill() {
   catch (e: any) { ElMessage.error(e.message || '保存失败'); }
 }
 
-/** 一键套用官方 Skill 模板：填入默认提示词（对账 + AI 助理），仍需点保存生效。 */
+/** 一键套用官方 Skill 模板：填入默认提示词（仅对账核对），仍需点保存生效。 */
 async function applyDefaultSkill() {
   try {
     const data = await api.defaultSkill(skillScene.value);

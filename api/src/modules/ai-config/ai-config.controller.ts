@@ -93,7 +93,7 @@ export class AiConfigController {
     return { ok: true };
   }
 
-  /** 获取管理员可一键套用的 Skill 默认提示词（对账 Agent = 对账 + AI 助理双能力）。 */
+  /** 获取管理员可一键套用的 Skill 默认提示词（对账 Agent 仅负责对账核对）。 */
   @Get('default-skill')
   async defaultSkill(@Query('scene') scene?: string) {
     const code = scene || 'reconcile';

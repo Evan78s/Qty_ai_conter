@@ -1,7 +1,7 @@
 <template>
   <div>
     <div class="page-head">
-      <div><div class="page-title">每日对账录入</div><div class="page-desc">对账为主 · 兼作 AI 助理 · 读写飞书「门店每日台账」· 本地 MySQL 同步留痕</div></div>
+      <div><div class="page-title">每日对账录入</div><div class="page-desc">识别对账文本/截图 · 读写飞书「门店每日台账」· 本地 MySQL 同步留痕</div></div>
       <div style="display:flex;gap:10px;align-items:center">
         <span class="tag g">当前门店：{{ storeName }}</span>
         <el-button :loading="loadingRemote" @click="loadRemote">读取台账</el-button>
@@ -10,7 +10,7 @@
 
     <div class="grid g2">
       <!-- Agent 对话窗口 -->
-      <div class="card"><div class="card-h"><h3>对账 Agent · AI 助理</h3><span class="page-desc">对账识别台账字段 · 可上传图片解读 · 使用管理员配置的 Skill</span></div><div class="card-b" style="padding:0">
+      <div class="card"><div class="card-h"><h3>对账 Agent</h3><span class="page-desc">识别台账字段 · 可上传图片解读 · 使用管理员配置的 Skill</span></div><div class="card-b" style="padding:0">
         <div class="conv-bar">
           <el-select v-model="currentId" placeholder="新对话（未保存）" size="small" clearable @change="openConversation" style="flex:1;min-width:0">
             <el-option v-for="c in conversations" :key="c.id" :label="c.title" :value="c.id" />
@@ -23,13 +23,10 @@
         <div ref="chatBody" class="agent-body" :class="{ dragging: dragging }" @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
           <div v-if="!messages.length" class="agent-empty">
             <div class="empty-icon">✦</div>
-            <div class="empty-title">把对账单或问题交给 Agent</div>
-            <div class="empty-desc">粘贴收银文本、上传截图或直接拖图片进来，可识别台账字段；也能问经营分析、文案、话术。对话自动保存，最多保留 10 个。</div>
+            <div class="empty-title">把对账单交给 Agent</div>
+            <div class="empty-desc">粘贴收银文本、上传截图或直接拖图片进来，识别台账字段。对话自动保存，最多保留 10 个。</div>
             <div class="quick-group"><span>对账</span><div class="quick-list">
               <button v-for="q in reconcilePrompts" :key="q" class="quick" @click="input = q">{{ q }}</button>
-            </div></div>
-            <div class="quick-group"><span>AI 助理</span><div class="quick-list">
-              <button v-for="q in assistantPrompts" :key="q" class="quick" @click="input = q">{{ q }}</button>
             </div></div>
           </div>
           <div v-for="(m, i) in messages" :key="m.id || i" class="msg" :class="m.role">
@@ -53,7 +50,7 @@
           <span class="img-note">{{ pendingImages.length }} 张图片待发送（最多 9 张）</span>
         </div>
         <div class="agent-input" :class="{ dragging: dragging }" @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
-          <el-input v-model="input" type="textarea" :rows="3" resize="none" :disabled="sending" placeholder="粘贴对账文本、拖入图片或直接问运营问题…（Enter 发送，Shift+Enter 换行）" @keydown.enter.exact.prevent="sendAgent" />
+          <el-input v-model="input" type="textarea" :rows="3" resize="none" :disabled="sending" placeholder="粘贴对账文本、拖入图片…（Enter 发送，Shift+Enter 换行）" @keydown.enter.exact.prevent="sendAgent" />
           <div class="agent-actions">
             <input ref="fileInput" type="file" multiple accept=".txt,.csv,.md,text/plain,image/*" style="display:none" @change="onFiles" />
             <el-button size="small" :disabled="sending" @click="fileInput?.click()">上传图片/文本</el-button>
@@ -79,7 +76,7 @@
           <div class="field-chips"><span v-for="(v, k) in lastFields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
           <el-button type="primary" style="margin-top:12px" @click="saveReconcile">确认并写入台账</el-button>
         </div>
-        <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后可一键写入飞书台账和本地记录；普通 AI 助理问答不会写入台账。</div>
+        <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后可一键写入飞书台账和本地记录。</div>
         <el-divider content-position="left">周月汇总</el-divider>
         <div class="rollup-box">
           <div class="rollup-tip">把「门店每日台账」的逐日数据按门店汇总成周 / 月，覆盖写入「门店周月汇总」；重复执行不会翻倍。</div>
@@ -175,8 +172,7 @@ const remoteError = ref('');
 const loadingRemote = ref(false);
 const rolling = ref(false);
 const reconcilePrompts = ['总营业额 18620，耗卡 6340，充值 9800，请核对', '请帮我检查这段对账文本有没有异常', '把识别结果整理成台账字段'];
-const assistantPrompts = ['帮我分析本周营业额下滑的可能原因', '写一条门店新客体验活动文案', '顾客投诉排队太久，帮我拟一段回复话术'];
-/** 只有包含台账字段的 JSON 才视为「可写回台账」，避免 AI 助理的普通回答被误识别。 */
+/** 只有包含台账字段的 JSON 才视为「可写回台账」，避免普通回答被误识别。 */
 const LEDGER_KEYS = ['日期', '门店', '总营业额', '营业额', '耗卡', '充值', '核对结果', '备注', 'date', 'store', 'revenue'];
 
 function scrollChat() { nextTick(() => { if (chatBody.value) chatBody.value.scrollTop = chatBody.value.scrollHeight; }); }
@@ -390,7 +386,7 @@ function autoConvTitle(raw: string): string {
   let kw = s.startsWith('[图片]')
     ? '图片对账'
     : s.replace(/\s+/g, ' ')
-       .replace(/^(请帮我|帮我|请|麻烦|请问|核对一下|分析一下|看看)/, '')
+       .replace(/^(请帮我|帮我|请|麻烦|请问|核对一下)/, '')
        .trim()
        .slice(0, 16);
   if (!kw) kw = '对账对话';
