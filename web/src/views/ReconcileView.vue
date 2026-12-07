@@ -52,7 +52,7 @@
           </div>
           <span class="img-note">{{ pendingImages.length }} 张图片待发送（最多 9 张）</span>
         </div>
-        <div class="agent-input">
+        <div class="agent-input" :class="{ dragging: dragging }" @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
           <el-input v-model="input" type="textarea" :rows="3" resize="none" :disabled="sending" placeholder="粘贴对账文本、拖入图片或直接问运营问题…（Enter 发送，Shift+Enter 换行）" @keydown.enter.exact.prevent="sendAgent" />
           <div class="agent-actions">
             <input ref="fileInput" type="file" multiple accept=".txt,.csv,.md,text/plain,image/*" style="display:none" @change="onFiles" />
@@ -397,10 +397,20 @@ function autoConvTitle(raw: string): string {
   return `${day} · ${kw}`;
 }
 
+// 整段输入就是一个本机图片路径时拦下来：AI 读不到本地文件，避免白花钱
+function looksLikeImagePath(s: string): boolean {
+  const t = (s || '').trim();
+  return /^([a-zA-Z]:\\|\/).*\.(jpe?g|png|gif|webp|bmp|heic|tiff?)$/i.test(t);
+}
+
 async function sendAgent() {
   const text = input.value.trim();
   const images = pendingImages.value.map((x) => x.url);
   if ((!text && !images.length) || sending.value) return;
+  if (looksLikeImagePath(text) && !images.length) {
+    ElMessage.warning('这是一张图片的本机路径，AI 读不到本地文件。请点「上传图片/文本」按钮选图，或把图片直接拖进对话框');
+    return;
+  }
   input.value = '';
   const userText = text || '[图片] 请识别图中的对账信息';
   messages.value.push({ role: 'user', content: userText });
@@ -518,6 +528,7 @@ async function runRollup() {
 .conv-count { font-size: 11px; color: var(--ink2); white-space: nowrap; }
 .agent-body { height: 400px; overflow-y: auto; padding: 10px 14px; position: relative; }
 .agent-body.dragging { outline: 2px dashed var(--green-d); outline-offset: -4px; background: var(--green-l); }
+.agent-input.dragging { outline: 2px dashed var(--green-d); outline-offset: -4px; background: var(--green-l); }
 .drop-mask { position: sticky; bottom: 0; left: 0; right: 0; text-align: center; font-size: 13px; color: var(--green-d); font-weight: 700; background: var(--green-l); border: 1px dashed var(--green-d); border-radius: 8px; padding: 10px; margin-top: 8px; pointer-events: none; }
 .img-preview { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 14px 0; }
 .img-thumb { position: relative; width: 56px; height: 56px; border-radius: 6px; overflow: visible; border: 1px solid var(--line2); }

@@ -100,7 +100,7 @@
           <span class="img-note">{{ pendingImages.length }} 张图片待发送（最多 9 张）</span>
         </div>
 
-        <div class="chat-input">
+        <div class="chat-input" :class="{ dragging: dragging }" @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
           <el-input
             v-model="input"
             type="textarea"
@@ -332,10 +332,20 @@ async function onDrop(e: DragEvent) {
   await addFiles(e.dataTransfer?.files || []);
 }
 
+// 整段输入就是一个本机图片路径时拦下来：AI 读不到本地文件，避免白花钱
+function looksLikeImagePath(s: string): boolean {
+  const t = (s || '').trim();
+  return /^([a-zA-Z]:\\|\/).*\.(jpe?g|png|gif|webp|bmp|heic|tiff?)$/i.test(t);
+}
+
 async function send() {
   const text = input.value.trim();
   const images = pendingImages.value.map((x) => x.url);
   if ((!text && !images.length) || sending.value) return;
+  if (looksLikeImagePath(text) && !images.length) {
+    ElMessage.warning('这是一张图片的本机路径，AI 读不到本地文件。请点「上传图片」按钮选图，或把图片直接拖进对话框');
+    return;
+  }
   input.value = '';
 
   const userText = text || '[图片] 请识别图中的内容';
@@ -455,6 +465,7 @@ onMounted(async () => {
 .tip { margin-right: auto; font-size: 11px; color: var(--ink2); }
 /* 图片：拖拽提示 / 缩略图预览 */
 .chat-body.dragging { outline: 2px dashed var(--green-d); outline-offset: -4px; background: var(--green-l); }
+.chat-input.dragging { outline: 2px dashed var(--green-d); outline-offset: -4px; background: var(--green-l); }
 .drop-mask { position: sticky; bottom: 0; text-align: center; font-size: 13px; color: var(--green-d); font-weight: 700; background: var(--green-l); border: 1px dashed var(--green-d); border-radius: 8px; padding: 10px; margin-top: 8px; pointer-events: none; }
 .img-preview { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px 0; }
 .img-thumb { position: relative; width: 52px; height: 52px; border-radius: 6px; border: 1px solid var(--line2); }
