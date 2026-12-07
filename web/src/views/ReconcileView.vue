@@ -241,7 +241,16 @@ async function loadRemote() {
     remoteError.value = e.message || '读取飞书台账失败';
   } finally { loadingRemote.value = false; }
 }
-onMounted(() => { loadLocal(); loadRemote(); loadConversations(); });
+// 记住「上次打开的会话」（只存会话 ID，消息正文仍读后端，按用户隔离不串号）
+const lastConvKey = computed(() => `reconcile:lastConv:${app.user?.id || 'anon'}`);
+
+onMounted(async () => {
+  loadLocal(); loadRemote();
+  await loadConversations();
+  // 切走再回来组件会重新挂载：自动恢复上次打开的会话，避免"对话记录看着没了"
+  const last = localStorage.getItem(lastConvKey.value);
+  if (last && conversations.value.some((c) => c.id === last)) await openConversation(last);
+});
 
 /* ---------- 会话管理（scene=reconcile，与 AI 助手页隔离） ---------- */
 async function loadConversations() {
@@ -252,6 +261,7 @@ async function loadConversations() {
 }
 async function newConversation() {
   currentId.value = '';
+  localStorage.removeItem(lastConvKey.value);
   messages.value = [];
   lastFields.value = null;
   pendingImages.value = [];
@@ -260,6 +270,7 @@ async function newConversation() {
 async function openConversation(id: string) {
   if (!id || id === currentId.value) return;
   currentId.value = id;
+  localStorage.setItem(lastConvKey.value, id);
   messages.value = [];
   lastFields.value = null;
   pendingImages.value = [];

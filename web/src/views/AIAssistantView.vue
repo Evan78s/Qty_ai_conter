@@ -127,11 +127,13 @@ import { ref, computed, nextTick, onMounted } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus, DocumentCopy, Download } from '@element-plus/icons-vue';
 import { api } from '../api';
+import { useAppStore } from '../stores/app';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
 interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number }
 interface PendingImage { url: string; name: string }
 
+const app = useAppStore();
 const SYSTEM = '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。';
 const quickPrompts = ['帮我写一条小红书种草笔记', '给我 5 个本周选题', '给这条评论写 3 条回复'];
 
@@ -168,6 +170,9 @@ function formatTime(ms: number) {
     : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
 }
 
+// 记住「上次打开的会话」（只存会话 ID，消息正文仍读后端，按用户隔离不串号）
+const lastConvKey = computed(() => `assistant:lastConv:${app.user?.id || 'anon'}`);
+
 async function loadConversations() {
   try {
     const data = await api.aiConversations();
@@ -177,13 +182,15 @@ async function loadConversations() {
 
 async function newConversation() {
   currentId.value = '';
+  localStorage.removeItem(lastConvKey.value);
   messages.value = [];
   scrollBottom();
 }
 
 async function openConversation(id: string) {
-  if (id === currentId.value) return;
+  if (!id || id === currentId.value) return;
   currentId.value = id;
+  localStorage.setItem(lastConvKey.value, id);
   messages.value = [];
   try {
     const data = await api.aiMessages(id);
@@ -269,7 +276,7 @@ async function removeConversation(c: Conv) {
   try {
     await api.aiConversationDelete(c.id);
     conversations.value = conversations.value.filter((x) => x.id !== c.id);
-    if (currentId.value === c.id) { currentId.value = ''; messages.value = []; }
+    if (currentId.value === c.id) { currentId.value = ''; messages.value = []; localStorage.removeItem(lastConvKey.value); }
     ElMessage.success('已删除');
   } catch (e: any) { ElMessage.error(e?.message || '删除失败'); }
 }
@@ -380,7 +387,12 @@ async function send() {
   finally { sending.value = false; scrollBottom(); }
 }
 
-onMounted(loadConversations);
+onMounted(async () => {
+  await loadConversations();
+  // 切走再回来组件会重新挂载：自动恢复上次打开的会话
+  const last = localStorage.getItem(lastConvKey.value);
+  if (last && conversations.value.some((c) => c.id === last)) await openConversation(last);
+});
 </script>
 
 <style scoped>
