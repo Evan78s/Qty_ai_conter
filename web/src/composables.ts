@@ -15,6 +15,14 @@ export function useChart(elRef: Ref<HTMLElement | null>, option: () => any) {
   return { render, resize };
 }
 
+/** 时间戳是否为「今天」（本地日期）。用于 AI 会话每天自动新开：跨天不恢复昨天的会话。 */
+export function isToday(ts: number | undefined | null): boolean {
+  if (!ts) return false;
+  const d = new Date(ts);
+  const n = new Date();
+  return d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+}
+
 export const axis = {
   axisLine: { lineStyle: { color: '#E7ECE8' } },
   axisTick: { show: false },

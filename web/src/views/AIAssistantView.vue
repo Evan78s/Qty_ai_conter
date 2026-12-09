@@ -128,6 +128,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus, DocumentCopy, Download } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
+import { isToday } from '../composables';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
 interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number }
@@ -355,6 +356,7 @@ async function send() {
       const title = userText.replace(/\s+/g, ' ').slice(0, 18) || '新对话';
       const created = await api.aiConversationCreate({ title, firstMessage: userText });
       currentId.value = created.id;
+      localStorage.setItem(lastConvKey.value, created.id);
       messages.value = [{ role: 'user', content: userText }];
       await loadConversations();
     } catch (e: any) {
@@ -399,9 +401,12 @@ async function send() {
 
 onMounted(async () => {
   await loadConversations();
-  // 切走再回来组件会重新挂载：自动恢复上次打开的会话
+  // 每天自动开新会话：旧会话全部留在列表当记忆，但不再接着昨天的聊。
+  // 同一天内切走回来仍恢复刚才那条（不打断当天工作）；隔天首次进入则进入新会话待发状态。
   const last = localStorage.getItem(lastConvKey.value);
-  if (last && conversations.value.some((c) => c.id === last)) await openConversation(last);
+  const lastConv = last ? conversations.value.find((c) => c.id === last) : null;
+  if (lastConv && isToday(lastConv.createdAt)) await openConversation(lastConv.id);
+  else await newConversation();
 });
 </script>
 

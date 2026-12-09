@@ -33,7 +33,7 @@ export class AiAssistantController {
     }));
   }
 
-  /** 新建会话；可带首条用户消息一并落库。对账 Agent 场景最多保留 10 个，超出自动淘汰最旧的。 */
+  /** 新建会话；可带首条用户消息一并落库。对账 Agent 场景最多保留 100 个（每天新会话也要留足历史记忆），超出自动淘汰最旧的。 */
   @Post('conversations')
   @HttpCode(200)
   async createConversation(@Req() req: Request, @Body() body: { title?: string; firstMessage?: string; model?: string; scene?: string }) {
@@ -45,8 +45,8 @@ export class AiAssistantController {
       const existing = await db.select({ id: schema.aiConversations.id }).from(schema.aiConversations)
         .where(and(eq(schema.aiConversations.userId, user.id), eq(schema.aiConversations.scene, sc)))
         .orderBy(asc(schema.aiConversations.updatedAt));
-      // 留 9 个位置给新会话；连同正在建的这个正好 10 个
-      for (const old of existing.slice(0, Math.max(0, existing.length - 9))) {
+      // 留 99 个位置给新会话；连同正在建的这个正好 100 个
+      for (const old of existing.slice(0, Math.max(0, existing.length - 99))) {
         await db.delete(schema.aiMessages).where(eq(schema.aiMessages.conversationId, old.id));
         await db.delete(schema.aiConversations).where(eq(schema.aiConversations.id, old.id));
       }

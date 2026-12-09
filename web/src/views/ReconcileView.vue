@@ -24,7 +24,7 @@
           <div v-if="!messages.length" class="agent-empty">
             <div class="empty-icon">✦</div>
             <div class="empty-title">把对账单交给 Agent</div>
-            <div class="empty-desc">粘贴收银文本、上传截图或直接拖图片进来，识别台账字段。对话自动保存，最多保留 10 个。</div>
+            <div class="empty-desc">粘贴收银文本、上传截图或直接拖图片进来，识别台账字段。每天自动开新会话，历史对话都留着可回看。</div>
             <div class="quick-group"><span>对账</span><div class="quick-list">
               <button v-for="q in reconcilePrompts" :key="q" class="quick" @click="input = q">{{ q }}</button>
             </div></div>
@@ -139,12 +139,12 @@ import { ref, computed, onMounted, nextTick } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
-import { useTableColumns, MAX_TABLE_COLUMNS } from '../composables';
+import { useTableColumns, MAX_TABLE_COLUMNS, isToday } from '../composables';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
 interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; fields?: Record<string, any>; model?: string }
 interface PendingImage { url: string; name: string }
-const MAX_CONVS = 10;
+const MAX_CONVS = 100;
 const app = useAppStore();
 const storeName = computed(() => app.currentStore === 'all' ? '全部门店' : (app.stores.find((s: any) => s.id === app.currentStore)?.name || '—'));
 function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
@@ -243,9 +243,12 @@ const lastConvKey = computed(() => `reconcile:lastConv:${app.user?.id || 'anon'}
 onMounted(async () => {
   loadLocal(); loadRemote();
   await loadConversations();
-  // 切走再回来组件会重新挂载：自动恢复上次打开的会话，避免"对话记录看着没了"
+  // 每天自动开新会话：旧会话全部留在列表当记忆，但不再接着昨天的聊。
+  // 同一天内切走回来仍恢复刚才那条（不打断当天工作）；隔天首次进入则进入新会话待发状态。
   const last = localStorage.getItem(lastConvKey.value);
-  if (last && conversations.value.some((c) => c.id === last)) await openConversation(last);
+  const lastConv = last ? conversations.value.find((c) => c.id === last) : null;
+  if (lastConv && isToday(lastConv.createdAt)) await openConversation(lastConv.id);
+  else await newConversation();
 });
 
 /* ---------- 会话管理（scene=reconcile，与 AI 助手页隔离） ---------- */
@@ -417,6 +420,7 @@ async function sendAgent() {
     try {
       const created = await api.aiConversationCreate({ title: autoConvTitle(userText), firstMessage: userText, scene: 'reconcile' });
       currentId.value = created.id;
+      localStorage.setItem(lastConvKey.value, created.id);
       await loadConversations();
     } catch (e: any) { ElMessage.warning(e?.message || '会话保存失败，本次对话可能不会留痕'); }
   }
