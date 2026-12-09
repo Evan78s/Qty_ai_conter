@@ -6,6 +6,9 @@ import { newId } from '../../db/schema';
 import type { AuthUser } from '../../common/context';
 import type { AuditCtx } from '../../common/audit.service';
 import { AuditService } from '../../common/audit.service';
+// 指标换算纯函数抽到 ./metrics：原始 insights 行走 metricsOf()，
+// 已按 campaign_id 累加的汇总行走 finalizeAggregated()，两者绝不能混用。
+import { pickConversions, finalizeAggregated, type ConvPick } from './metrics';
 
 // 使用较新的稳定版本。v21.0 已较旧，Meta 自 2026-07 起启用 Marketing API 自动升级，
 // 老版本 insights 的字段/行为可能已变化，导致「测试连接正常但 insights 为空」。
@@ -25,76 +28,6 @@ const DEFAULT_AOV = 400;
 function normalizeAct(id: string) {
   const s = String(id || '').trim().replace(/^act_/i, '');
   return s ? `act_${s}` : '';
-}
-
-/**
- * 转化事件优先级组。关键教训：同一次咨询会被 Meta 记成多种 action_type
- * （total_messaging_connection / messaging_first_reply / messaging_conversation_started_7d 等），
- * 它们高度重叠——组内能取「最大值」，绝不能累加；组间命中即止，避免重复计数。
- * 更绝不能把 link_click / post_engagement / video_view 这类互动噪音当转化。
- */
-const CONV_GROUPS: { key: string; label: string; match: (t: string) => boolean }[] = [
-  { key: 'purchase', label: '购买', match: (t) => t === 'purchase' || t === 'omni_purchase' || t.endsWith('.fb_pixel_purchase') },
-  { key: 'lead', label: '线索', match: (t) => t === 'lead' || t === 'onsite_conversion.lead' },
-  // 私信咨询 / 本地生活留资：养生馆这类账户的核心转化
-  { key: 'messaging', label: '私信咨询', match: (t) => t === 'onsite_conversion.total_messaging_connection' || t.startsWith('onsite_conversion.messaging_') || t === 'onsite_conversion.post_net_message' },
-  { key: 'registration', label: '注册', match: (t) => t === 'complete_registration' },
-];
-
-export interface ConvPick {
-  conv: number;
-  event: string;
-  label: string;
-  candidates: Record<string, number>;
-}
-
-/**
- * 从 actions 挑出真实转化数。返回采用的事件与各候选计数，便于前端核对「转化口径」。
- * 顺序：用户指定事件优先 → 优先级组（组内取最大、组间命中即止）→ 兜底 0（绝不全加）。
- */
-function pickConversions(actions: any[] | undefined, preferred: string): ConvPick {
-  const empty: ConvPick = { conv: 0, event: '', label: '', candidates: {} };
-  if (!Array.isArray(actions)) return empty;
-  const candidates: Record<string, number> = {};
-  for (const a of actions) {
-    const t = String(a?.action_type || '');
-    if (!t) continue;
-    candidates[t] = (candidates[t] || 0) + (Number(a?.value) || 0);
-  }
-  // 用户明确指定的事件优先（精确匹配；其次按后缀匹配 fb_pixel_xxx）
-  if (preferred) {
-    let v = candidates[preferred] || 0;
-    if (!v) for (const [k, n] of Object.entries(candidates)) if (k.endsWith('.' + preferred)) v += n;
-    if (v > 0) return { conv: v, event: preferred, label: '自定义事件', candidates };
-  }
-  // 优先级组：组内取最大值，组间命中即止
-  for (const g of CONV_GROUPS) {
-    const members = Object.keys(candidates).filter((k) => g.match(k));
-    if (!members.length) continue;
-    const max = Math.max(0, ...members.map((k) => candidates[k]));
-    if (max > 0) {
-      const event = members.reduce((best, k) => (candidates[k] > candidates[best] ? k : best), members[0]);
-      return { conv: max, event, label: g.label, candidates };
-    }
-  }
-  // 没有任何可识别的转化事件 → 0，绝不把互动/播放数据加起来冒充转化
-  return { conv: 0, event: '', label: '未识别到转化事件', candidates };
-}
-
-/** 把一行 insights 统一换算成看板指标（花费按账户币种换算，CPA/CPM 口径与看板一致）。 */
-function metricsOf(row: any, rate: number, convAction: string) {
-  const pick = pickConversions(row?.actions, convAction);
-  const spend = Number(((Number(row?.spend) || 0) * rate).toFixed(2));
-  const imp = Number(row?.impressions) || 0;
-  const reach = Number(row?.reach) || 0;
-  const clicks = Number(row?.clicks) || 0;
-  const conv = pick.conv;
-  return {
-    spend, imp, reach, clicks, conv,
-    cpa: conv > 0 ? Number((spend / conv).toFixed(2)) : 0,
-    cpm: imp > 0 ? Number((spend / imp * 1000).toFixed(2)) : 0,
-    convEvent: pick.label,
-  };
 }
 
 @Injectable()
@@ -416,7 +349,8 @@ export class MetaService {
       const key = id || String(r.campaign_name || '未知系列');
       const v = map.get(key) || {
         campaignId: id, name: String(r.campaign_name || r.name || ''),
-        spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0,
+        // spend 已在下面乘过 acct.rate 换算成人民币，finalizeAggregated 绝不再乘一次。
+        spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0, convEvent: '',
       };
       const spendOrig = Number(r.spend) || 0;
       v.spend += spendOrig * acct.rate;
@@ -425,6 +359,7 @@ export class MetaService {
       v.clicks += Number(r.clicks) || 0;
       const pick = pickConversions(r.actions, c.conversionAction);
       v.conv += pick.conv;
+      if (!v.convEvent && pick.label) v.convEvent = pick.label;
       if (pick.event) convEvents.add(`${pick.event}（${pick.label}）`);
       if (!v.name && r.campaign_name) v.name = String(r.campaign_name);
       map.set(key, v);
@@ -434,28 +369,55 @@ export class MetaService {
       .filter((v) => !activeTree || !v.campaignId || activeTree.campaignIds.has(v.campaignId))
       .map((v) => ({
         ...v,
-        ...metricsOf(v, acct.rate, c.conversionAction),
+        // 汇总行必须用 finalizeAggregated：它保留已累加的 imp / conv，且不再二次换算汇率。
+        // 旧代码对汇总行调 metricsOf(v, ...)，汇总行没有 actions / impressions 字段，
+        // 导致系列层转化与曝光恒为 0 → CPA / CPM 全显示 ¥0。
+        ...finalizeAggregated(v),
         activeAdsets: activeTree?.adsetsByCampaign.get(v.campaignId) || 0,
         activeAds: activeTree?.adsByCampaign.get(v.campaignId) || 0,
       }))
       .sort((a, b) => b.spend - a.spend);
 
+    // 层级 insights 可能按天/分页返回同一实体的多行，必须按 id 累加后再算 CPA/CPM。
+    // 旧代码用 find() 只取第一行，会漏掉后续行的花费与转化，明细也会偏低。
+    const aggregateBy = (rows: any[], idKey: string) => {
+      const map = new Map<string, any>();
+      for (const r of rows) {
+        const id = String(r?.[idKey] || r?.id || '').trim();
+        if (!id) continue;
+        const v = map.get(id) || { spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0, convEvent: '', name: '' };
+        v.spend += (Number(r.spend) || 0) * acct.rate;
+        v.imp += Number(r.impressions) || 0;
+        v.reach += Number(r.reach) || 0;
+        v.clicks += Number(r.clicks) || 0;
+        const pick = pickConversions(r.actions, c.conversionAction);
+        v.conv += pick.conv;
+        if (!v.convEvent && pick.label) v.convEvent = pick.label;
+        if (!v.name) v.name = String(r.adset_name || r.ad_name || r.name || '');
+        map.set(id, v);
+      }
+      return map;
+    };
+    const adsetAgg = aggregateBy(adsetRows, 'adset_id');
+    const adAgg = aggregateBy(adRows, 'ad_id');
+    const emptyAgg: any = { spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0, convEvent: '', name: '' };
+
     // 在跑的广告组 / 广告明细（只列 ACTIVE 实体，效果取层级 insights 的同日期范围）
     const adsets = activeTree ? [...activeTree.adsetMeta.entries()].map(([id, m]) => {
-      const r = adsetRows.find((x) => String(x?.adset_id || x?.id || '') === id) || {};
+      const agg = adsetAgg.get(id) || emptyAgg;
       return {
-        id, name: m.name || String(r.adset_name || '') || id,
+        id, name: m.name || agg.name || id,
         campaignId: m.campaignId, campaignName: activeTree.campaignNames.get(m.campaignId) || '',
-        ...metricsOf(r, acct.rate, c.conversionAction),
+        ...finalizeAggregated(agg),
       };
     }).sort((a, b) => b.spend - a.spend) : [];
     const ads = activeTree ? [...activeTree.adMeta.entries()].map(([id, m]) => {
-      const r = adRows.find((x) => String(x?.ad_id || x?.id || '') === id) || {};
+      const agg = adAgg.get(id) || emptyAgg;
       return {
-        id, name: m.name || String(r.ad_name || '') || id,
+        id, name: m.name || agg.name || id,
         campaignId: m.campaignId, campaignName: activeTree.campaignNames.get(m.campaignId) || '',
         adsetId: m.adsetId, adsetName: activeTree.adsetMeta.get(m.adsetId)?.name || '',
-        ...metricsOf(r, acct.rate, c.conversionAction),
+        ...finalizeAggregated(agg),
       };
     }).sort((a, b) => b.spend - a.spend) : [];
 
