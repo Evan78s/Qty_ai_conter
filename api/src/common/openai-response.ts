@@ -3,15 +3,16 @@ import * as zlib from 'zlib';
 import { decompress as fzstdDecompress } from 'fzstd';
 
 /**
- * AI 调用软超时：默认 150 秒，可用环境变量 AI_SOFT_TIMEOUT_MS 调整。
- * 必须小于 Nginx 的 proxy_read_timeout（部署模板已设为 300s）；
- * 视觉模型 + 思考模式常需 60~120 秒，50 秒太短会误伤图片解读。
+ * AI 调用软超时：默认 240 秒，可用环境变量 AI_SOFT_TIMEOUT_MS 调整。
+ * 必须小于 Nginx 的 proxy_read_timeout（部署模板已设为 300s），留 60s 余量；
+ * 场景提示词很长（如对账 Skill 几千字）时模型要做的推理多，单次可能要 60~150 秒，
+ * 历史对话滚雪球会更慢——150 秒容易误伤，故放宽到 240 秒。
  * 这样模型慢时由后端先返回可读提示，而不是被网关掐断成裸 504。
  * 返回的 signal 同时交给 fetch；调用方务必在 finally 里 clear 掉 timer。
  */
 function readTimeoutMs(): number {
   const raw = Number(process.env.AI_SOFT_TIMEOUT_MS);
-  return Number.isFinite(raw) && raw >= 10_000 && raw <= 280_000 ? raw : 150_000;
+  return Number.isFinite(raw) && raw >= 10_000 && raw <= 280_000 ? raw : 240_000;
 }
 export const AI_SOFT_TIMEOUT_MS = readTimeoutMs();
 export const AI_TIMEOUT_SECONDS = Math.round(AI_SOFT_TIMEOUT_MS / 1000);
@@ -24,7 +25,7 @@ export function aiSoftTimeout(): { signal: AbortSignal; clear: () => void } {
 export function isAiTimeout(e: any): boolean {
   return !!e && (e.name === 'AbortError' || e.name === 'TimeoutError' || /aborted|abort error/i.test(String(e?.message || '')));
 }
-export const AI_TIMEOUT_HINT = `AI 响应超时（已等待 ${AI_TIMEOUT_SECONDS} 秒，服务端主动停止以免网关返回 504）。这不是额度用完或系统故障：①稍后重试；②到「AI 模型与密钥」换响应更快的模型；③减少图片数量或把图片改为文字粘贴。已保存的会话和数据不受影响`;
+export const AI_TIMEOUT_HINT = `AI 响应超时（已等待 ${AI_TIMEOUT_SECONDS} 秒，服务端主动停止以免网关返回 504）。这不是额度用完或系统故障。最常见原因是「Agent Skill 提示词」过长、要求模型做的推理太多（实测几千字提示词单次就要 60 秒以上）：①到「AI 模型与密钥 → Agent Skill 提示词」把该场景提示词精简到核心规则，或点「套用默认 Skill 模板」对比；②换响应更快的模型；③减少图片数量或把图片改为文字粘贴；④确认服务器 Nginx 的 proxy_read_timeout 已设为 300s。已保存的会话和数据不受影响`;
 
 /**
  * 从 fetch Response 读取文本，兼容网关返回但未被自动解压的压缩内容。

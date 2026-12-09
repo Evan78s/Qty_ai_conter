@@ -125,7 +125,10 @@ export class AiConfigController {
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) {
     const user = (req as any).authUser as AuthUser;
-    const history = Array.isArray(body.messages) ? body.messages.slice(-20) : [];
+    // 历史瘦身：与对账 Agent 一致，避免长对话滚雪球拖慢响应、撞上软超时。
+    const history = Array.isArray(body.messages)
+      ? body.messages.slice(-8).filter((m) => m && typeof m.content === 'string').map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }))
+      : [];
     const prompt = body.prompt?.trim() || '';
     // 图片：仅接受 data:image/* base64，最多 9 张、单张 <= 6MB，与对账 Agent 一致
     const images = (Array.isArray(body.images) ? body.images : [])

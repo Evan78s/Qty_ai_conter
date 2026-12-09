@@ -74,9 +74,12 @@ export class ReconcileController {
     storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string; images?: string[];
   }) {
     const user = (req as any).authUser as AuthUser;
-    const history = (body.messages || []).slice(-20)
+    // 历史瘦身：对账多为单轮任务，追问也只需最近几轮上下文。
+    // 旧实现带最近 20 轮、每条 8000 字，Agent 自身的长回复又被带回上下文，
+    // 越聊越慢、滚到软超时；收紧到 6 轮 / 2000 字，显著降低输入 token 与推理耗时。
+    const history = (body.messages || []).slice(-6)
       .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-      .map((m) => ({ role: m.role, content: m.content.slice(0, 8000) }));
+      .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
     const text = (body.text || '').trim();
     // 图片：仅接受 data:image/* base64，最多 9 张、单张 <= 6MB，防止超大请求/误传文件
     const images = (Array.isArray(body.images) ? body.images : [])
