@@ -8,7 +8,7 @@ import type { AuditCtx } from '../../common/audit.service';
 import { AuditService } from '../../common/audit.service';
 // 指标换算纯函数抽到 ./metrics：原始 insights 行走 metricsOf()，
 // 已按 campaign_id 累加的汇总行走 finalizeAggregated()，两者绝不能混用。
-import { pickConversions, finalizeAggregated, type ConvPick } from './metrics';
+import { pickResults, finalizeAggregated } from './metrics';
 
 // 使用较新的稳定版本。v21.0 已较旧，Meta 自 2026-07 起启用 Marketing API 自动升级，
 // 老版本 insights 的字段/行为可能已变化，导致「测试连接正常但 insights 为空」。
@@ -167,12 +167,12 @@ export class MetaService {
     }).toString();
     const insightFull = `${GRAPH}/${act}/insights?` + new URLSearchParams({
       level: 'account', time_increment: '1', time_range: JSON.stringify({ since, until }),
-      fields: 'date_start,spend,impressions,reach,clicks,actions', limit: '5', access_token: token,
+      fields: 'date_start,spend,impressions,reach,clicks,actions,objective_results,objective', limit: '5', access_token: token,
     }).toString();
     const insightCountry = `${GRAPH}/${act}/insights?` + new URLSearchParams({
       level: 'account', breakdowns: 'country', time_range: JSON.stringify({ since, until }),
       // country 由 breakdowns 返回，不能写进 fields（新版 API 会报 #100）
-      fields: 'spend,clicks,actions', limit: '5', access_token: token,
+      fields: 'spend,clicks,actions,objective_results', limit: '5', access_token: token,
     }).toString();
 
     const checks = await Promise.all([
@@ -182,39 +182,43 @@ export class MetaService {
       call('insights-按天(含reach/actions)', insightFull),
       call('insights-按国家(breakdowns=country)', insightCountry),
     ]);
-    // 从含 actions 的样本里直接算出转化口径，诊断时一眼可见「转化到底取的哪个事件」
+    // 从含 actions 的样本里直接算出「成效」口径，诊断时一眼可见取的是官方成效还是回退事件
     const fullCheck = checks.find((c) => c.label.includes('actions'));
     const convAnalysis = fullCheck?.sample?.length
-      ? fullCheck.sample.map((s: any) => pickConversions(s?.actions, c.conversionAction))
-          .map((p: ConvPick) => ({ event: p.event, label: p.label, conv: p.conv, candidates: p.candidates }))
+      ? fullCheck.sample.map((s: any) => {
+          const p = pickResults(s, c.conversionAction);
+          return { event: p.event, label: p.label, results: p.results, source: p.source, candidates: p.candidates };
+        })
       : [];
     await this.audit.log('Meta 连接诊断', 'system', ctx);
     return {
       ok: true, version: GRAPH, accountId: act, since, until, checks,
       configuredEvent: c.conversionAction || '', convAnalysis,
+      resultBasis: '优先取 Meta 官方成效 objective_results，缺失时回退到转化事件/白名单',
     };
   }
 
   private async fetchInsights(c: MetaConfig, since: string, until: string) {
-    const out: any[] = [];
-    let next: string | undefined = `${GRAPH}/${normalizeAct(c.accountId)}/insights?`
-      + new URLSearchParams({
-        level: 'account',
-        time_increment: '1',
-        time_range: JSON.stringify({ since, until }),
-        fields: 'date_start,spend,impressions,reach,clicks,actions',
-        limit: '500',
-        access_token: c.accessToken,
+    // 先带官方成效字段；若账户/API 版本不支持该字段则降级到旧字段组合，不能让同步整体失败。
+    const fieldVariants = [
+      'date_start,spend,impressions,reach,clicks,actions,objective_results,objective',
+      'date_start,spend,impressions,reach,clicks,actions',
+    ];
+    let lastErr = '';
+    let anySuccess = false;
+    for (const fields of fieldVariants) {
+      const url = `${GRAPH}/${normalizeAct(c.accountId)}/insights?` + new URLSearchParams({
+        level: 'account', time_increment: '1', time_range: JSON.stringify({ since, until }),
+        fields, limit: '500', access_token: c.accessToken,
       }).toString();
-    let guard = 0;
-    while (next && guard++ < 10) {
-      const res = await fetch(next, { signal: AbortSignal.timeout(60000) } as any);
-      const data: any = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error?.message || `HTTP ${res.status}`);
-      out.push(...(Array.isArray(data?.data) ? data.data : []));
-      next = data?.paging?.next;
+      try {
+        const rows = await this.fetchGraphList(url);
+        anySuccess = true;
+        if (rows.length) return rows;
+      } catch (e: any) { lastErr = e?.message || String(e); }
     }
-    return out;
+    if (!anySuccess && lastErr) throw new Error(lastErr);
+    return [];
   }
 
   /** 通用 Graph 列表分页拉取（最多 10 页），供体系结构与层级 insights 共用。 */
@@ -284,8 +288,16 @@ export class MetaService {
   /** 拉取广告组/广告层级的 insights，只保留 ACTIVE 实体对应的行；失败返回空数组不影响主流程。 */
   private async fetchTreeInsights(c: MetaConfig, level: 'adset' | 'ad', since: string, until: string) {
     const variants = level === 'adset'
-      ? ['campaign_id,adset_id,adset_name,spend,impressions,reach,clicks,actions', 'adset_id,spend,impressions,clicks,actions']
-      : ['campaign_id,adset_id,ad_id,ad_name,spend,impressions,reach,clicks,actions', 'ad_id,spend,impressions,clicks,actions'];
+      ? [
+          'campaign_id,adset_id,adset_name,spend,impressions,reach,clicks,actions,objective_results',
+          'campaign_id,adset_id,adset_name,spend,impressions,reach,clicks,actions',
+          'adset_id,spend,impressions,clicks,actions',
+        ]
+      : [
+          'campaign_id,adset_id,ad_id,ad_name,spend,impressions,reach,clicks,actions,objective_results',
+          'campaign_id,adset_id,ad_id,ad_name,spend,impressions,reach,clicks,actions',
+          'ad_id,spend,impressions,clicks,actions',
+        ];
     for (const fields of variants) {
       try {
         const out = await this.fetchGraphList(`${GRAPH}/${normalizeAct(c.accountId)}/insights?`
@@ -299,7 +311,7 @@ export class MetaService {
   /**
    * 按广告系列(campaign)拉取数据，供「广告系列表现」表格使用。
    * Meta Marketing API 用 level=campaign + fields=campaign_id,campaign_name,... 返回每个系列汇总。
-   * 与按天数据一样：转化走 pickConversions 白名单；花费按账户结算币种换算成人民币。
+   * 与按天数据一样：成效优先取 Meta 官方 objective_results，缺失回退转化事件白名单；花费按账户结算币种换算成人民币。
    * 多套字段降级尝试，兼容不同 API 版本对 campaign_name 的支持差异。
    */
   async fetchCampaigns(since?: string, until?: string) {
@@ -317,6 +329,8 @@ export class MetaService {
 
     // 字段组合降级：带 campaign_name 优先，退到只有 campaign_id
     const fieldVariants = [
+      'campaign_id,campaign_name,spend,impressions,reach,clicks,actions,objective_results,objective',
+      'campaign_id,campaign_name,spend,impressions,reach,clicks,actions,objective_results',
       'campaign_id,campaign_name,spend,impressions,reach,clicks,actions',
       'campaign_id,campaign_name,spend,impressions,clicks,actions',
       'campaign_id,spend,impressions,clicks,actions',
@@ -350,17 +364,18 @@ export class MetaService {
       const v = map.get(key) || {
         campaignId: id, name: String(r.campaign_name || r.name || ''),
         // spend 已在下面乘过 acct.rate 换算成人民币，finalizeAggregated 绝不再乘一次。
-        spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0, convEvent: '',
+        spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0, convEvent: '', resultSource: '',
       };
       const spendOrig = Number(r.spend) || 0;
       v.spend += spendOrig * acct.rate;
       v.imp += Number(r.impressions) || 0;
       v.reach += Number(r.reach) || 0;
       v.clicks += Number(r.clicks) || 0;
-      const pick = pickConversions(r.actions, c.conversionAction);
-      v.conv += pick.conv;
+      const pick = pickResults(r, c.conversionAction);
+      v.conv += pick.results;
       if (!v.convEvent && pick.label) v.convEvent = pick.label;
-      if (pick.event) convEvents.add(`${pick.event}（${pick.label}）`);
+      if (!v.resultSource) v.resultSource = pick.source;
+      if (pick.event && pick.source !== 'objective_results') convEvents.add(`${pick.event}（${pick.label}）`);
       if (!v.name && r.campaign_name) v.name = String(r.campaign_name);
       map.set(key, v);
     }
@@ -385,14 +400,15 @@ export class MetaService {
       for (const r of rows) {
         const id = String(r?.[idKey] || r?.id || '').trim();
         if (!id) continue;
-        const v = map.get(id) || { spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0, convEvent: '', name: '' };
+        const v = map.get(id) || { spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0, convEvent: '', resultSource: '', name: '' };
         v.spend += (Number(r.spend) || 0) * acct.rate;
         v.imp += Number(r.impressions) || 0;
         v.reach += Number(r.reach) || 0;
         v.clicks += Number(r.clicks) || 0;
-        const pick = pickConversions(r.actions, c.conversionAction);
-        v.conv += pick.conv;
+        const pick = pickResults(r, c.conversionAction);
+        v.conv += pick.results;
         if (!v.convEvent && pick.label) v.convEvent = pick.label;
+        if (!v.resultSource) v.resultSource = pick.source;
         if (!v.name) v.name = String(r.adset_name || r.ad_name || r.name || '');
         map.set(id, v);
       }
@@ -400,7 +416,7 @@ export class MetaService {
     };
     const adsetAgg = aggregateBy(adsetRows, 'adset_id');
     const adAgg = aggregateBy(adRows, 'ad_id');
-    const emptyAgg: any = { spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0, convEvent: '', name: '' };
+    const emptyAgg: any = { spend: 0, imp: 0, reach: 0, clicks: 0, conv: 0, convEvent: '', resultSource: '', name: '' };
 
     // 在跑的广告组 / 广告明细（只列 ACTIVE 实体，效果取层级 insights 的同日期范围）
     const adsets = activeTree ? [...activeTree.adsetMeta.entries()].map(([id, m]) => {
@@ -448,6 +464,7 @@ export class MetaService {
     // 关键：新版 Graph API 下 country 由 breakdowns 返回，不能再写进 fields，
     // 否则报 "(#100) country is not valid for fields param"。fields 里只放指标。
     const variants = [
+      { ...base, fields: 'spend,clicks,actions,objective_results' },
       { ...base, fields: 'spend,clicks,actions' },
       { ...base, fields: 'spend,impressions,clicks' },
       { ...base, fields: 'spend', time_increment: '1' },
@@ -466,7 +483,7 @@ export class MetaService {
           const k = String(r.country || '其他');
           const v = map.get(k) || { spend: 0, conv: 0 };
           v.spend += Number(r.spend) || 0;
-          v.conv += pickConversions(r.actions, c.conversionAction).conv;
+          v.conv += pickResults(r, c.conversionAction).results;
           map.set(k, v);
         }
         const out = [...map.entries()]
@@ -527,14 +544,15 @@ export class MetaService {
       if ((p.platform || 'meta') === 'meta') index.set(String(p.date || ''), r);
     }
     let added = 0, updated = 0;
-    const convEvents = new Set<string>();       // 本次实际采用的转化事件，供前端核对口径
+    const convEvents = new Set<string>();       // 本次实际采用的成效口径，供前端核对
     for (const r of rows) {
       const date = String(r.date_start || '').slice(0, 10);
       if (!date) continue;
       const spendUsd = Number(r.spend) || 0;
-      const pick = pickConversions(r.actions, c.conversionAction);
-      const conv = pick.conv;
-      if (pick.event) convEvents.add(`${pick.event}（${pick.label}）`);
+      const pick = pickResults(r, c.conversionAction);
+      const conv = pick.results;
+      if (pick.source === 'objective_results') convEvents.add('官方成效（objective_results）');
+      else if (pick.event) convEvents.add(`${pick.event}（${pick.label}）`);
       const payload = {
         platform: 'meta', date,
         spend: Number((spendUsd * acct.rate).toFixed(2)),
@@ -543,8 +561,9 @@ export class MetaService {
         reach: Number(r.reach) || 0,
         clicks: Number(r.clicks) || 0,
         conv, countries,
-        // 转化口径透明化：采用的事件 + 所有候选计数，便于核对「转化是否算对」
+        // 成效口径透明化：官方成效优先；回退时记录采用的事件与候选计数，便于核对数字
         convEvent: pick.event, convLabel: pick.label, convCandidates: pick.candidates,
+        resultSource: pick.source, resultLabel: pick.label,
         costPerResult: conv ? Number((spendUsd / conv).toFixed(2)) : 0,
         source: 'api', syncedAt: Date.now(),
       };
@@ -594,7 +613,7 @@ export class MetaService {
     const iSpend = col(['amount spent', 'spend', '花费', '花费金额', 'ad spend']);
     const iImp = col(['impressions', '曝光']);
     const iClick = col(['clicks', '点击']);
-    const iConv = col(['results', 'conversions', '转化', '结果']);
+    const iConv = col(['results', '成效', 'conversions', '转化', '结果']);
     const iReach = col(['reach', '覆盖', '触达']);
     const iCountry = col(['country', '国家', '地区']);
     if (iDate < 0 || iSpend < 0) throw new BadRequestException('未找到「日期」或「花费」列，请确认是 Ads Manager 导出的 CSV');
@@ -627,6 +646,7 @@ export class MetaService {
         platform: 'meta', date,
         spend: Number((v.spend * rate).toFixed(2)), spendOriginal: v.spend, currency: acctCurrency || 'USD', exchangeRate: rate,
         imp: v.imp, reach: v.reach, clicks: v.clicks, conv: v.conv,
+        resultSource: 'csv_results', resultLabel: 'CSV 成效列',
         countries: [...v.countries.entries()].map(([k, s]) => `${k}:${(v.conv * 520 / (s || 1)).toFixed(1)}`).slice(0, 8).join(', '),
         costPerResult: v.conv ? Number((v.spend / v.conv).toFixed(2)) : 0,
         source: 'csv', syncedAt: Date.now(),

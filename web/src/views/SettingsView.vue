@@ -114,7 +114,7 @@
                 <el-input-number v-model="metaForm.exchangeRate" :min="0.01" :step="0.01" :precision="4" style="width:100%" />
                 <div style="font-size:12px;color:#8a9487;line-height:1.6;margin-top:4px">系统自动读取广告账户结算币种：<b style="color:#d97706">人民币(CNY)账户按 1:1 直接统计，不换算，此项随便填都不影响</b>；只有美元等外币账户才用它换算成人民币。</div>
               </el-form-item>
-              <el-form-item label="转化事件（可选，留空自动识别）"><el-input v-model="metaForm.conversionAction" placeholder="purchase / lead / …" /></el-form-item>
+              <el-form-item label="回退成效事件（可选）"><el-input v-model="metaForm.conversionAction" placeholder="仅 Meta 未返回成效时使用，如 purchase / lead / …" /></el-form-item>
             </div>
             <div class="grid g2">
               <el-form-item label="客单价（¥）">

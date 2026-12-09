@@ -66,21 +66,68 @@ export function pickConversions(actions: any[] | undefined, preferred: string): 
 }
 
 /**
+ * Meta 官方「成效（Results）」= insights 的 objective_results 字段：
+ * 按广告系列选定的目标统计「你想获得最多的是什么」，与 Ads Manager 的「成效」列一致。
+ * 接口可能因版本/目标类型不返回该字段，此时回退到用户配置的转化事件或白名单事件。
+ */
+export interface ResultPick {
+  results: number;
+  source: 'objective_results' | 'configured_event' | 'conversion_groups' | 'none';
+  event: string;
+  label: string;
+  candidates: Record<string, number>;
+}
+
+/** objective_results 可能是数字、数字字符串或 [{action_type,value}] 列表，统一取数。 */
+function countOf(v: any): number {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (typeof v === 'string') { const n = Number(v); return Number.isFinite(n) ? n : 0; }
+  if (Array.isArray(v)) {
+    let total = 0;
+    for (const item of v) {
+      const n = Number(item && typeof item === 'object' ? (item.value ?? (item as any).results ?? 0) : item);
+      if (Number.isFinite(n)) total += n;
+    }
+    return total;
+  }
+  return 0;
+}
+
+/** 成效取数：官方 objective_results 优先；缺失时回退原转化事件口径，绝不把互动噪音算进来。 */
+export function pickResults(row: any, preferred: string): ResultPick {
+  const direct = countOf(row?.objective_results ?? row?.results);
+  if (direct > 0) {
+    return { results: direct, source: 'objective_results', event: 'objective_results', label: '成效（Meta 目标结果）', candidates: {} };
+  }
+  const pick = pickConversions(row?.actions, preferred);
+  if (pick.conv > 0) {
+    // pickConversions 对白名单命中也会返回 event，需用「是否等于用户配置事件」区分来源
+    const configured = !!preferred && (pick.event === preferred || pick.event.endsWith('.' + preferred));
+    return {
+      results: pick.conv,
+      source: configured ? 'configured_event' : 'conversion_groups',
+      event: pick.event, label: pick.label, candidates: pick.candidates,
+    };
+  }
+  return { results: 0, source: 'none', event: '', label: '未识别到成效', candidates: pick.candidates };
+}
+
+/**
  * 原始 insights 行 → 看板指标。spend 按账户结算币种乘 rate 换算成人民币。
  * 只用于「未累加」的原始行（按天同步 / adset / ad 层级）。
  */
 export function metricsOf(row: any, rate: number, convAction: string) {
-  const pick = pickConversions(row?.actions, convAction);
+  const pick = pickResults(row, convAction);
   const spend = Number(((Number(row?.spend) || 0) * rate).toFixed(2));
   const imp = Number(row?.impressions) || 0;
   const reach = Number(row?.reach) || 0;
   const clicks = Number(row?.clicks) || 0;
-  const conv = pick.conv;
+  const conv = pick.results;
   return {
     spend, imp, reach, clicks, conv,
     cpa: conv > 0 ? Number((spend / conv).toFixed(2)) : 0,
     cpm: imp > 0 ? Number((spend / imp * 1000).toFixed(2)) : 0,
-    convEvent: pick.label,
+    convEvent: pick.label, resultSource: pick.source,
   };
 }
 
@@ -92,6 +139,7 @@ export interface AggregatedRow {
   clicks: number;
   conv: number;
   convEvent?: string;
+  resultSource?: string;
 }
 
 /**
@@ -110,5 +158,6 @@ export function finalizeAggregated(v: AggregatedRow) {
     cpa: conv > 0 ? Number((spend / conv).toFixed(2)) : 0,
     cpm: imp > 0 ? Number((spend / imp * 1000).toFixed(2)) : 0,
     convEvent: String(v.convEvent || ''),
+    resultSource: String(v.resultSource || ''),
   };
 }

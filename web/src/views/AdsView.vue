@@ -11,7 +11,7 @@
       <div v-for="k in kpis" :key="k.lb" class="card kpi"><div class="top"><span class="lb">{{ k.lb }}</span><span class="ic">{{ k.ic }}</span></div><div class="val num">{{ k.v }}</div><div class="ft"><span class="chip flat">{{ k.ft }}</span></div></div>
     </div>
     <div class="grid g2" style="margin-top:16px">
-      <div class="card"><div class="card-h"><h3>花费与转化趋势</h3><span class="page-desc">{{ platform==='meta'?'Meta':'Google Ads' }} · 按录入日期</span></div><div class="card-b"><div ref="trendEl" class="chart"></div></div></div>
+      <div class="card"><div class="card-h"><h3>花费与成效趋势</h3><span class="page-desc">{{ platform==='meta'?'Meta':'Google Ads' }} · 按录入日期</span></div><div class="card-b"><div ref="trendEl" class="chart"></div></div></div>
       <div class="card"><div class="card-h"><h3>投放国家 / 地区表现</h3></div><div class="card-b">
         <div v-for="c in countries" :key="c[0]" style="display:flex;align-items:center;gap:10px;padding:9px 0"><span style="width:60px;font-size:13px">{{c[0]}}</span><div style="flex:1"><div class="bar-track"><div class="bar-fill" :style="{width:c[2]+'%'}"></div></div></div><span class="num" style="font-weight:700;width:42px;text-align:right">{{c[1]}}</span></div>
         <div v-if="!countries.length" style="padding:24px;text-align:center;color:var(--ink2)">暂无数据，点「录入数据」添加。</div>
@@ -19,12 +19,12 @@
     </div>
     <div class="grid g2" style="margin-top:16px">
       <div class="card"><div class="card-h"><h3>投流数据明细</h3><el-button size="small" text type="danger" @click="clearAll">清空</el-button></div><div class="card-b" style="padding:0">
-        <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['日期','花费','曝光','点击','转化','单次成效CPA','成交额','ROAS','ROAS口径','转化事件']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
+        <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['日期','花费','曝光','点击','成效','单次成效CPA','成交额','ROAS','ROAS口径','成效口径']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
           <tr v-for="s in rows" :key="s.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{s.payload?.date}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{s.payload?.spend}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{fmt(s.payload?.imp)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{fmt(s.payload?.clicks)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{s.payload?.conv}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{ cpaOf(s) > 0 ? '¥'+cpaOf(s) : '—' }}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600" :style="dealOf(s)>0?'color:var(--up)':'color:var(--ink2)'">{{ dealOf(s)>0 ? '¥'+fmt(dealOf(s)) : '—' }}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="chip" :class="roas(s)>=3.5?'up':roas(s)<2.5?'down':'flat'">{{roas(s)}}</span></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-size:12px"><span class="tag" :class="roasReal(s)?'g':'gray'">{{ roasReal(s)?'真实成交':'估算' }}</span></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);color:var(--ink2);font-size:12px">{{ s.payload?.convLabel || (s.payload?.source==='api'?'—':'手动') }}</td></tr>
         </tbody></table>
         <div v-if="!rows.length" style="padding:24px;text-align:center;color:var(--ink2)">暂无 {{platform==='meta'?'Meta':'Google Ads'}} 数据。</div>
       </div></div>
-      <div class="card"><div class="card-h"><h3>转化漏斗</h3></div><div class="card-b"><div ref="funnelEl" class="chart"></div></div></div>
+      <div class="card"><div class="card-h"><h3>成效漏斗</h3></div><div class="card-b"><div ref="funnelEl" class="chart"></div></div></div>
     </div>
 
     <!-- 广告系列表现（Meta 实时拉取，只显示在跑的） -->
@@ -36,7 +36,7 @@
       </div>
     </div><div class="card-b" style="padding:0">
       <div v-if="campaignMeta && !campaignMeta.statusFiltered" style="padding:8px 12px;background:#FFF7E6;color:#A86A00;font-size:12px">未能读取 Meta 投放状态，以下可能包含已关闭系列。</div>
-      <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['广告系列','在跑广告组','在跑广告','花费','曝光','覆盖','点击','转化','单次成效CPA','千次曝光CPM']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
+      <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['广告系列','在跑广告组','在跑广告','花费','曝光','覆盖','点击','成效','单次成效CPA','千次曝光CPM']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
         <tr v-for="c in campaigns" :key="c.campaignId || c.name"><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600;max-width:260px">{{c.name || ('系列 '+c.campaignId)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);color:#0B8E78;font-weight:600">{{c.activeAdsets}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);color:#0B8E78;font-weight:600">{{c.activeAds}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">¥{{c.spend}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{fmt(c.imp)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{fmt(c.reach)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{fmt(c.clicks)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{c.conv}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{ c.cpa > 0 ? '¥'+c.cpa : '—' }}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{ c.cpm > 0 ? '¥'+c.cpm : '—' }}</td></tr>
       </tbody></table>
       <div v-if="!campaigns.length" style="padding:24px;text-align:center;color:var(--ink2)">{{ campaignMsg || '暂无在投广告系列，点「广告系列」按钮从 Meta 拉取。' }}</div>
@@ -47,10 +47,10 @@
       <h3>在投广告组 / 广告明细 <span class="page-desc">与上方同日期范围 · 只统计在跑的实体 · 按花费排序</span></h3>
       <div style="display:flex;gap:6px"><el-button size="small" :type="treeTab==='adset'?'primary':''" @click="treeTab='adset'">广告组（{{adsets.length}}）</el-button><el-button size="small" :type="treeTab==='ad'?'primary':''" @click="treeTab='ad'">广告（{{ads.length}}）</el-button></div>
     </div><div class="card-b" style="padding:0">
-      <table v-if="treeTab==='adset'" style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['广告组','所属系列','花费','曝光','点击','转化','单次成效CPA','千次曝光CPM']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
+      <table v-if="treeTab==='adset'" style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['广告组','所属系列','花费','曝光','点击','成效','单次成效CPA','千次曝光CPM']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
         <tr v-for="a in adsets" :key="a.id"><td style="padding:10px 12px;border-bottom:1px solid var(--line2);font-weight:600;max-width:240px">{{a.name || a.id}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2);color:var(--ink2)">{{a.campaignName || '—'}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2);font-weight:600">¥{{a.spend}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{fmt(a.imp)}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{fmt(a.clicks)}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{a.conv}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{ a.cpa > 0 ? '¥'+a.cpa : '—' }}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{ a.cpm > 0 ? '¥'+a.cpm : '—' }}</td></tr>
       </tbody></table>
-      <table v-else style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['广告','所属广告组','所属系列','花费','曝光','点击','转化','单次成效CPA','千次曝光CPM']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
+      <table v-else style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['广告','所属广告组','所属系列','花费','曝光','点击','成效','单次成效CPA','千次曝光CPM']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
         <tr v-for="a in ads" :key="a.id"><td style="padding:10px 12px;border-bottom:1px solid var(--line2);font-weight:600;max-width:220px">{{a.name || a.id}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2);color:var(--ink2)">{{a.adsetName || '—'}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2);color:var(--ink2)">{{a.campaignName || '—'}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2);font-weight:600">¥{{a.spend}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{fmt(a.imp)}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{fmt(a.clicks)}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{a.conv}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{ a.cpa > 0 ? '¥'+a.cpa : '—' }}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{ a.cpm > 0 ? '¥'+a.cpm : '—' }}</td></tr>
       </tbody></table>
       <div v-if="(treeTab==='adset' && !adsets.length) || (treeTab==='ad' && !ads.length)" style="padding:24px;text-align:center;color:var(--ink2)">该层级暂无在投数据，点「刷新系列数据」重新拉取。</div>
@@ -58,7 +58,7 @@
 
     <div class="mini-note">
       <b>日期范围</b>：选择后下方 KPI/图表/明细即时筛选只显示该区间数据，点「看全部」恢复全部；点「从 Meta 同步」则按该范围拉取数据。<br>
-      Meta 数据来自官方 Graph API 同步（人民币账户按 1:1 统计，外币按汇率换算）。<b>单次成效金额（CPA）= 花费 ÷ 转化</b>，花费越低/转化越高则 CPA 越优；<b>千次曝光 CPM = 花费 ÷ 曝光 × 1000</b>。无转化时 CPA 显示「—」、无曝光时 CPM 显示「—」，不显示为 ¥0。<b>ROAS 口径：{{ roasBasis }}</b>——在「AI 客服接待 → 成交记录」录入真实成交后，ROAS 自动改为「当日成交额 ÷ 当日花费」；未录入成交的日期用「转化 × 客单价 ¥{{aov}}」估算（客单价可在「系统设置 → Meta 投流 → 客单价」修改）。「转化」只统计真实转化事件（购买/线索/私信咨询），已剔除互动噪音。「广告系列」按 Meta 当前日期范围实时拉取当前在跑（ACTIVE）的系列、广告组、广告，已关闭的不显示，不在本地留副本；每个系列显示其在投广告组数/广告数，下方明细可切换查看广告组、广告的花费/曝光/点击/转化/CPA/CPM。Google Ads 暂为手动录入。AI 分析需先在「AI 模型与密钥」配置 Key。
+      Meta 数据来自官方 Graph API 同步（人民币账户按 1:1 统计，外币按汇率换算）。<b>成效（Results）直接取 Meta 官方 objective_results 字段</b>，与 Ads Manager 的「成效」列一致；当接口未返回该字段时，才回退到「系统设置 → Meta 投流 → 转化事件」指定的事件或内置白名单（购买/线索/私信咨询/注册），绝不把点击、播放等互动噪音算进来。<b>单次成效金额（CPA）= 花费 ÷ 成效</b>，花费越低/成效越高则 CPA 越优；<b>千次曝光 CPM = 花费 ÷ 曝光 × 1000</b>。无成效时 CPA 显示「—」、无曝光时 CPM 显示「—」，不显示为 ¥0。<b>ROAS 口径：{{ roasBasis }}</b>——在「AI 客服接待 → 成交记录」录入真实成交后，ROAS 自动改为「当日成交额 ÷ 当日花费」；未录入成交的日期用「成效 × 客单价 ¥{{aov}}」估算（客单价可在「系统设置 → Meta 投流 → 客单价」修改）。「广告系列」按 Meta 当前日期范围实时拉取当前在跑（ACTIVE）的系列、广告组、广告，已关闭的不显示，不在本地留副本；每个系列显示其在投广告组数/广告数，下方明细可切换查看广告组、广告的花费/曝光/点击/成效/CPA/CPM。Google Ads 暂为手动录入。AI 分析需先在「AI 模型与密钥」配置 Key。
     </div>
 
     <el-dialog v-model="csvDialog" title="导入 Meta 广告 CSV" width="560px">
@@ -74,9 +74,10 @@
       <template v-else-if="probeResult">
         <div class="help-box" style="margin-bottom:10px">接口版本 {{ probeResult.version }} · 账户 {{ probeResult.accountId }} · 查询区间 {{ probeResult.since }} ~ {{ probeResult.until }}</div>
         <div v-if="probeResult.convAnalysis?.length" class="help-box" style="margin-bottom:10px">
-          <b>转化口径分析</b>：{{ probeResult.configuredEvent ? '自定义事件 ' + probeResult.configuredEvent : '自动识别' }}<br>
+          <b>成效口径分析</b>：{{ probeResult.resultBasis || '优先取 Meta 官方成效 objective_results' }}<br>
+          {{ probeResult.configuredEvent ? '回退事件：' + probeResult.configuredEvent : '回退事件：未配置（自动识别）' }}<br>
           <span v-for="(c, i) in probeResult.convAnalysis" :key="i" style="display:block;margin-top:4px">
-            样本{{ i + 1 }}：采用 <b>{{ c.event || '无' }}</b>（{{ c.label }}）→ 转化 <b>{{ c.conv }}</b>；候选事件：{{ Object.entries(c.candidates || {}).map(([k, v]) => k + '=' + v).join('、') }}
+            样本{{ i + 1 }}：采用 <b>{{ c.event || '无' }}</b>（{{ c.label }}）→ 成效 <b>{{ c.results }}</b>（{{ c.source === 'objective_results' ? '官方成效' : '回退口径' }}）；候选事件：{{ Object.entries(c.candidates || {}).map(([k, v]) => k + '=' + v).join('、') }}
           </span>
         </div>
         <div v-for="c in probeResult.checks" :key="c.label" style="border:1px solid var(--line2);border-radius:8px;padding:10px 12px;margin-bottom:10px">
@@ -99,7 +100,7 @@
         <el-form-item label="花费(¥)"><el-input-number v-model="entry.spend" :min="0" style="width:100%"/></el-form-item>
         <el-form-item label="曝光"><el-input-number v-model="entry.imp" :min="0" style="width:100%"/></el-form-item>
         <el-form-item label="点击"><el-input-number v-model="entry.clicks" :min="0" style="width:100%"/></el-form-item>
-        <el-form-item label="转化"><el-input-number v-model="entry.conv" :min="0" style="width:100%"/></el-form-item>
+        <el-form-item label="成效"><el-input-number v-model="entry.conv" :min="0" style="width:100%"/></el-form-item>
       </div>
       <el-form-item label="投放国家（逗号分隔，可选）"><el-input v-model="entry.countries" placeholder="美国:4.2, 加拿大:3.6"/></el-form-item>
     </el-form><template #footer><el-button @click="entryDialog=false">取消</el-button><el-button type="primary" @click="submitEntry">保存</el-button></template></el-dialog>
@@ -169,9 +170,9 @@ const rows = computed(() => allRows.value
 function dealOf(r: any) { return Number(dealByDate.value[String(r.payload?.date || '').slice(0, 10)] || 0); }
 /** 该行是否用真实成交额计算 ROAS */
 function roasReal(r: any) { return dealOf(r) > 0; }
-/** 单次成效费用 CPA = 花费 ÷ 转化（人民币），无转化为 0 */
+/** 单次成效费用 CPA = 花费 ÷ 成效（人民币），无成效为 0 */
 function cpaOf(r: any) { const c = Number(r.payload?.conv || 0); const s = Number(r.payload?.spend || 0); return c > 0 ? Number((s / c).toFixed(2)) : 0; }
-/** 单行 ROAS：有真实成交用「成交额/花费」，否则用「转化×客单价/花费」估算 */
+/** 单行 ROAS：有真实成交用「成交额/花费」，否则用「成效×客单价/花费」估算 */
 function roas(r: any) {
   const s = Number(r.payload?.spend || 0);
   if (!(s > 0)) return 0;
@@ -186,24 +187,24 @@ const totals = computed(() => rows.value.reduce((acc, r) => {
 }, { spend: 0, imp: 0, clicks: 0, conv: 0 }));
 /** 口径说明：真实成交/估算混合时给出提示 */
 const roasBasis = computed(() => {
-  if (!hasDealData.value) return `按转化×客单价¥${aov.value}估算`;
+  if (!hasDealData.value) return `按成效×客单价¥${aov.value}估算`;
   const matched = rows.value.filter((r) => roasReal(r)).length;
   return `真实成交额${matched}/${rows.value.length}天 · 其余按¥${aov.value}估算`;
 });
 const kpis = computed(() => {
   const t = totals.value;
   const ctr = t.imp ? (t.clicks / t.imp * 100).toFixed(1) : '0';
-  // 总 ROAS：有真实成交数据时用「总成交额/总花费」，否则用「总转化×客单价/总花费」
+  // 总 ROAS：有真实成交数据时用「总成交额/总花费」，否则用「总成效×客单价/总花费」
   const revenue = hasDealData.value && totalDealAmount.value > 0 ? totalDealAmount.value : t.conv * aov.value;
   const roasV = t.spend ? (revenue / t.spend).toFixed(1) : '0';
-  const roasLabel = hasDealData.value ? '真实成交额/花费' : `转化×¥${aov.value}估算`;
+  const roasLabel = hasDealData.value ? '真实成交额/花费' : `成效×¥${aov.value}估算`;
   const cpaV = t.conv > 0 ? (t.spend / t.conv).toFixed(2) : '0';
   return [
     { lb: '投流花费', v: '¥' + fmt(t.spend), ic: '💰', ft: `${rows.value.length} 天数据` },
     { lb: hasDealData.value ? '真实成交额' : '曝光量', v: hasDealData.value ? '¥' + fmt(totalDealAmount.value) : fmt(t.imp), ic: hasDealData.value ? '💵' : '🌐', ft: hasDealData.value ? deals.value.length + ' 笔成交' : '累计' },
-    { lb: '点击率 CTR', v: ctr + '%', ic: '📈', ft: '转化率 ' + (t.clicks ? (t.conv / t.clicks * 100).toFixed(1) : '0') + '%' },
-    { lb: '单次成效费用 CPA', v: t.conv > 0 ? '¥' + cpaV : '—', ic: '🧾', ft: '花费 ÷ 转化' },
-    { lb: '转化 / ROAS', v: String(t.conv), ic: '🎯', ft: `ROAS ${roasV}（${roasLabel}）` },
+    { lb: '点击率 CTR', v: ctr + '%', ic: '📈', ft: '成效率 ' + (t.clicks ? (t.conv / t.clicks * 100).toFixed(1) : '0') + '%' },
+    { lb: '单次成效费用 CPA', v: t.conv > 0 ? '¥' + cpaV : '—', ic: '🧾', ft: '花费 ÷ 成效' },
+    { lb: '成效 / ROAS', v: String(t.conv), ic: '🎯', ft: `ROAS ${roasV}（${roasLabel}）` },
   ];
 });
 const countries = computed(() => {
@@ -229,13 +230,13 @@ const { render: renderTrend } = useChart(trendEl, () => {
   const spends = data.map((r) => Number(r.payload?.spend || 0));
   const convs = data.map((r) => Number(r.payload?.conv || 0));
   return {
-    tooltip: { trigger: 'axis' }, legend: { data: ['花费', '转化'], right: 0, textStyle: { fontSize: 11, color: '#6B7B74' } },
+    tooltip: { trigger: 'axis' }, legend: { data: ['花费', '成效'], right: 0, textStyle: { fontSize: 11, color: '#6B7B74' } },
     grid: { left: 50, right: 36, top: 30, bottom: 24 },
     xAxis: { type: 'category', data: dates.length ? dates : ['无数据'], ...axis },
     yAxis: [{ type: 'value', ...axis }, { type: 'value', ...axis, splitLine: { show: false } }],
     series: [
       { name: '花费', type: 'bar', data: spends, itemStyle: { color: '#2E7D6B', borderRadius: [4, 4, 0, 0] }, barMaxWidth: 18 },
-      { name: '转化', type: 'line', yAxisIndex: 1, data: convs, smooth: true, lineStyle: { color: '#C9A227', width: 2 }, itemStyle: { color: '#C9A227' } },
+      { name: '成效', type: 'line', yAxisIndex: 1, data: convs, smooth: true, lineStyle: { color: '#C9A227', width: 2 }, itemStyle: { color: '#C9A227' } },
     ],
   };
 });
@@ -248,7 +249,7 @@ const { render: renderFunnel } = useChart(funnelEl, () => {
         { name: '曝光', value: Math.max(1, t.imp) },
         { name: '点击', value: Math.max(1, t.clicks) },
         { name: '咨询留资', value: Math.max(1, Math.round(t.clicks * 0.15)) },
-        { name: '到店转化', value: Math.max(1, t.conv) },
+        { name: '到店成效', value: Math.max(1, t.conv) },
       ], label: { position: 'inside', fontSize: 11, color: '#fff', formatter: '{b} {c}' }, itemStyle: { borderColor: '#fff', borderWidth: 2 } }],
     color: ['#2E7D6B', '#4A9C86', '#C9A227', '#E0BE4F'],
   };
@@ -294,7 +295,7 @@ async function syncMeta(since?: string, until?: string) {
   try {
     const res = await api.metaSync(since && until ? { since, until } : {});
     const cur = res.accountCurrency ? ` · 账户币种 ${res.accountCurrency}${res.needConvert ? `（按汇率 ${res.rate} 换算）` : '（人民币 1:1，无需换算）'}` : '';
-    const basis = res.convEvents?.length ? ` · 转化口径：${res.convEvents.join('、')}` : '';
+    const basis = res.convEvents?.length ? ` · 成效口径：${res.convEvents.join('、')}` : '';
     ElMessage.success({ message: `已同步 ${res.added + res.updated} 天数据（新增 ${res.added}，更新 ${res.updated}）${cur}${basis}`, duration: 8000 });
     await load();
   } catch (e: any) {
@@ -370,7 +371,7 @@ async function runAi() {
   aiLoading.value = true; aiResult.value = '';
   try {
     const data = await api.aiChat({
-      prompt: `平台：${platform.value}。近 ${rows.value.length} 天累计：花费 ¥${t.spend}，曝光 ${t.imp}，点击 ${t.clicks}，转化 ${t.conv}。请分析数据并给出 3 条具体优化建议。`,
+      prompt: `平台：${platform.value}。近 ${rows.value.length} 天累计：花费 ¥${t.spend}，曝光 ${t.imp}，点击 ${t.clicks}，成效 ${t.conv}。请分析数据并给出 3 条具体优化建议。`,
       system: '你是资深投流优化师，分析要基于数据、给出可执行建议，中文，简洁。',
       scene: 'ads',
     });
