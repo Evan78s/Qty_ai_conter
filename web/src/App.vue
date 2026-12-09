@@ -51,7 +51,23 @@
             <el-option label="全部门店" value="all" />
             <el-option v-for="s in app.stores" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
-          <el-badge :value="4" :hidden="!app.can('service',1)"><el-button circle text><el-icon><Bell /></el-icon></el-button></el-badge>
+          <el-popover v-if="noticeVisible" placement="bottom-end" :width="320" trigger="click" popper-class="notice-popover">
+            <template #reference>
+              <el-badge :value="notices.length" :hidden="!notices.length" :max="99">
+                <el-button circle text title="通知" @click="loadNotices"><el-icon><Bell /></el-icon></el-button>
+              </el-badge>
+            </template>
+            <div class="notice-head"><b>通知</b><span v-if="notices.length" class="notice-count">{{ notices.length }} 条待处理</span></div>
+            <div v-if="noticeLoading" class="notice-empty">加载中…</div>
+            <div v-else-if="!notices.length" class="notice-empty">暂无待处理通知 ✓</div>
+            <div v-else class="notice-list">
+              <div v-for="(n, i) in notices" :key="i" class="notice-item" @click="openNotice(n)">
+                <span class="notice-dot" :class="n.tag"></span>
+                <div class="notice-txt"><b>{{ n.title }}</b><span>{{ n.desc }}</span></div>
+                <el-icon class="notice-arrow"><ArrowRight /></el-icon>
+              </div>
+            </div>
+          </el-popover>
           <el-dropdown trigger="click" @command="onUserCommand">
             <div class="top-avatar" title="账号菜单">{{ roleShort }}</div>
             <template #dropdown>
@@ -89,7 +105,7 @@
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
-import { Menu, Bell, Grid, ChatDotRound, Shop, Document, DataAnalysis, Headset, VideoCamera, MagicStick, Lock, SwitchButton, Setting, Connection, Phone, Files } from '@element-plus/icons-vue';
+import { Menu, Bell, Grid, ChatDotRound, Shop, Document, DataAnalysis, Headset, VideoCamera, MagicStick, Lock, SwitchButton, Setting, Connection, Phone, Files, ArrowRight } from '@element-plus/icons-vue';
 import { useAppStore } from './stores/app';
 import { api } from './api';
 import { APP_VERSION, APP_EDITION, APP_AUTHOR } from './version';
@@ -142,10 +158,43 @@ function canShow(it: any) {
   return !it.mod || app.can(it.mod, 1);
 }
 function go(path: string) { router.push(path); sideOpen.value = false; }
-function onStoreChange() { window.dispatchEvent(new CustomEvent('store-changed', { detail: app.currentStore })); }
+
+/* ---------- 右上角通知：真实待办，点击可跳转 ---------- */
+interface Notice { title: string; desc: string; tag: 'r' | 'y'; path: string }
+const notices = ref<Notice[]>([]);
+const noticeLoading = ref(false);
+// 按权限过滤：只看得到对应模块的人，才显示那条待办
+const noticeVisible = computed(() =>
+  app.can('service', 1) || app.can('social', 1) || app.can('reconcile', 1) || app.can('store', 1));
+async function loadNotices() {
+  noticeLoading.value = true;
+  try {
+    const [q, mat, posts] = await Promise.all([
+      app.can('service', 1) ? api.bizList('service_queue', app.currentStore) : Promise.resolve([]),
+      app.can('social', 1) ? api.bizList('material', app.currentStore) : Promise.resolve([]),
+      app.can('social', 1) ? api.bizList('social_post', app.currentStore) : Promise.resolve([]),
+    ]);
+    const queueCount = (Array.isArray(q) ? q : []).filter((x: any) => x.status !== 'done').length;
+    const list: Notice[] = [];
+    if (queueCount > 0) list.push({ title: 'AI 客服', desc: `${queueCount} 条客户消息等待人工回复`, tag: 'r', path: '/service' });
+    if (app.can('reconcile', 1)) list.push({ title: '每日对账', desc: '去录入/核对当日台账', tag: 'y', path: '/reconcile' });
+    if (app.can('social', 1)) {
+      if (!Array.isArray(mat) || mat.length === 0) list.push({ title: '内容创作', desc: '素材库为空，去生成营销素材', tag: 'y', path: '/material' });
+      if (!Array.isArray(posts) || posts.length === 0) list.push({ title: '发布计划', desc: '暂无发布计划，去安排内容', tag: 'y', path: '/social' });
+    }
+    notices.value = list;
+  } catch { /* 通知加载失败不影响主流程 */ }
+  finally { noticeLoading.value = false; }
+}
+function openNotice(n: Notice) { go(n.path); }
+
+function onStoreChange() {
+  window.dispatchEvent(new CustomEvent('store-changed', { detail: app.currentStore }));
+  loadNotices();
+}
 // 门店档案页新增/删除门店后，刷新侧栏与顶栏的门店下拉
 function onStoresChanged() { app.loadMe().catch(() => {}); }
-onMounted(() => window.addEventListener('stores-changed', onStoresChanged));
+onMounted(() => { window.addEventListener('stores-changed', onStoresChanged); loadNotices(); });
 onUnmounted(() => window.removeEventListener('stores-changed', onStoresChanged));
 async function onLogout() { await app.logout(); router.push('/login'); }
 
