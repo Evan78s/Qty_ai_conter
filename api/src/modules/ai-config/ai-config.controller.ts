@@ -179,24 +179,34 @@ export class AiConfigController {
       let res: any = null;
       let errText = '';
       let degraded = false;
-      const attempts = hasImages ? 1 : 2;
+      // 网络抖动 / 5xx 自动重试一次；有图重试仍保留图片不降级，软超时不重试。
+      const attempts = 2;
       for (let attempt = 0; attempt < attempts; attempt++) {
         degraded = attempt === 1 && !hasImages;
-        res = await fetch(url, {
-          method: 'POST',
-          // 显式要求网关回明文：Aiporto 部分模型会返回 zstd 字节却不声明编码，
-          // 从源头禁压缩可绕开；网关若无视此头，readAiText 仍能按魔数解压。
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
-          body: JSON.stringify({
-            model,
-            stream: true,
-            messages: hasImages
-              ? buildVisionMessages(systemText, messages, images, false)
-              : buildChatMessages(systemText, messages, degraded),
-            ...(degraded ? { max_tokens: 2048 } : {}),
-          }),
-          signal: soft.signal,
-        } as any);
+        try {
+          res = await fetch(url, {
+            method: 'POST',
+            // 显式要求网关回明文：Aiporto 部分模型会返回 zstd 字节却不声明编码，
+            // 从源头禁压缩可绕开；网关若无视此头，readAiText 仍能按魔数解压。
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
+            body: JSON.stringify({
+              model,
+              stream: true,
+              messages: hasImages
+                ? buildVisionMessages(systemText, messages, images, false)
+                : buildChatMessages(systemText, messages, degraded),
+              ...(degraded ? { max_tokens: 2048 } : {}),
+            }),
+            signal: soft.signal,
+          } as any);
+        } catch (netErr: any) {
+          // 上游网关偶发瞬时 fetch failed：第一次自动重试；软超时不重试。
+          if (attempt === 0 && !isAiTimeout(netErr)) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+          throw netErr;
+        }
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await readAiText(res).catch(() => '');
         if (attempt === 0) await new Promise((r) => setTimeout(r, 500));

@@ -110,27 +110,37 @@ export class ReconcileController {
     // 软超时 50s < Nginx 默认 60s：网关还没掐断，后端先给出人话提示
     const soft = aiSoftTimeout();
     try {
-      // 与 AI 助手一致：5xx 自动重试，响应兼容 JSON / SSE / 纯文本。
-      // 有图片时不做「兼容模式」（并入 system 到 user）降级——多模态网关普遍要求标准 system role。
+      // 与 AI 助手一致：网络抖动 / 5xx 自动重试一次，响应兼容 JSON / SSE / 纯文本。
+      // 有图片时重试仍保留图片、不降级——多模态网关普遍要求标准 system role，降级会丢图。
+      // 上游网关偶发瞬时 `fetch failed`（毫秒级断连），第一次自动重试即可无感恢复。
       let res: any = null;
       let errText = '';
-      const attempts = hasImages ? 1 : 2;
+      const attempts = 2;
       for (let attempt = 0; attempt < attempts; attempt++) {
         const degrade = attempt === 1 && !hasImages;
-        res = await fetch(url, {
-          method: 'POST',
-          // 与 AI 助手一致：要求网关回明文，避免网关压缩/二进制字节被误当文本
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
-          body: JSON.stringify({
-            model,
-            stream: true,
-            messages: hasImages
-              ? buildVisionMessages(system, baseMessages as any, images, false)
-              : buildChatMessages(system, baseMessages as any, degrade),
-            ...(degrade ? { max_tokens: 2048 } : {}),
-          }),
-          signal: soft.signal,
-        } as any);
+        try {
+          res = await fetch(url, {
+            method: 'POST',
+            // 与 AI 助手一致：要求网关回明文，避免网关压缩/二进制字节被误当文本
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
+            body: JSON.stringify({
+              model,
+              stream: true,
+              messages: hasImages
+                ? buildVisionMessages(system, baseMessages as any, images, false)
+                : buildChatMessages(system, baseMessages as any, degrade),
+              ...(degrade ? { max_tokens: 2048 } : {}),
+            }),
+            signal: soft.signal,
+          } as any);
+        } catch (netErr: any) {
+          // 网络层瞬时失败（fetch failed / ECONNRESET）第一次自动重试；软超时不重试（否则更久）。
+          if (attempt === 0 && !isAiTimeout(netErr)) {
+            await new Promise((r) => setTimeout(r, 600));
+            continue;
+          }
+          throw netErr;
+        }
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await readAiText(res).catch(() => '');
         if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
