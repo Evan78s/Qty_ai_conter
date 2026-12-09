@@ -194,14 +194,16 @@ export class MetaService {
       call('insights-广告系列层(含actions)', insightCampaign),
       call('insights-广告组层(含actions)', insightAdset),
     ]);
-    // 从含 actions 的样本里直接算出「成效」口径，诊断时一眼可见取的是官方成效还是回退事件
-    const fullCheck = checks.find((c) => c.label.includes('actions'));
-    const convAnalysis = fullCheck?.sample?.length
-      ? fullCheck.sample.map((s: any) => {
-          const p = pickResults(s, c.conversionAction);
-          return { event: p.event, label: p.label, results: p.results, source: p.source, candidates: p.candidates };
-        })
-      : [];
+    // 从所有含 actions 的样本里算出「成效」口径：账户层、广告系列层、广告组层都要看，
+    // 才能真正定位「系列显示 1、Ads Manager 显示 176」这类层级口径不一致的问题。
+    const convAnalysis = checks
+      .filter((ck) => ck.label.includes('actions') && ck.sample?.length)
+      .flatMap((ck) => ck.sample.map((s: any) => {
+        const p = pickResults(s, c.conversionAction);
+        const scope = ck.label.includes('广告系列') ? '广告系列' : ck.label.includes('广告组') ? '广告组' : ck.label.includes('国家') ? '国家' : '账户';
+        const name = String(s.campaign_name || s.adset_name || s.country || '');
+        return { scope, name, event: p.event, label: p.label, results: p.results, source: p.source, candidates: p.candidates };
+      }));
     await this.audit.log('Meta 连接诊断', 'system', ctx);
     return {
       ok: true, version: GRAPH, accountId: act, since, until, checks,

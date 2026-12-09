@@ -14,7 +14,9 @@
 /**
  * 转化事件优先级组。同一次咨询会被 Meta 记成多种 action_type
  * （total_messaging_connection / messaging_first_reply / messaging_conversation_started_7d 等），
- * 它们高度重叠——组内能取「最大值」，绝不能累加；组间命中即止，避免重复计数。
+ * 它们高度重叠——组内取「最大值」，绝不能累加；组间也取最大值（不能命中即止）。
+ * 历史 bug：MULTIPLE 目标账户同一汇总行里 lead=1 与 messaging=176 并存，
+ * 旧逻辑在 lead 组就命中返回 1，丢掉私信大数 → Ads Manager 成效 176、看板却显示 1、CPA 变天价。
  * 更绝不能把 link_click / post_engagement / video_view 这类互动噪音当转化。
  */
 export const CONV_GROUPS: { key: string; label: string; match: (t: string) => boolean }[] = [
@@ -34,7 +36,8 @@ export interface ConvPick {
 
 /**
  * 从 actions 挑出真实转化数。返回采用的事件与各候选计数，便于前端核对「转化口径」。
- * 顺序：用户指定事件优先 → 优先级组（组内取最大、组间命中即止）→ 兜底 0（绝不全加）。
+ * 顺序：用户指定事件优先 → 优先级组（组内取最大、组间也取最大）→ 兜底 0（绝不全加）。
+ * 组间取最大是关键：MULTIPLE 账户里 lead=1、messaging=176 同时出现时必须取 176。
  */
 export function pickConversions(actions: any[] | undefined, preferred: string): ConvPick {
   const empty: ConvPick = { conv: 0, event: '', label: '', candidates: {} };
@@ -51,16 +54,20 @@ export function pickConversions(actions: any[] | undefined, preferred: string): 
     if (!v) for (const [k, n] of Object.entries(candidates)) if (k.endsWith('.' + preferred)) v += n;
     if (v > 0) return { conv: v, event: preferred, label: '自定义事件', candidates };
   }
-  // 优先级组：组内取最大值，组间命中即止
+  // 优先级组：组内取最大值（重叠事件只算一次），组间也取最大值。
+  // 绝不能「命中即止」：MULTIPLE 目标账户同一行常同时有 lead=1 与 messaging=176，
+  // 命中即止会返回 1、丢掉 176，正是线上成效显示 1 的根因。
+  let best: { conv: number; event: string; label: string } | null = null;
   for (const g of CONV_GROUPS) {
     const members = Object.keys(candidates).filter((k) => g.match(k));
     if (!members.length) continue;
     const max = Math.max(0, ...members.map((k) => candidates[k]));
-    if (max > 0) {
-      const event = members.reduce((best, k) => (candidates[k] > candidates[best] ? k : best), members[0]);
-      return { conv: max, event, label: g.label, candidates };
+    if (max > 0 && (!best || max > best.conv)) {
+      const event = members.reduce((b, k) => (candidates[k] > candidates[b] ? k : b), members[0]);
+      best = { conv: max, event, label: g.label };
     }
   }
+  if (best) return { conv: best.conv, event: best.event, label: best.label, candidates };
   // 没有任何可识别的转化事件 → 0，绝不把互动/播放数据加起来冒充转化
   return { conv: 0, event: '', label: '未识别到转化事件', candidates };
 }

@@ -77,7 +77,7 @@
           <b>成效口径分析</b>：{{ probeResult.resultBasis || '优先取 Meta 官方成效 objective_results' }}<br>
           {{ probeResult.configuredEvent ? '回退事件：' + probeResult.configuredEvent : '回退事件：未配置（自动识别）' }}<br>
           <span v-for="(c, i) in probeResult.convAnalysis" :key="i" style="display:block;margin-top:4px">
-            样本{{ i + 1 }}：采用 <b>{{ c.event || '无' }}</b>（{{ c.label }}）→ 成效 <b>{{ c.results }}</b>（{{ c.source === 'objective_results' ? '官方成效' : '回退口径' }}）；候选事件：{{ Object.entries(c.candidates || {}).map(([k, v]) => k + '=' + v).join('、') }}
+            {{ c.scope || '账户' }}{{ c.name ? ' · ' + c.name : '' }} · 样本{{ i + 1 }}：采用 <b>{{ c.event || '无' }}</b>（{{ c.label }}）→ 成效 <b>{{ c.results }}</b>（{{ c.source === 'objective_results' ? '官方成效' : '回退口径' }}）；候选事件：{{ Object.entries(c.candidates || {}).map(([k, v]) => k + '=' + v).join('、') }}
           </span>
         </div>
         <div v-for="c in probeResult.checks" :key="c.label" style="border:1px solid var(--line2);border-radius:8px;padding:10px 12px;margin-bottom:10px">
