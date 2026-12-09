@@ -148,7 +148,7 @@ export class MetaService {
         return {
           label, ok: res.ok, status: res.status, url: mask(url),
           rowCount: rows.length,
-          sample: rows.slice(0, 2),
+          sample: rows.slice(0, 8),
           rawError: data?.error ? { message: data.error.message, code: data.error.code, type: data.error.type, subcode: data.error.error_subcode, fbtrace_id: data.error.fbtrace_id } : null,
           elapsedMs: Date.now() - started,
         };
@@ -174,6 +174,16 @@ export class MetaService {
       // country 由 breakdowns 返回，不能写进 fields（新版 API 会报 #100）
       fields: 'spend,clicks,actions,objective_results', limit: '5', access_token: token,
     }).toString();
+    // 层级原始样本：核对「成效」口径必须看 campaign / adset 层的原始 actions，
+    // account 层无法反映某一具体系列/广告组的成效事件构成。
+    const insightCampaign = `${GRAPH}/${act}/insights?` + new URLSearchParams({
+      level: 'campaign', time_range: JSON.stringify({ since, until }),
+      fields: 'campaign_id,campaign_name,spend,impressions,clicks,actions,objective_results,objective', limit: '8', access_token: token,
+    }).toString();
+    const insightAdset = `${GRAPH}/${act}/insights?` + new URLSearchParams({
+      level: 'adset', time_range: JSON.stringify({ since, until }),
+      fields: 'campaign_id,adset_id,adset_name,spend,impressions,clicks,actions,objective_results,objective', limit: '8', access_token: token,
+    }).toString();
 
     const checks = await Promise.all([
       call('账户信息', accountUrl),
@@ -181,6 +191,8 @@ export class MetaService {
       call('insights-按天(基础字段)', insightMinimal),
       call('insights-按天(含reach/actions)', insightFull),
       call('insights-按国家(breakdowns=country)', insightCountry),
+      call('insights-广告系列层(含actions)', insightCampaign),
+      call('insights-广告组层(含actions)', insightAdset),
     ]);
     // 从含 actions 的样本里直接算出「成效」口径，诊断时一眼可见取的是官方成效还是回退事件
     const fullCheck = checks.find((c) => c.label.includes('actions'));
