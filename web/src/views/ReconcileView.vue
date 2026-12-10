@@ -143,6 +143,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import { useTableColumns, MAX_TABLE_COLUMNS, isToday } from '../composables';
+import { mapFieldsToLedger, dateFromFields } from '../reconcile-utils';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
 interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; fields?: Record<string, any>; model?: string; images?: string[] }
@@ -153,6 +154,8 @@ const storeName = computed(() => app.currentStore === 'all' ? '全部门店' : (
 function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
 
 const date = ref(new Date().toISOString().slice(0, 10));
+// 台账真实列名（由后端 agent 返回），用于把 AI 的简称键映射成真实列名 + 提取对账日期
+const ledgerFields = ref<string[]>([]);
 const input = ref('');
 const messages = ref<Msg[]>([]);
 const lastFields = ref<Record<string, any> | null>(null);
@@ -282,7 +285,13 @@ async function openConversation(id: string) {
     // 回看历史时把最近一条识别到的字段恢复到右侧，方便继续写入
     for (let i = messages.value.length - 1; i >= 0; i--) {
       const f = extractFields(messages.value[i].content || '');
-      if (f) { lastFields.value = f; break; }
+      if (f) {
+        const mapped = mapFieldsToLedger(f, ledgerFields.value);
+        lastFields.value = mapped;
+        const aiDate = dateFromFields(mapped);
+        if (aiDate) date.value = aiDate;
+        break;
+      }
     }
     scrollChat();
   } catch (e: any) { ElMessage.error(e?.message || '加载对话失败'); }
@@ -440,9 +449,16 @@ async function sendAgent() {
       text: userText,
       images,
     });
-    const fields = extractFields(data.content || '');
+    if (Array.isArray((data as any)?.ledgerFields)) ledgerFields.value = (data as any).ledgerFields;
+    const parsedFields = extractFields(data.content || '');
+    const fields = parsedFields ? mapFieldsToLedger(parsedFields, ledgerFields.value) : null;
     messages.value.push({ role: 'assistant', content: data.content || '（无返回）', fields: fields || undefined });
-    if (fields) lastFields.value = fields;
+    if (fields) {
+      lastFields.value = fields;
+      // 对账日期以 AI 从原始单据里识别出的业务日期为准，自动切换右侧日期框
+      const aiDate = dateFromFields(fields);
+      if (aiDate) date.value = aiDate;
+    }
     pendingImages.value = [];
     // 落库：用户消息 + AI 回复（错误也留痕）
     if (convId) {
@@ -470,11 +486,15 @@ async function sendAgent() {
 async function saveReconcile() {
   if (!lastFields.value) return;
   const f = lastFields.value as any;
-  const revenue = f['总营业额'] ?? f['营业额'] ?? '';
+  const revenue = f['总营业额'] ?? f['营业额'] ?? f['总营业额(元)'] ?? '';
+  // 日期以 AI 识别出的业务日期为准；识别不到才用日期框（日期框在 AI 返回时已自动同步）
+  const aiDate = dateFromFields(f);
+  const finalDate = aiDate || date.value;
+  if (aiDate && aiDate !== date.value) date.value = aiDate;
   try {
     const res = await api.reconcileSync({
       storeId: app.currentStore,
-      date: date.value,
+      date: finalDate,
       revenue,
       fields: f,
       result: f['核对结果'] || '通过',

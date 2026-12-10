@@ -90,7 +90,27 @@ export class ReconcileController {
 
     // 管理员统一配置的 Skill：场景 reconcile 的 system_prompt，未配置则用内置默认。
     const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, 'reconcile')).limit(1);
-    const system = (scene as any)?.systemPrompt || DEFAULT_SKILL;
+    let system = (scene as any)?.systemPrompt || DEFAULT_SKILL;
+
+    // 读取台账真实列名，作为「标准输出格式」的硬约束追加到提示词末尾。
+    // 用户后台 Skill 常只列了「耗卡/充值」等简称，与台账真实列（卡扣金额/充值金额…）对不上，
+    // 导致 createRecord 过滤掉不匹配字段 → 写入不完整。这里把真实列名强塞给 AI，并随响应
+    // 返回给前端做别名映射。失败时降级：仅用后台 Skill，不阻断对话。
+    let ledgerFields: string[] = [];
+    try {
+      const binding = await this.binding(body.storeId);
+      const tableId = await this.feishu.resolveLedgerTable(binding);
+      ledgerFields = await this.feishu.listFields(binding, tableId);
+    } catch { /* 台账读不到时降级：仅依赖后台 Skill 的格式要求 */ }
+    if (ledgerFields.length) {
+      const cols = ledgerFields.join('、');
+      system += `\n\n【输出格式硬性要求（写入台账，必须严格遵守）】\n` +
+        `回答末尾必须输出一个 \`\`\`json 代码块，键名严格使用台账实际列名：${cols}。\n` +
+        `- 只输出上面这些列名作为键；能识别到的字段全部输出，确实没有的写「未提供」，不要省略键、不要自造列名。\n` +
+        `- 「日期」必须从对账文本/图片里的真实业务日期提取，格式 YYYY-MM-DD，不要用今天，也不要留空。\n` +
+        `- 金额只填数字（不带 ¥ 和千分位）；门店、核对结果按原文填写。\n` +
+        `- JSON 必须是语法完整、可被解析的对象，不要有注释或多余文字。`;
+    }
     // 与个人 Key 的全局策略一致：优先本人自带 Key，没配才用公司全局；地址/模型仍跟随全局。
     const allCfg = await db.select().from(schema.aiConfigs);
     const globalCfg = allCfg.find((c: any) => c.scope === 'platform' && c.apiKeyEnc)
@@ -197,7 +217,7 @@ export class ReconcileController {
           ? `⚠️ 模型「${model}」没有返回内容（通常是该模型不支持图片，或网关对它的多模态响应解析为空）。系统已自动尝试改用全局模型仍失败。请到「AI 模型与密钥 → 对账核对场景」把模型清空跟随全局，或改绑一个确认支持图片识别的模型后重试；也可先把图片内容改成文字粘贴。`
           : '（模型未返回内容，请重试或换一个模型）');
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
-      return { ok: true, content, model };
+      return { ok: true, content, model, ledgerFields };
     } catch (e: any) {
       if (isAiTimeout(e)) throw new BadRequestException(`AI 处理失败：${AI_TIMEOUT_HINT}`);
       throw new BadRequestException(`AI 处理失败：${e?.message || e}`);
