@@ -25,6 +25,21 @@ export function aiSoftTimeout(): { signal: AbortSignal; clear: () => void } {
 export function isAiTimeout(e: any): boolean {
   return !!e && (e.name === 'AbortError' || e.name === 'TimeoutError' || /aborted|abort error/i.test(String(e?.message || '')));
 }
+
+/**
+ * 判断是否为「网关里没有这个模型名的路由」错误。
+ * 典型：Aiporto 返回 404 + {"error":"no route for model"}；其他兼容网关可能返回
+ * 404/400 + model not found / invalid model / unknown model 等。
+ * 一旦命中，调用方应自动回退到全局模型重试——因为场景单独绑的模型名在网关切换
+ * 或套餐调整后可能失效，而全局模型是管理员统一维护、通常可用。
+ */
+export function isNoRouteModelError(status: number, text: string): boolean {
+  if (status < 400) return false;
+  const t = String(text || '');
+  // 「no route for model」是 Aiporto 的标准报错；其余必须与 model 关联，
+  // 避免把纯 HTML 的 404 Not Found、或页面路由 404 误判成模型问题。
+  return /no route|invalid.?model|unknown.?model|model.{0,30}not.{0,15}(found|exist)|(not found|does not exist).{0,30}model/i.test(t);
+}
 export const AI_TIMEOUT_HINT = `AI 响应超时（已等待 ${AI_TIMEOUT_SECONDS} 秒，服务端主动停止以免网关返回 504）。这不是额度用完或系统故障。最常见原因是「Agent Skill 提示词」过长、要求模型做的推理太多（实测几千字提示词单次就要 60 秒以上）：①到「AI 模型与密钥 → Agent Skill 提示词」把该场景提示词精简到核心规则，或点「套用默认 Skill 模板」对比；②换响应更快的模型；③减少图片数量或把图片改为文字粘贴；④确认服务器 Nginx 的 proxy_read_timeout 已设为 300s。已保存的会话和数据不受影响`;
 
 /**

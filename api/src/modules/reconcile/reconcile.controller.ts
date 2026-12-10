@@ -14,7 +14,7 @@ import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, keyConsoleUrl } from '../../common/openai-url';
-import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT } from '../../common/openai-response';
+import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, isNoRouteModelError, AI_TIMEOUT_HINT } from '../../common/openai-response';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
 
@@ -105,19 +105,25 @@ export class ReconcileController {
     // 历史 + 本轮输入拼成完整对话：本轮文字/图片必须作为最后一条 user 消息。
     // 旧实现 `history.length ? history : [text]` 会在追问时丢掉本轮输入，图片也就附不上，这里修正。
     const baseMessages = [...history, { role: 'user', content: text || (images.length ? '[图片] 请识别图中的对账信息' : '') }];
-    const model = (scene as any)?.modelOverride || routeCfg.model || 'deepseek-chat';
+    const sceneModel = String((scene as any)?.modelOverride || '').trim();
+    const globalModel = String(routeCfg.model || '').trim() || 'deepseek-chat';
+    let model = sceneModel || globalModel;
+    // 场景单独绑的模型在网关切换/套餐调整后可能没有路由。允许在「无路由」时自愈回退到全局模型。
+    const canFallbackModel = !!sceneModel && sceneModel !== globalModel;
+    let modelFellBack = false;
     const hasImages = images.length > 0;
-    // 软超时 50s < Nginx 默认 60s：网关还没掐断，后端先给出人话提示
+    // 软超时 < Nginx 默认超时：网关还没掐断，后端先给出人话提示
     const soft = aiSoftTimeout();
     try {
       // 与 AI 助手一致：网络抖动 / 5xx 自动重试一次，响应兼容 JSON / SSE / 纯文本。
       // 有图片时重试仍保留图片、不降级——多模态网关普遍要求标准 system role，降级会丢图。
-      // 上游网关偶发瞬时 `fetch failed`（毫秒级断连），第一次自动重试即可无感恢复。
+      // 新增：场景模型报「no route for model」时，自动改用全局模型重试一次。
       let res: any = null;
-      let errText = '';
-      const attempts = 2;
-      for (let attempt = 0; attempt < attempts; attempt++) {
-        const degrade = attempt === 1 && !hasImages;
+      let lastText = '';
+      let netRetried = false;
+      const maxAttempts = 3;
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const degrade = attempt === maxAttempts - 1 && !hasImages && !modelFellBack;
         try {
           res = await fetch(url, {
             method: 'POST',
@@ -135,20 +141,39 @@ export class ReconcileController {
           } as any);
         } catch (netErr: any) {
           // 网络层瞬时失败（fetch failed / ECONNRESET）第一次自动重试；软超时不重试（否则更久）。
-          if (attempt === 0 && !isAiTimeout(netErr)) {
+          if (!netRetried && !isAiTimeout(netErr)) {
+            netRetried = true;
             await new Promise((r) => setTimeout(r, 600));
             continue;
           }
           throw netErr;
         }
+        lastText = await readAiText(res).catch(() => '');
+        // 关键自愈：当前模型在网关无路由（常见于场景绑的模型名在新网关下失效），
+        // 自动回退到管理员统一维护的全局模型重试一次，避免用户卡在 404。
+        if (!res.ok && canFallbackModel && !modelFellBack && isNoRouteModelError(res.status, lastText)) {
+          modelFellBack = true;
+          model = globalModel;
+          await new Promise((r) => setTimeout(r, 300));
+          continue;
+        }
         if (res.ok || res.status < 500 || res.status > 504) break;
-        errText = await readAiText(res).catch(() => '');
-        if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
+        // 5xx 上游抖动：重试一次（兼容降级）
+        if (!netRetried && attempt < maxAttempts - 1) {
+          netRetried = true;
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+        break;
       }
-      const raw = await readAiText(res);
+      const raw = lastText;
       const parsed = parseAiResponse(raw);
-      if (!res.ok) {
-        const detail = errText || raw.slice(0, 120);
+      if (!res?.ok) {
+        const detail = raw.slice(0, 200);
+        // 已回退全局模型仍无路由：给出可操作提示（后台改绑或清空场景模型）
+        if (isNoRouteModelError(res?.status || 0, detail)) {
+          throw new Error(`模型「${model}」在当前网关没有路由（no route for model）。系统已自动尝试改用全局模型仍失败。请到「AI 模型与密钥 → 场景模型绑定」把「对账核对」场景的模型清空（跟随全局默认），或改成网关实际支持的模型名后重试。原始错误：${detail.slice(0, 160)}`);
+        }
         if (res.status === 429 || /quota|daily_credits|insufficient.*(credit|quota)|rate.?limit|额度|超限/i.test(detail)) {
           throw new Error(`今日 AI 额度已用完（服务商 429 / daily_credits，非系统故障）。等次日额度重置、到 ${keyConsoleUrl(url)} 查看额度/升级套餐，或到「AI 模型与密钥」换有额度的模型/Key 后重试；已保存数据不受影响`);
         }
