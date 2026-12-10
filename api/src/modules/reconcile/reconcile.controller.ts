@@ -239,13 +239,32 @@ export class ReconcileController {
       const [store] = storeId
         ? await db.select().from(schema.stores).where(eq(schema.stores.id, storeId)).limit(1)
         : [];
+      // 飞书「日期」列（field type=5）只接受毫秒时间戳，直接写 "2026-12-10" 会报
+      // DatetimeFieldConvFail(1254064)。先探测该列真实类型：文本列原样写、日期列转时间戳。
+      // 秒/毫秒跟随现有记录写法（老表用 10 位秒），读不到样本时默认毫秒。
+      let dateValue: any = body.date;
+      let dateKey = '日期';
+      try {
+        const [types, sampleRows] = await Promise.all([
+          this.feishu.listFieldTypes(binding, tableId),
+          this.feishu.listRecords(binding, tableId, 1),
+        ]);
+        dateKey = ['日期', 'date', '对账日期', '开始日期'].find((k) => k in types) || '日期';
+        if (types[dateKey] === 5) {
+          const sample = sampleRows[0]?.fields?.[dateKey];
+          const ss = String(sample ?? '').trim();
+          const writeSeconds = typeof sample === 'number' && /^\d{10}$/.test(ss);
+          const ts = this.feishu.dateToTimestamp(body.date, writeSeconds);
+          if (!Number.isNaN(ts)) dateValue = ts;
+        }
+      } catch { /* 探测失败则退回原字符串写法，不阻断保存 */ }
       const fields: Record<string, any> = {
-        日期: body.date,
         门店: store?.name || '全部门店',
         总营业额: body.revenue || '',
         核对结果: body.result || '通过',
         备注: (body.text || '').slice(0, 2000),
         ...(body.fields || {}),
+        [dateKey]: dateValue, // 放最后：既写转换后的值，也防止 fields 里的同名键覆盖；用探测到的真实列名
       };
       feishuRecordId = await this.feishu.createRecord(binding, tableId, fields);
     } catch (e: any) {

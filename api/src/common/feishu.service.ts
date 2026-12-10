@@ -87,6 +87,30 @@ export class FeishuService {
     return (data.items || []).map((f: any) => String(f.field_name));
   }
 
+  /** 列出子表字段及飞书类型（type=5 为日期列），用于写记录时决定日期列写法。 */
+  async listFieldTypes(binding: any, tableId: string): Promise<Record<string, number>> {
+    const app = encodeURIComponent(binding.appToken);
+    const tbl = encodeURIComponent(tableId);
+    const data = await this.api(binding, `apps/${app}/tables/${tbl}/fields?page_size=100`);
+    const out: Record<string, number> = {};
+    for (const f of (data.items || [])) out[String(f.field_name)] = Number(f.type);
+    return out;
+  }
+
+  /**
+   * YYYY-MM-DD（或中文日期）→ 飞书日期列可写的时间戳。
+   * 飞书日期列只接受时间戳，写字符串会报 DatetimeFieldConvFail(1254064)。
+   * 北京时间当天 00:00 对应的 UTC 时间戳，与 normalizeRecord 读取时的 +8 换算配套。
+   * seconds=true 输出 10 位秒（老表），否则输出 13 位毫秒。
+   */
+  dateToTimestamp(date: string, seconds = false): number {
+    const m = String(date || '').trim().match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
+    if (!m) return NaN;
+    const y = Number(m[1]), mo = Number(m[2]), dd = Number(m[3]);
+    const ms = Date.UTC(y, mo - 1, dd) - 8 * 3600 * 1000;
+    return seconds ? Math.floor(ms / 1000) : ms;
+  }
+
   /** 读取子表记录（返回 fields 数组）。 */
   async listRecords(binding: any, tableId: string, pageSize = 100): Promise<any[]> {
     const app = encodeURIComponent(binding.appToken);
