@@ -102,6 +102,15 @@ export class ReconcileController {
       const tableId = await this.feishu.resolveLedgerTable(binding);
       ledgerFields = await this.feishu.listFields(binding, tableId);
     } catch { /* 台账读不到时降级：仅依赖后台 Skill 的格式要求 */ }
+    // 门店由系统注入：对账文本里往往没有门店名，让 AI 猜只会得到「未提供」或编造。
+    // 这里查当前选中门店名，作为硬约束塞进提示词，AI 只需照抄到 JSON 的门店字段。
+    let currentStoreName = '';
+    if (body.storeId && body.storeId !== 'all') {
+      try {
+        const [s] = await db.select().from(schema.stores).where(eq(schema.stores.id, body.storeId)).limit(1);
+        currentStoreName = String((s as any)?.name || '').trim();
+      } catch { /* 门店名读不到时不注入，交由写入层兜底 */ }
+    }
     if (ledgerFields.length) {
       const cols = ledgerFields.join('、');
       system += `\n\n【输出格式硬性要求（写入台账，必须严格遵守）】\n` +
@@ -110,6 +119,9 @@ export class ReconcileController {
         `- 「日期」必须从对账文本/图片里的真实业务日期提取，格式 YYYY-MM-DD，不要用今天，也不要留空。\n` +
         `- 金额只填数字（不带 ¥ 和千分位）；门店、核对结果按原文填写。\n` +
         `- JSON 必须是语法完整、可被解析的对象，不要有注释或多余文字。`;
+    }
+    if (currentStoreName) {
+      system += `\n\n【门店硬约束】本次对账的门店是「${currentStoreName}」。JSON 里的「门店」字段必须固定填写「${currentStoreName}」，不要从对账文本里猜测、不要改写、不要写「未提供」。门店由系统按当前选择自动提供，你只需原样填入。`;
     }
     // 与个人 Key 的全局策略一致：优先本人自带 Key，没配才用公司全局；地址/模型仍跟随全局。
     const allCfg = await db.select().from(schema.aiConfigs);
@@ -264,12 +276,16 @@ export class ReconcileController {
       // 秒/毫秒跟随现有记录写法（老表用 10 位秒），读不到样本时默认毫秒。
       let dateValue: any = body.date;
       let dateKey = '日期';
+      let storeKey = '门店';
+      let types: Record<string, number> = {};
       try {
-        const [types, sampleRows] = await Promise.all([
+        const [fieldTypes, sampleRows] = await Promise.all([
           this.feishu.listFieldTypes(binding, tableId),
           this.feishu.listRecords(binding, tableId, 1),
         ]);
+        types = fieldTypes;
         dateKey = ['日期', 'date', '对账日期', '开始日期'].find((k) => k in types) || '日期';
+        storeKey = ['门店', '门店名称', '店铺', '店名'].find((k) => k in types) || '门店';
         if (types[dateKey] === 5) {
           const sample = sampleRows[0]?.fields?.[dateKey];
           const ss = String(sample ?? '').trim();
@@ -278,12 +294,18 @@ export class ReconcileController {
           if (!Number.isNaN(ts)) dateValue = ts;
         }
       } catch { /* 探测失败则退回原字符串写法，不阻断保存 */ }
+      // 门店强制写「当前选中的门店」：清掉 AI 输出里可能并存的门店别名键，只写真实门店列。
+      // 飞书多选字段(type=4)要写数组，单选/文本写字符串。放展开之后，防止 AI 的「未提供」覆盖。
+      const storeLabel = store?.name || '全部门店';
+      const storeValue = types[storeKey] === 4 ? [storeLabel] : storeLabel;
+      const incoming: Record<string, any> = { ...(body.fields || {}) };
+      for (const alias of ['门店', '门店名称', '店铺', '店名', 'store']) if (alias !== storeKey) delete incoming[alias];
       const fields: Record<string, any> = {
-        门店: store?.name || '全部门店',
         总营业额: body.revenue || '',
         核对结果: body.result || '通过',
         备注: (body.text || '').slice(0, 2000),
-        ...(body.fields || {}),
+        ...incoming,
+        [storeKey]: storeValue,
         [dateKey]: dateValue, // 放最后：既写转换后的值，也防止 fields 里的同名键覆盖；用探测到的真实列名
       };
       feishuRecordId = await this.feishu.createRecord(binding, tableId, fields);

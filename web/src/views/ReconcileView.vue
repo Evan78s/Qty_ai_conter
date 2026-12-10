@@ -199,12 +199,21 @@ function extractFields(content: string): Record<string, any> | null {
 
 function fmtTime(ts: number) { return ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '—'; }
 
+// 飞书单元格可能是单选/多选「选择字段」：单选返回字符串，多选返回字符串数组，
+// 老表还可能是 [{text:'...'}] 富文本对象。统一摊平成可读文本，避免显示成 [object Object]。
+function flatValue(v: any): string {
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v).trim();
+  if (Array.isArray(v)) return v.map(flatValue).filter(Boolean).join('、');
+  if (typeof v === 'object') return flatValue((v as any).text ?? (v as any).name ?? (v as any).value ?? '');
+  return String(v).trim();
+}
 // 飞书原始字段对象：精确列名优先、包含兜底
 function pickField(r: any, names: string[]): string {
   const f = r.fields || {};
   const keys = Object.keys(f);
-  for (const n of names) { const k = keys.find((k) => k.trim() === n); if (k) return String(f[k] ?? '').trim(); }
-  for (const n of names) { const k = keys.find((k) => k.includes(n)); if (k) return String(f[k] ?? '').trim(); }
+  for (const n of names) { const k = keys.find((k) => k.trim() === n); if (k !== undefined) return flatValue(f[k]); }
+  for (const n of names) { const k = keys.find((k) => k.includes(n)); if (k !== undefined) return flatValue(f[k]); }
   return '';
 }
 function remoteDateOf(r: any): string {
@@ -219,10 +228,14 @@ function remoteStoreOf(r: any): string { return pickField(r, ['门店', '门店�
 const remoteRows = computed(() => [...remoteRecords.value].sort((a, b) => remoteDateOf(b).localeCompare(remoteDateOf(a))));
 // 列显示设置：全字段可选、按屏幕排版自动分配默认列数、用户勾选持久化
 const PREFERRED_COLS = ['实操总金额', '卡扣金额', '充值金额', '总营业额', '美团收款', '收款码收款', 'Pos收款', '总到店人数', '境外'];
+// 日期、门店已作为表格前两列固定展示，从可选列里排除，避免重复列与合计行把门店文本当数字累加
+const FIXED_COLS = ['日期', 'date', '对账日期', '开始日期', '门店', '门店名称', '店铺', '店名'];
 const cols = useTableColumns({
   storageKey: 'yyh.reconcile.columns.v1',
   records: remoteRows,
-  fieldsOf: (r: any) => Object.entries(r.fields || {}).map(([label, value]) => ({ label, value })),
+  fieldsOf: (r: any) => Object.entries(r.fields || {})
+    .filter(([label]) => !FIXED_COLS.includes(String(label).trim()))
+    .map(([label, value]) => ({ label, value: flatValue(value) })),
   preferred: PREFERRED_COLS,
 });
 function onToggle(c: string) { if (!cols.toggle(c)) ElMessage.warning(`最多显示 ${MAX_TABLE_COLUMNS} 列，请先隐藏一个字段再勾选新字段`); }
@@ -485,7 +498,12 @@ async function sendAgent() {
 
 async function saveReconcile() {
   if (!lastFields.value) return;
-  const f = lastFields.value as any;
+  const f: any = { ...(lastFields.value as any) };
+  // 门店以系统当前选中门店为准：对账文本里通常不含门店名，不让 AI 猜错或写「未提供」。
+  // 用台账真实门店列名写，并清掉可能同时存在的别名键，避免写进两列。
+  const storeCol = ledgerFields.value.find((c) => ['门店', '门店名称', '店铺', '店名'].includes(c)) || '门店';
+  for (const alias of ['门店', '门店名称', '店铺', '店名', 'store']) if (alias !== storeCol) delete f[alias];
+  f[storeCol] = storeName.value === '全部门店' ? '全部门店' : storeName.value;
   const revenue = f['总营业额'] ?? f['营业额'] ?? f['总营业额(元)'] ?? '';
   // 日期以 AI 识别出的业务日期为准；识别不到才用日期框（日期框在 AI 返回时已自动同步）
   const aiDate = dateFromFields(f);
