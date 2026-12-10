@@ -207,29 +207,25 @@
     <!-- 门店绑定弹窗 -->
     <el-dialog v-model="bindDialog" :title="bindForm.id ? '编辑门店绑定' : '绑定门店表格'" width="560px">
       <el-form label-position="top">
-        <el-form-item label="门店"><el-select v-model="bindForm.storeId" style="width:100%" :disabled="!!bindForm.id" @change="loadLedgerTables"><el-option v-for="s in storeList" :key="s.id" :label="s.name" :value="s.id" /></el-select></el-form-item>
+        <el-form-item label="门店"><el-select v-model="bindForm.storeId" style="width:100%" :disabled="!!bindForm.id" @change="onStoreChange"><el-option v-for="s in storeList" :key="s.id" :label="s.name" :value="s.id" /></el-select></el-form-item>
         <el-form-item label="多维表格 app_token"><el-input v-model="bindForm.appToken" placeholder="bascnxxx" /></el-form-item>
         <el-form-item label="表格链接（可选，便于跳转）"><el-input v-model="bindForm.baseUrl" placeholder="https://xxx.feishu.cn/base/..." /></el-form-item>
         <el-form-item label="使用凭证"><el-select v-model="bindForm.credentialId" style="width:100%" clearable placeholder="公司默认"><el-option v-for="c in credentials" :key="c.id" :label="c.appId" :value="c.id" /></el-select></el-form-item>
-        <el-form-item label="业务模块子表（各模块可单独选择、随时更换）">
+        <el-form-item label="业务模块子表（全部子表均从下拉菜单选取，可随时更换）">
           <div class="subtable-box">
             <div class="subtable-head">
-              <span class="mini-note">从该门店多维表格里拉取子表后逐个选；也可直接输入 table_id。留空则按名称自动匹配。</span>
-              <el-button size="small" text type="primary" :loading="loadingLedger" @click="loadLedgerTables">拉取子表</el-button>
+              <span class="mini-note">点「拉取子表」从该门店多维表格读取子表，再逐项下拉选择；新建绑定可先填 app_token 保存后再回来拉取。留空则按名称自动匹配。</span>
+              <el-button size="small" text type="primary" :loading="loadingLedger" @click="loadLedgerTables(true)">拉取子表</el-button>
             </div>
-            <div v-for="m in coreModules" :key="m.key" class="subtable-row">
+            <div v-for="m in subModules" :key="m.key" class="subtable-row">
               <div class="subtable-label"><b>{{ m.label }}</b><span>{{ m.desc }}</span></div>
               <el-select v-model="bindForm.tableIds[m.key]" style="width:100%" clearable filterable allow-create default-first-option
-                :loading="loadingLedger" @focus="loadLedgerTables" :placeholder="m.placeholder">
+                :loading="loadingLedger" @focus="loadLedgerTables()" :placeholder="m.placeholder">
                 <el-option v-for="t in ledgerTables" :key="t.tableId" :label="`${t.name}（${t.tableId}）`" :value="t.tableId" />
               </el-select>
             </div>
           </div>
         </el-form-item>
-        <el-divider content-position="left">其它子表 table_id（选填）</el-divider>
-        <div class="grid2">
-          <el-form-item v-for="k in tableKeys" :key="k" :label="tableLabel(k)"><el-input v-model="bindForm.tableIds[k]" size="small" placeholder="tblxxx" /></el-form-item>
-        </div>
       </el-form>
       <template #footer><el-button @click="bindDialog = false">取消</el-button><el-button type="primary" :loading="saving" @click="saveBinding">保存绑定</el-button></template>
     </el-dialog>
@@ -260,14 +256,20 @@ const metaForm = reactive<any>({ accessToken: '', accountId: '', businessId: '',
 const metaInfo = ref<any>(null);
 const metaSaving = ref(false); const metaTesting = ref(false); const metaTestResult = ref<any>(null);
 
-// 三个核心业务模块各自独立绑定子表，可单独选择/更换
-const coreModules = [
+// 全部业务子表统一用下拉选取（仍可手填 table_id 兜底：新建绑定尚未拉取子表时用）。
+// key 与后端 tableIds 的键一一对应，改动这里不会影响已有绑定数据。
+const subModules = [
   { key: 'performance', label: '门店周月汇总（周/月业绩）', desc: '看板周/月维度数据来源，按「类型」字段区分', placeholder: '默认自动匹配「门店周月汇总」' },
   { key: 'ledger', label: '每日对账录入', desc: '台账读取与写回', placeholder: '默认自动匹配「门店每日台账」' },
   { key: 'price', label: '门店档案 · 价目表', desc: '项目价目与售价', placeholder: '默认自动匹配「项目价目表」' },
+  { key: 'dsp', label: '投流洞察', desc: '境外投流数据', placeholder: '选择子表或输入 table_id' },
+  { key: 'kb', label: '客服知识库', desc: 'AI 客服问答知识', placeholder: '选择子表或输入 table_id' },
+  { key: 'replies', label: 'AI回复', desc: 'AI 生成的回复记录', placeholder: '选择子表或输入 table_id' },
+  { key: 'queue', label: '待人工接待', desc: '转人工的接待队列', placeholder: '选择子表或输入 table_id' },
+  { key: 'social', label: '自媒体', desc: '自媒体内容', placeholder: '选择子表或输入 table_id' },
+  { key: 'materials', label: '素材', desc: '图片/视频素材', placeholder: '选择子表或输入 table_id' },
+  { key: 'push', label: '推送配置', desc: '推送相关配置', placeholder: '选择子表或输入 table_id' },
 ];
-const tableKeys = ['dsp', 'kb', 'replies', 'queue', 'social', 'materials', 'push'];
-const tableLabel = (k: string) => ({ dsp: '投流洞察', kb: '客服知识库', replies: 'AI回复', queue: '待人工接待', social: '自媒体', materials: '素材', push: '推送配置' } as any)[k] || k;
 
 async function load() {
   loading.value = true;
@@ -333,8 +335,13 @@ const bindDialog = ref(false);
 const bindForm = reactive<any>({ id: '', storeId: '', appToken: '', baseUrl: '', credentialId: '', tableIds: {} });
 const ledgerTables = ref<{ tableId: string; name: string }[]>([]);
 const loadingLedger = ref(false);
-async function loadLedgerTables() {
-  if (!bindForm.storeId || loadingLedger.value || ledgerTables.value.length) return;
+function onStoreChange() {
+  // 换门店后旧子表列表作废，避免下拉里残留上一家门店的子表
+  ledgerTables.value = [];
+  loadLedgerTables();
+}
+async function loadLedgerTables(force = false) {
+  if (!bindForm.storeId || loadingLedger.value || (ledgerTables.value.length && !force)) return;
   loadingLedger.value = true;
   try {
     const data = await api.storeTables(bindForm.storeId);
