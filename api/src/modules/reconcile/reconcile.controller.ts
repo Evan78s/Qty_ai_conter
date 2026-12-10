@@ -149,9 +149,17 @@ export class ReconcileController {
           throw netErr;
         }
         lastText = await readAiText(res).catch(() => '');
-        // 关键自愈：当前模型在网关无路由（常见于场景绑的模型名在新网关下失效），
-        // 自动回退到管理员统一维护的全局模型重试一次，避免用户卡在 404。
+        // 关键自愈①：当前模型在网关无路由（场景绑的模型名在新网关下失效），回退到全局模型重试。
         if (!res.ok && canFallbackModel && !modelFellBack && isNoRouteModelError(res.status, lastText)) {
+          modelFellBack = true;
+          model = globalModel;
+          await new Promise((r) => setTimeout(r, 300));
+          continue;
+        }
+        // 关键自愈②：HTTP 200 但模型返回空内容——多模态场景常见（场景绑的模型名虽存在，但不支持
+        // 图片输入或网关对它的流式响应解析为空）。回退到全局模型重试一次，仍保留图片。
+        const parsedNow = parseAiResponse(lastText);
+        if (res.ok && !parsedNow.content && hasImages && canFallbackModel && !modelFellBack && attempt < maxAttempts - 1) {
           modelFellBack = true;
           model = globalModel;
           await new Promise((r) => setTimeout(r, 300));
@@ -185,7 +193,9 @@ export class ReconcileController {
       }
       const content = parsed.content || (looksLikeGarbage(raw)
         ? '（网关返回二进制/乱码内容，已尝试 gzip/zstd/deflate/brotli 自动解压；请换通用对话模型名或联系供应商核查该模型的响应格式）'
-        : '（模型未返回内容）');
+        : hasImages
+          ? `⚠️ 模型「${model}」没有返回内容（通常是该模型不支持图片，或网关对它的多模态响应解析为空）。系统已自动尝试改用全局模型仍失败。请到「AI 模型与密钥 → 对账核对场景」把模型清空跟随全局，或改绑一个确认支持图片识别的模型后重试；也可先把图片内容改成文字粘贴。`
+          : '（模型未返回内容，请重试或换一个模型）');
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
       return { ok: true, content, model };
     } catch (e: any) {

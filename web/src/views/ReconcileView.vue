@@ -33,6 +33,9 @@
             <div class="avatar">{{ m.role === 'user' ? '我' : 'AI' }}</div>
             <div class="bubble">
               <div class="role">{{ m.role === 'user' ? '你' : m.role === 'error' ? '系统提示' : '对账 Agent' }}</div>
+              <div v-if="m.images && m.images.length" class="msg-images">
+                <el-image v-for="(img, ii) in m.images" :key="ii" :src="img" :preview-src-list="m.images" fit="cover" class="msg-img" />
+              </div>
               <div class="content">{{ m.content }}</div>
               <div v-if="m.fields" class="field-chips">
                 <span v-for="(v, k) in m.fields" :key="k" class="chip flat">{{ k }}：{{ v }}</span>
@@ -142,7 +145,7 @@ import { useAppStore } from '../stores/app';
 import { useTableColumns, MAX_TABLE_COLUMNS, isToday } from '../composables';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
-interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; fields?: Record<string, any>; model?: string }
+interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; fields?: Record<string, any>; model?: string; images?: string[] }
 interface PendingImage { url: string; name: string }
 const MAX_CONVS = 100;
 const app = useAppStore();
@@ -412,7 +415,8 @@ async function sendAgent() {
   }
   input.value = '';
   const userText = text || '[图片] 请识别图中的对账信息';
-  messages.value.push({ role: 'user', content: userText });
+  // 图片和文本一起进对话气泡：消息对象带上图片 URL（内存态，不当次刷新后不再显示 base64）
+  messages.value.push({ role: 'user', content: userText, images: images.length ? [...images] : undefined });
   sending.value = true;
   scrollChat();
   // 没有当前会话时，先用首条消息建会话（自动命名），后续消息都落到该会话
@@ -443,8 +447,10 @@ async function sendAgent() {
     // 落库：用户消息 + AI 回复（错误也留痕）
     if (convId) {
       const last = messages.value[messages.value.length - 1];
+      // 图片 base64 太大，不落库；用标记记录数量，刷新后历史里仍能看到「当时发了 N 张图」
+      const storedUserText = images.length ? `${userText}\n[附带 ${images.length} 张图片]` : userText;
       await api.aiMessagesAppend(convId, [
-        { role: 'user', content: userText },
+        { role: 'user', content: storedUserText },
         { role: last.role === 'error' ? 'error' : 'assistant', content: last.content },
       ]).catch(() => {});
       await loadConversations();
@@ -551,6 +557,8 @@ async function runRollup() {
 .bubble { max-width: 82%; background: var(--green-l); border: 1px solid var(--line2); border-radius: 10px; padding: 9px 12px; }
 .msg.user .bubble { background: #f2f4f7; }
 .role { font-size: 11px; color: var(--ink2); margin-bottom: 4px; }
+.msg-images { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+.msg-img { width: 88px; height: 88px; border-radius: 6px; border: 1px solid var(--line2); cursor: zoom-in; }
 .content { font-size: 13px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; color: var(--ink); }
 .typing { font-size: 13px; color: var(--ink2); }
 .field-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

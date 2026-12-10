@@ -156,27 +156,44 @@ export function parseAiResponse(raw: string): { content: string; format: 'json' 
   const text = (raw || '').trim();
   if (!text || /<html[\s>]/i.test(text) || looksLikeGarbage(text)) return { content: '', format: 'text' };
 
+  // 推理模型（如 doubao-seed 思考版）会把正文放进 reasoning_content / reasoning / content 数组，
+  // 取正文时统一兼容，避免「明明返回了内容却显示模型未返回内容」。
+  const pickText = (v: any): string => {
+    if (typeof v === 'string') return v;
+    if (Array.isArray(v)) return v.map((p: any) => (typeof p === 'string' ? p : p?.text || '')).join('');
+    return '';
+  };
+
   // ① 标准 OpenAI JSON
   try {
     const data = JSON.parse(text);
     if (data && typeof data === 'object') {
-      const v = data?.choices?.[0]?.message?.content ?? data?.choices?.[0]?.text ?? data?.content ?? '';
-      return { content: typeof v === 'string' ? v : JSON.stringify(v), format: 'json' };
+      const ch = data?.choices?.[0];
+      const v = ch?.message?.content ?? ch?.text ?? data?.content;
+      const main = pickText(v);
+      // content 为空时退回 reasoning_content（思考模型的正文有时只在这里）
+      const fallback = pickText(ch?.message?.reasoning_content ?? ch?.delta?.reasoning_content ?? data?.reasoning_content);
+      const out = main || fallback;
+      return { content: out, format: 'json' };
     }
   } catch { /* 继续尝试其他格式 */ }
 
-  // ② SSE 流：逐行取 data: 里的 delta/message
+  // ② SSE 流：逐行取 data: 里的 delta/message，兼容 reasoning_content
   if (/^data:/m.test(text)) {
     let content = '';
+    let reasoning = '';
     for (const line of text.split(/\r?\n/)) {
       const m = line.match(/^data:\s*(.*)$/);
       if (!m || m[1] === '[DONE]') continue;
       try {
         const d = JSON.parse(m[1]);
-        content += d?.choices?.[0]?.delta?.content || d?.choices?.[0]?.message?.content || '';
+        const ch = d?.choices?.[0];
+        content += pickText(ch?.delta?.content ?? ch?.message?.content);
+        reasoning += pickText(ch?.delta?.reasoning_content ?? ch?.message?.reasoning_content);
       } catch { /* 忽略非 JSON 数据行 */ }
     }
     if (content) return { content, format: 'sse' };
+    if (reasoning) return { content: reasoning, format: 'sse' };
   }
 
   // ③ 纯文本：部分代码模型通道直接回生成内容（如「您好呀？」）

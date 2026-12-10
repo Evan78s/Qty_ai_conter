@@ -82,6 +82,9 @@
                 <span class="role">{{ m.role === 'user' ? '你' : m.role === 'error' ? '提示' : 'AI 助手' }}</span>
                 <button class="copy-one" title="复制这条" @click="copyText(m.content)">复制</button>
               </div>
+              <div v-if="m.images && m.images.length" class="msg-images">
+                <el-image v-for="(img, ii) in m.images" :key="ii" :src="img" :preview-src-list="m.images" fit="cover" class="msg-img" />
+              </div>
               <div class="content">{{ m.content }}</div>
             </div>
           </div>
@@ -131,7 +134,7 @@ import { useAppStore } from '../stores/app';
 import { isToday } from '../composables';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
-interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number }
+interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number; images?: string[] }
 interface PendingImage { url: string; name: string }
 
 const app = useAppStore();
@@ -357,7 +360,7 @@ async function send() {
       const created = await api.aiConversationCreate({ title, firstMessage: userText });
       currentId.value = created.id;
       localStorage.setItem(lastConvKey.value, created.id);
-      messages.value = [{ role: 'user', content: userText }];
+      messages.value = [{ role: 'user', content: userText, images: images.length ? [...images] : undefined }];
       await loadConversations();
     } catch (e: any) {
       input.value = text;
@@ -365,7 +368,7 @@ async function send() {
       return;
     }
   } else {
-    messages.value.push({ role: 'user', content: userText });
+    messages.value.push({ role: 'user', content: userText, images: images.length ? [...images] : undefined });
   }
 
   const convId = currentId.value;
@@ -457,6 +460,8 @@ onMounted(async () => {
 .msg.error .avatar { background: #c0392b; }
 .bubble { max-width: 78%; background: var(--green-l); border: 1px solid var(--line2); border-radius: 10px; padding: 9px 12px; }
 .msg.user .bubble { background: #f2f4f7; }
+.msg-images { display: flex; gap: 6px; flex-wrap: wrap; margin: 4px 0 8px; }
+.msg-img { width: 88px; height: 88px; border-radius: 6px; border: 1px solid var(--line2); cursor: zoom-in; }
 .msg.error .bubble { background: #fdf0ee; border-color: #f0c8c2; }
 .msg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 .role { font-size: 11px; color: var(--ink2); }
