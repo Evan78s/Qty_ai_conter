@@ -226,7 +226,7 @@ export class ReconcileController {
       const content = parsed.content || (looksLikeGarbage(raw)
         ? '（网关返回二进制/乱码内容，已尝试 gzip/zstd/deflate/brotli 自动解压；请换通用对话模型名或联系供应商核查该模型的响应格式）'
         : hasImages
-          ? `⚠️ 模型「${model}」没有返回内容（通常是该模型不支持图片，或网关对它的多模态响应解析为空）。系统已自动尝试改用全局模型仍失败。请到「AI 模型与密钥 → 对账核对场景」把模型清空跟随全局，或改绑一个确认支持图片识别的模型后重试；也可先把图片内容改成文字粘贴。`
+          ? `⚠️ 网关已响应，但没解析出正文（模型「${model}」本次带图请求返回空内容）。${modelFellBack ? '系统已尝试回退全局模型，同样为空。' : ''}注意：deepseek-v4.1-flash 这类模型本身支持看图，问题通常出在网关对该模型多模态流式响应的格式上，并非模型不支持图片。请到「AI 模型与密钥 → 对账核对场景」改绑一个带图稳定的视觉模型（如之前验证过的 doubao-seed-2.0-mini，或网关确认支持视觉的模型），保存后重试；也可先把图片内容改成文字粘贴。网关原始响应（前 160 字，便于排查）：${(looksLikeGarbage(raw) ? '[二进制/乱码]' : raw).slice(0, 160) || '[空]'}`
           : '（模型未返回内容，请重试或换一个模型）');
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
       return { ok: true, content, model, ledgerFields };
