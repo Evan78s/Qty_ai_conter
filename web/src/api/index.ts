@@ -131,14 +131,25 @@ async function raw(path: string, options: RequestInit = {}, retry = true): Promi
   }
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.headers as any || {}) };
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
-  // 浏览器网络层失败（Safari 显示 "Load failed"、Chrome 显示 "Failed to fetch"）不会走到 res.ok 判断，
-  // 原生错误会原样冒泡到页面。转成可操作的人话，并明确区分「网络断了」和「网关掐断」。
+  // 浏览器网络层失败（Safari 显示 "Load failed"、Chrome 显示 "Failed to fetch"）不会走到 res.ok 判断。
+  // 记录耗时并在报错里给出「掐断点」判断：卡在 60 秒几乎可确定是 Nginx 默认 proxy_read_timeout
+  // 没生效，而不是模型不支持图片或图片太多——让管理员一眼定位，不再反复猜。
+  const startedAt = Date.now();
   let res: Response;
   try {
     res = await fetch(`/api${path}`, { ...options, headers, credentials: 'include' });
   } catch (e: any) {
+    const elapsed = (Date.now() - startedAt) / 1000;
     const detail = String(e?.message || e || '').trim();
-    throw new Error(`网络连接中断或请求被服务器掐断${detail ? `（浏览器提示：${detail}）` : ''}。常见原因：①AI 响应太慢被网关超时掐断——请确认服务器站点配置 location /api/ 内已设 proxy_read_timeout 300s 并 reload nginx；②网络波动、切换 App/锁屏导致连接断开。已保存的数据不受影响，请重试；反复出现可换更快的模型或减少图片`);
+    let diagnosis: string;
+    if (elapsed >= 50 && elapsed <= 80) {
+      diagnosis = `本次请求耗时约 ${elapsed.toFixed(1)} 秒，正好卡在 60 秒——这几乎可以确定是服务器 Nginx 的 proxy_read_timeout 仍是默认 60s（300s 配置没生效，或改完没执行 nginx -t && systemctl reload nginx）。请到《网站目录部署-宝塔》文档的步骤，在站点配置的 location /api/ 块内确认 proxy_read_timeout 300s; proxy_send_timeout 300s; client_max_body_size 20m; 三项都在，再 reload 生效。深度思考模型（如 deepseek-v4.1-flash）带图时会先「沉默思考」很久，这段没有数据回流，最容易被 60s 掐断；换用响应快的视觉模型也能绕过`;
+    } else if (elapsed > 5) {
+      diagnosis = `本次请求耗时约 ${elapsed.toFixed(1)} 秒后被掐断，多半是 AI 响应太慢撞上了某一层网关超时（Nginx 300s 或上游 AI 网关自身的超时）。可换更快的视觉模型、减少图片或把图片改成文字粘贴`;
+    } else {
+      diagnosis = `请求在 ${elapsed.toFixed(1)} 秒内就失败，更像真实的网络波动、切换 App/锁屏导致连接断开，或请求体超过 Nginx 的 client_max_body_size（确认已设 20m）`;
+    }
+    throw new Error(`网络连接中断（浏览器提示：${detail || 'Load failed'}）。${diagnosis} 已保存的数据不受影响，可重试`);
   }
   if (res.status === 401 && retry && !path.includes('/auth/')) {
     const token = await refreshAccess();
