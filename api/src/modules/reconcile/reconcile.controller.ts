@@ -18,6 +18,35 @@ import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, lo
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
 
+/** AI 常用简称 → 真实列候选，写入前把字段对齐到各目标表的真实列（各表列名可能不同）。 */
+const FIELD_ALIASES: Record<string, string[]> = {
+  日期: ['日期', 'date', '对账日期', '对账日', '业务日期', '开始日期'],
+  门店: ['门店', '门店名称', '店铺', '店名', 'store'],
+  总营业额: ['总营业额', '营业额', '营收', '营业额合计', 'revenue'],
+  耗卡: ['耗卡', '耗卡金额', '卡扣', '卡扣金额', '卡扣合计', '耗卡合计'],
+  充值: ['充值', '充值金额', '充值合计', '充值收入'],
+  核对结果: ['核对结果', '结果', '核对状态', '对账结果'],
+  备注: ['备注', '说明', 'remark', 'note'],
+};
+
+/** 从字段里取业务日期（YYYY-MM-DD），支持中文/斜杠/时间戳。 */
+function extractDate(fields: Record<string, any>): string {
+  if (!fields) return '';
+  let raw: any = '';
+  for (const a of (FIELD_ALIASES['日期'] || [])) {
+    if (fields[a] !== undefined && fields[a] !== null && fields[a] !== '') { raw = fields[a]; break; }
+  }
+  if (!raw) {
+    for (const v of Object.values(fields)) {
+      if (typeof v === 'string' && /(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/.test(v)) { raw = v; break; }
+    }
+  }
+  const s = String(raw || '').trim();
+  if (!s || s === '未提供' || s === '未知') return '';
+  const m = s.match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
+  return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : '';
+}
+
 /** 对账：读取/写入飞书「门店每日台账」，并提供调用管理员配置 Skill 的 Agent 对话。 */
 @Controller('api/reconcile')
 @UseGuards(AuthGuard)
@@ -99,11 +128,15 @@ export class ReconcileController {
     let ledgerFields: string[] = [];
     try {
       const binding = await this.binding(body.storeId);
-      const tableId = await this.feishu.resolveLedgerTable(binding);
-      const types = await this.feishu.listFieldTypes(binding, tableId);
+      // 对账可能写入多张目标表：合并所有目标表的可写列并去重，让 AI 一次输出覆盖全部表。
+      const targetIds = await this.feishu.reconcileTargetTables(binding);
+      const allTypes: Record<string, number> = {};
+      for (const tid of targetIds) {
+        try { Object.assign(allTypes, await this.feishu.listFieldTypes(binding, tid)); } catch { /* 单表读不到不影响其它表 */ }
+      }
       // 只把"可写"列交给 AI：附件(17)/关联/公式/创建时间等列写文字会触发
       // AttachFieldConvFail(1254069) 等错误，且这些列本就不该由对账文本填充。
-      ledgerFields = Object.keys(types).filter((k) => this.feishu.isWritableFieldType(types[k]));
+      ledgerFields = Object.keys(allTypes).filter((k) => this.feishu.isWritableFieldType(allTypes[k]));
     } catch { /* 台账读不到时降级：仅依赖后台 Skill 的格式要求 */ }
     // 门店由系统注入：对账文本里往往没有门店名，让 AI 猜只会得到「未提供」或编造。
     // 这里查当前选中门店名，作为硬约束塞进提示词，AI 只需照抄到 JSON 的门店字段。
@@ -118,7 +151,9 @@ export class ReconcileController {
       const cols = ledgerFields.join('、');
       system += `\n\n【输出格式硬性要求（写入台账，必须严格遵守）】\n` +
         `回答末尾必须输出一个 \`\`\`json 代码块，键名严格使用台账实际列名：${cols}。\n` +
-        `- 只输出上面这些列名作为键；能识别到的字段全部输出，确实没有的写「未提供」，不要省略键、不要自造列名。\n` +
+        `- 这是【当前所选门店】绑定的表格字段；不同分店字段可能不同，务必只用上面这些列，不要套用其它门店的字段、不要自造列名。\n` +
+        `- 若下方管理员 Skill 明确指定了要统计/写入的字段，以 Skill 的字段要求为准，但仍须对齐到上面列出的真实列名。\n` +
+        `- 只输出上面这些列名作为键；能识别到的字段全部输出，确实没有的写「未提供」，不要省略键。\n` +
         `- 「日期」必须从对账文本/图片里的真实业务日期提取，格式 YYYY-MM-DD，不要用今天，也不要留空。\n` +
         `- 金额只填数字（不带 ¥ 和千分位）；门店、核对结果按原文填写。\n` +
         `- JSON 必须是语法完整、可被解析的对象，不要有注释或多余文字。`;
@@ -241,7 +276,54 @@ export class ReconcileController {
     }
   }
 
-  /** 确认保存：同时写本地 MySQL 与飞书「门店每日台账」。 */
+  /** 取当前门店名（用于门店列强制写入）。 */
+  private async storeName(storeId: string): Promise<string> {
+    if (!storeId) return '全部门店';
+    const [s] = await db.select().from(schema.stores).where(eq(schema.stores.id, storeId)).limit(1);
+    return (s as any)?.name || '全部门店';
+  }
+
+  /**
+   * 写入前预览：拼出每张目标表将要写入的 fields、对齐到的真实列、跳过的列。
+   * 供前端「反馈确认」展示——全自动纠错后先给用户看一眼，确认才真正写入。
+   */
+  @Post('preview')
+  @RequirePerm('reconcile', PERM.EDIT)
+  async preview(@Req() req: Request, @Body() body: {
+    storeId?: string; date: string; revenue?: string | number;
+    fields?: Record<string, any>; result?: string; text?: string;
+  }) {
+    const storeId = !body.storeId || body.storeId === 'all' ? '' : body.storeId;
+    const binding = await this.binding(storeId);
+    const targetIds = await this.feishu.reconcileTargetTables(binding);
+    const date = body.date || extractDate(body.fields || {});
+    const storeLabel = await this.storeName(storeId);
+    // 取子表名称映射，供"反馈确认"里显示可读的表名
+    let tableNameById: Record<string, string> = {};
+    try {
+      const tables = await this.feishu.listTables(binding);
+      tableNameById = Object.fromEntries(tables.map((t) => [t.tableId, t.name]));
+    } catch { /* 读不到表名就显示 tableId */ }
+    const plans: any[] = [];
+    for (const tid of targetIds) {
+      try {
+        const types = await this.feishu.listFieldTypes(binding, tid);
+        const p = this.feishu.prepareReconcileFields(body.fields || {}, types, date, storeLabel, FIELD_ALIASES);
+        // 补上固定列（总营业额/核对结果/备注）：仅当目标表确有该可写列时才覆盖
+        const extra: Record<string, any> = {};
+        if ('总营业额' in types && this.feishu.isWritableFieldType(types['总营业额']) && body.revenue) extra['总营业额'] = body.revenue;
+        if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = body.result || '通过';
+        if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && body.text) extra['备注'] = String(body.text).slice(0, 2000);
+        const fields = { ...p.fields, ...extra };
+        plans.push({ tableId: tid, tableName: tableNameById[tid] || '', ok: true, fields, matched: p.matched, skipped: p.skipped, dateKey: p.dateKey, storeKey: p.storeKey });
+      } catch (e: any) {
+        plans.push({ tableId: tid, tableName: tableNameById[tid] || '', ok: false, error: e?.message || '读取子表字段失败' });
+      }
+    }
+    return { ok: true, date, storeName: storeLabel, plans };
+  }
+
+  /** 确认保存：写本地 MySQL + 按预览方案写入全部目标表。 */
   @Post('sync')
   @RequirePerm('reconcile', PERM.EDIT)
   async sync(@Req() req: Request, @Body() body: {
@@ -266,63 +348,51 @@ export class ReconcileController {
       status: 'active', createdAt: Date.now(), updatedAt: Date.now(),
     });
 
-    let feishuRecordId = '';
+    const results: any[] = [];
     let syncError = '';
     try {
       const binding = await this.binding(storeId);
-      const tableId = await this.feishu.resolveLedgerTable(binding);
-      const [store] = storeId
-        ? await db.select().from(schema.stores).where(eq(schema.stores.id, storeId)).limit(1)
-        : [];
-      // 飞书「日期」列（field type=5）只接受毫秒时间戳，直接写 "2026-12-10" 会报
-      // DatetimeFieldConvFail(1254064)。先探测该列真实类型：文本列原样写、日期列转时间戳。
-      // 秒/毫秒跟随现有记录写法（老表用 10 位秒），读不到样本时默认毫秒。
-      let dateValue: any = body.date;
-      let dateKey = '日期';
-      let storeKey = '门店';
-      let types: Record<string, number> = {};
-      try {
-        const [fieldTypes, sampleRows] = await Promise.all([
-          this.feishu.listFieldTypes(binding, tableId),
-          this.feishu.listRecords(binding, tableId, 1),
-        ]);
-        types = fieldTypes;
-        dateKey = ['日期', 'date', '对账日期', '开始日期'].find((k) => k in types) || '日期';
-        storeKey = ['门店', '门店名称', '店铺', '店名'].find((k) => k in types) || '门店';
-        if (types[dateKey] === 5) {
-          const sample = sampleRows[0]?.fields?.[dateKey];
-          const ss = String(sample ?? '').trim();
-          const writeSeconds = typeof sample === 'number' && /^\d{10}$/.test(ss);
-          const ts = this.feishu.dateToTimestamp(body.date, writeSeconds);
-          if (!Number.isNaN(ts)) dateValue = ts;
+      const targetIds = await this.feishu.reconcileTargetTables(binding);
+      const storeLabel = await this.storeName(storeId);
+      for (const tid of targetIds) {
+        let recordId = '';
+        let error = '';
+        try {
+          const [types, sampleRows] = await Promise.all([
+            this.feishu.listFieldTypes(binding, tid),
+            this.feishu.listRecords(binding, tid, 1),
+          ]);
+          const p = this.feishu.prepareReconcileFields(body.fields || {}, types, body.date, storeLabel, FIELD_ALIASES);
+          // 日期列用现有记录的秒/毫秒写法（老表用 10 位秒），读不到样本默认毫秒
+          if (p.dateKey && types[p.dateKey] === 5) {
+            const sample = sampleRows[0]?.fields?.[p.dateKey];
+            const ss = String(sample ?? '').trim();
+            const writeSeconds = typeof sample === 'number' && /^\d{10}$/.test(ss);
+            const ts = this.feishu.dateToTimestamp(body.date, writeSeconds);
+            if (!Number.isNaN(ts)) p.fields[p.dateKey] = ts;
+          }
+          const extra: Record<string, any> = {};
+          if ('总营业额' in types && this.feishu.isWritableFieldType(types['总营业额']) && body.revenue) extra['总营业额'] = body.revenue;
+          if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = body.result || '通过';
+          if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && body.text) extra['备注'] = String(body.text).slice(0, 2000);
+          const fields = { ...p.fields, ...extra };
+          recordId = await this.feishu.createRecord(binding, tid, fields);
+        } catch (e: any) {
+          error = e?.message || '写入失败';
         }
-      } catch { /* 探测失败则退回原字符串写法，不阻断保存 */ }
-      // 门店强制写「当前选中的门店」：清掉 AI 输出里可能并存的门店别名键，只写真实门店列。
-      // 飞书多选字段(type=4)要写数组，单选/文本写字符串。放展开之后，防止 AI 的「未提供」覆盖。
-      const storeLabel = store?.name || '全部门店';
-      const storeValue = types[storeKey] === 4 ? [storeLabel] : storeLabel;
-      // 过滤不可写列：附件(17)/关联/公式/创建时间等列若被 AI 填了文字，
-      // 飞书会报 AttachFieldConvFail(1254069) 等转换错误，整条记录写入失败（本地已保存但飞书没写进去）。
-      const writable = this.feishu.filterWritableFields(body.fields || {}, types);
-      const incoming: Record<string, any> = { ...writable.fields };
-      for (const alias of ['门店', '门店名称', '店铺', '店名', 'store']) if (alias !== storeKey) delete incoming[alias];
-      const fields: Record<string, any> = {
-        总营业额: body.revenue || '',
-        核对结果: body.result || '通过',
-        备注: (body.text || '').slice(0, 2000),
-        ...incoming,
-        [storeKey]: storeValue,
-        [dateKey]: dateValue, // 放最后：既写转换后的值，也防止 fields 里的同名键覆盖；用探测到的真实列名
-      };
-      feishuRecordId = await this.feishu.createRecord(binding, tableId, fields);
+        results.push({ tableId: tid, ok: !!recordId, recordId, error });
+      }
+      if (results.some((r) => !r.ok)) {
+        syncError = results.filter((r) => !r.ok).map((r) => `${r.tableId}：${r.error}`).join('；');
+      }
     } catch (e: any) {
       syncError = e?.message || '飞书写入失败';
     }
-    payload.feishuRecordId = feishuRecordId;
+    payload.feishuResults = results;
     payload.syncError = syncError;
     await db.update(schema.bizRecords).set({ payload: JSON.stringify(payload) }).where(eq(schema.bizRecords.id, id));
     await this.audit.log('保存对账并同步飞书', 'reconcile', { userId: user.id, storeId, ip: req.ip }, syncError ? 'failed' : 'success', id);
-    return { ok: true, id, feishuRecordId, syncError };
+    return { ok: true, id, results, feishuRecordId: results.find((r) => r.ok)?.recordId || '', syncError };
   }
 
   /**

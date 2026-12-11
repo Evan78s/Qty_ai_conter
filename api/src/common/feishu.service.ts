@@ -125,6 +125,59 @@ export class FeishuService {
   }
 
   /**
+   * 把对账字段规整成某张目标表真正能写的 fields：
+   * ①别名→真实列；②剔除附件/公式等不可写列；③日期列转时间戳；④门店列强制写当前门店。
+   * 返回 fields 与诊断信息（对齐到哪些列、跳过了哪些列），供写入前的"反馈确认"展示。
+   */
+  prepareReconcileFields(
+    rawFields: Record<string, any>, types: Record<string, number>,
+    date: string, storeName: string,
+    aliases: Record<string, string[]>,
+  ): { fields: Record<string, any>; dateKey: string; storeKey: string; skipped: string[]; matched: string[] } {
+    const names = Object.keys(types);
+    const used = new Set<string>();
+    const fields: Record<string, any> = {};
+    const skipped: string[] = [];
+    const matched: string[] = [];
+    // ① 别名对齐：精确名优先，其次别名命中真实列
+    for (const [k, v] of Object.entries(rawFields || {})) {
+      if (v === undefined || v === null || v === '') continue;
+      let target = names.find((c) => c === k) || '';
+      if (!target) {
+        const cand = aliases[k] || [k];
+        target = cand.map((a) => names.find((c) => c === a)).find(Boolean) || '';
+      }
+      if (!target) { skipped.push(k); continue; }
+      if (!this.isWritableFieldType(types[target])) { skipped.push(k); continue; }
+      fields[target] = v;
+      used.add(target);
+      matched.push(k);
+    }
+    // ③ 日期列：日期列存在才写，且按真实列类型转戳
+    const dateKey = ['日期', 'date', '对账日期', '开始日期'].find((k) => k in types) || '';
+    if (dateKey && date) {
+      const dv = types[dateKey] === 5 ? this.dateToTimestamp(date) : date;
+      if (dv !== '' && !(typeof dv === 'number' && Number.isNaN(dv))) {
+        fields[dateKey] = dv;
+        used.add(dateKey);
+        if (!matched.includes('日期')) matched.push('日期');
+      }
+    }
+    // ④ 门店列：强制写当前门店，多选写数组，其余写字符串；清掉其它门店别名键
+    const storeKey = ['门店', '门店名称', '店铺', '店名'].find((k) => k in types) || '';
+    if (storeKey && storeName) {
+      for (const alias of ['门店', '门店名称', '店铺', '店名', 'store']) {
+        if (alias !== storeKey) delete fields[alias];
+      }
+      fields[storeKey] = types[storeKey] === 4 ? [storeName] : storeName;
+      used.add(storeKey);
+      if (!matched.includes('门店')) matched.push('门店');
+    }
+    void used; // 保留占位以便后续扩展（如重复列去重）
+    return { fields, dateKey, storeKey, skipped, matched };
+  }
+
+  /**
    * YYYY-MM-DD（或中文日期）→ 飞书日期列可写的时间戳。
    * 飞书日期列只接受时间戳，写字符串会报 DatetimeFieldConvFail(1254064)。
    * 北京时间当天 00:00 对应的 UTC 时间戳，与 normalizeRecord 读取时的 +8 换算配套。
@@ -212,6 +265,26 @@ export class FeishuService {
       if (hit) return hit.tableId;
     }
     throw new BadRequestException(`未找到「${label}」子表，请在「系统设置 → 门店表格绑定」中单独选择该模块的子表`);
+  }
+
+  /**
+   * 对账写入目标子表列表：后台「门店表格绑定」可多选设置（tableIds.reconcileTargets，逗号或 JSON 数组）。
+   * 未配置时回退到单张台账表，保证旧部署行为不变。
+   */
+  async reconcileTargetTables(binding: any): Promise<string[]> {
+    const ids = this.tableIds(binding) as any;
+    let picked: string[] = [];
+    const raw = ids.reconcileTargets;
+    if (Array.isArray(raw)) picked = raw.map((x) => String(x).trim()).filter(Boolean);
+    else if (typeof raw === 'string' && raw.trim()) {
+      try {
+        const arr = JSON.parse(raw);
+        picked = (Array.isArray(arr) ? arr : [raw]).map((x) => String(x).trim()).filter(Boolean);
+      } catch { picked = raw.split(/[,，]/).map((x) => x.trim()).filter(Boolean); }
+    }
+    if (!picked.length) picked = [await this.resolveLedgerTable(binding)];
+    // 去重、限制数量，避免误配导致写入过多表
+    return [...new Set(picked)].slice(0, 10);
   }
 
   /** 每日对账台账：兼容旧配置键 reconcile 与旧名称匹配。 */

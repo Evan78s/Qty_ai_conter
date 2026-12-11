@@ -224,6 +224,13 @@
                 <el-option v-for="t in ledgerTables" :key="t.tableId" :label="`${t.name}（${t.tableId}）`" :value="t.tableId" />
               </el-select>
             </div>
+            <div class="subtable-row" style="border-top:1px dashed var(--line2);padding-top:10px;margin-top:6px">
+              <div class="subtable-label"><b>对账写入目标表（可多选）</b><span>对账 Agent 完成后自动写入这些表；各表按自己的真实列自动分配字段。不选则默认写「每日对账录入」单表</span></div>
+              <el-select v-model="bindForm.tableIds.reconcileTargets" multiple style="width:100%" clearable filterable allow-create default-first-option
+                :loading="loadingLedger" @focus="loadLedgerTables()" placeholder="选择要写入的对账目标表（可多选）">
+                <el-option v-for="t in ledgerTables" :key="t.tableId" :label="`${t.name}（${t.tableId}）`" :value="t.tableId" />
+              </el-select>
+            </div>
           </div>
         </el-form-item>
       </el-form>

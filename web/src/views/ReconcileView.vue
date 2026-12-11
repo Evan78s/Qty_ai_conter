@@ -77,9 +77,35 @@
         <div v-if="lastFields" class="result-box">
           <b>Agent 识别字段</b>
           <div class="field-chips"><span v-for="(v, k) in lastFields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
-          <el-button type="primary" style="margin-top:12px" @click="saveReconcile">确认并写入台账</el-button>
+          <!-- 全自动纠错 + 反馈确认：写入前展示每张目标表将要写入的真实列，用户点头才写入 -->
+          <div class="write-plan">
+            <div class="wp-head">
+              <b>写入方案（已自动对齐列名 / 日期 / 门店）</b>
+              <el-button size="small" :loading="previewing" @click="runPreview">重新检查</el-button>
+            </div>
+            <div v-if="previewing" class="wp-tip">正在检查并自动纠错…</div>
+            <template v-else-if="writePlans.length">
+              <div v-for="(p, pi) in writePlans" :key="p.tableId" class="wp-table">
+                <div class="wp-table-h">
+                  <span class="wp-table-name">目标表 {{ pi + 1 }}：<b>{{ p.tableName || p.tableId }}</b></span>
+                  <span class="tag" :class="p.ok ? 'g' : 'r'">{{ p.ok ? (p.fields && Object.keys(p.fields).length ? '可写入' : '无匹配字段') : '读取失败' }}</span>
+                </div>
+                <div v-if="!p.ok" class="wp-err">⚠ {{ p.error }}</div>
+                <template v-else>
+                  <div class="wp-cols"><span v-for="(v, k) in p.fields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
+                  <div v-if="p.skipped && p.skipped.length" class="wp-skip">已自动跳过不可写/无对应列：{{ p.skipped.join('、') }}</div>
+                </template>
+              </div>
+              <div v-if="autoFixNote" class="wp-fix">🔧 {{ autoFixNote }}</div>
+            </template>
+            <div v-else class="wp-tip">识别到字段后会自动生成写入方案，请稍候…</div>
+            <el-button type="primary" style="margin-top:12px;width:100%" :loading="saving" :disabled="!writePlans.length" @click="saveReconcile">
+              确认写入 {{ writePlans.filter(p=>p.ok).length }} 张表并保存本地
+            </el-button>
+            <div class="wp-tip" style="margin-top:6px">确认前可核对上表；日期、门店以系统识别为准，附件/公式列不会写入。</div>
+          </div>
         </div>
-        <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后可一键写入飞书台账和本地记录。</div>
+        <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后系统自动生成写入方案，确认后写入两张飞书表并保存本地。</div>
         <el-divider content-position="left">周月汇总</el-divider>
         <div class="rollup-box">
           <div class="rollup-tip">把「门店每日台账」的逐日数据按门店汇总成周 / 月，覆盖写入「门店周月汇总」；重复执行不会翻倍。</div>
@@ -160,6 +186,11 @@ const input = ref('');
 const messages = ref<Msg[]>([]);
 const lastFields = ref<Record<string, any> | null>(null);
 const sending = ref(false);
+const saving = ref(false);
+// 全自动纠错 + 反馈确认：每张目标表的写入方案（写入前给用户核对）
+const writePlans = ref<any[]>([]);
+const previewing = ref(false);
+const autoFixNote = ref('');
 const chatBody = ref<HTMLElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const fileName = ref('');
@@ -282,6 +313,8 @@ async function newConversation() {
   localStorage.removeItem(lastConvKey.value);
   messages.value = [];
   lastFields.value = null;
+  writePlans.value = [];
+  autoFixNote.value = '';
   pendingImages.value = [];
   scrollChat();
 }
@@ -291,6 +324,8 @@ async function openConversation(id: string) {
   localStorage.setItem(lastConvKey.value, id);
   messages.value = [];
   lastFields.value = null;
+  writePlans.value = [];
+  autoFixNote.value = '';
   pendingImages.value = [];
   try {
     const data = await api.aiMessages(id);
@@ -303,6 +338,7 @@ async function openConversation(id: string) {
         lastFields.value = mapped;
         const aiDate = dateFromFields(mapped);
         if (aiDate) date.value = aiDate;
+        await runPreview(); // 回看历史也生成写入方案
         break;
       }
     }
@@ -403,6 +439,7 @@ async function onDrop(e: DragEvent) {
 }
 function clearChat() {
   messages.value = []; lastFields.value = null; pendingImages.value = [];
+  writePlans.value = []; autoFixNote.value = '';
 }
 
 // 新会话默认名：本地日期 + 从首条内容自动提取的关键词（纯图片用「图片对账」）。
@@ -471,6 +508,8 @@ async function sendAgent() {
       // 对账日期以 AI 从原始单据里识别出的业务日期为准，自动切换右侧日期框
       const aiDate = dateFromFields(fields);
       if (aiDate) date.value = aiDate;
+      // 全自动纠错：自动把字段对齐到各目标表真实列、转日期戳、剔除不可写列，生成写入方案供确认
+      await runPreview();
     }
     pendingImages.value = [];
     // 落库：用户消息 + AI 回复（错误也留痕）
@@ -496,8 +535,49 @@ async function sendAgent() {
   }
 }
 
+/** 全自动纠错：调后端 preview 把 AI 字段规整成各目标表的写入方案，供用户确认。 */
+async function runPreview() {
+  if (!lastFields.value) return;
+  previewing.value = true;
+  autoFixNote.value = '';
+  try {
+    const f: any = { ...(lastFields.value as any) };
+    const aiDate = dateFromFields(f);
+    const finalDate = aiDate || date.value;
+    if (aiDate && aiDate !== date.value) date.value = aiDate;
+    const res: any = await api.reconcilePreview({
+      storeId: app.currentStore,
+      date: finalDate,
+      revenue: f['总营业额'] ?? f['营业额'] ?? f['总营业额(元)'] ?? '',
+      fields: f,
+      result: f['核对结果'] || '通过',
+      text: messages.value.map((m) => m.content).join('\n').slice(0, 2000),
+    });
+    writePlans.value = Array.isArray(res?.plans) ? res.plans : [];
+    // 自动纠错说明：汇总被跳过的列，让用户知道系统做了什么
+    const skipped = [...new Set(writePlans.value.flatMap((p: any) => p.skipped || []))];
+    const fixed = [...new Set(writePlans.value.flatMap((p: any) => p.matched || []))];
+    const notes: string[] = [];
+    if (fixed.length) notes.push(`已自动对齐 ${fixed.length} 个字段到真实列名`);
+    if (skipped.length) notes.push(`跳过 ${skipped.length} 个无对应列/不可写字段（${skipped.slice(0, 4).join('、')}${skipped.length > 4 ? '…' : ''}）`);
+    notes.push('日期已按对账业务日期、门店已按当前选择自动填写');
+    autoFixNote.value = notes.join('；');
+  } catch (e: any) {
+    writePlans.value = [];
+    autoFixNote.value = `检查失败：${e?.message || e}`;
+  } finally { previewing.value = false; }
+}
+
 async function saveReconcile() {
   if (!lastFields.value) return;
+  const okCount = writePlans.value.filter((p: any) => p.ok).length;
+  try {
+    await ElMessageBox.confirm(
+      `将把本次对账结果写入 ${okCount} 张飞书表（列名/日期/门店已自动对齐，见上方方案），同时在本地留痕。确认无误？`,
+      '确认写入', { type: 'info', confirmButtonText: '确认写入', cancelButtonText: '再看看' },
+    );
+  } catch { return; }
+  saving.value = true;
   const f: any = { ...(lastFields.value as any) };
   // 门店以系统当前选中门店为准：对账文本里通常不含门店名，不让 AI 猜错或写「未提供」。
   // 用台账真实门店列名写，并清掉可能同时存在的别名键，避免写进两列。
@@ -519,11 +599,14 @@ async function saveReconcile() {
       text: messages.value.map((m) => `${m.role === 'user' ? '输入' : 'Agent'}：${m.content}`).join('\n').slice(0, 20000),
       hasImage: hasImage.value,
     });
-    if (res.syncError) ElMessage.warning(`本地已保存，但飞书写入失败：${res.syncError}`);
-    else ElMessage.success('已写入飞书台账并保存本地记录');
+    const results = Array.isArray(res?.results) ? res.results : [];
+    const okN = results.filter((r: any) => r.ok).length;
+    if (res.syncError) ElMessage.warning(`本地已保存；${okN}/${results.length || okCount} 张表写入成功，失败：${res.syncError}`);
+    else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录`);
     hasImage.value = false;
     await Promise.all([loadLocal(), loadRemote()]);
   } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
+  finally { saving.value = false; }
 }
 
 /** 预览：先看有多少周/月行会被覆盖或新增、识别到哪些列，再决定是否真写。 */
@@ -607,6 +690,16 @@ async function runRollup() {
 .err { color: #c45656; }
 .result-box { background: var(--green-l); border-radius: 8px; padding: 12px; font-size: 13px; color: var(--green-d); }
 .hint-box { background: #FAFBF9; border: 1px dashed var(--line); border-radius: 8px; padding: 16px; font-size: 12.5px; color: var(--ink2); line-height: 1.8; }
+.write-plan { margin-top: 12px; background: #fff; border: 1px solid var(--line2); border-radius: 8px; padding: 10px; }
+.wp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink); }
+.wp-tip { font-size: 11.5px; color: var(--ink2); line-height: 1.7; margin-top: 8px; }
+.wp-table { border-top: 1px dashed var(--line2); padding: 8px 0 2px; margin-top: 8px; }
+.wp-table-h { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+.wp-table-name { color: var(--ink2); }
+.wp-cols { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.wp-skip { font-size: 11px; color: var(--ink3); margin-top: 6px; line-height: 1.6; }
+.wp-err { font-size: 11.5px; color: #c45656; margin-top: 6px; }
+.wp-fix { font-size: 11.5px; color: var(--green-d); background: var(--green-l); border-radius: 6px; padding: 6px 8px; margin-top: 10px; line-height: 1.6; }
 .rollup-box { background: #FAFBF9; border: 1px solid var(--line2); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 .rollup-tip { font-size: 12px; color: var(--ink2); line-height: 1.7; }
 .col-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
