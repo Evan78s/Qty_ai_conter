@@ -191,6 +191,36 @@ export class FeishuService {
     return seconds ? Math.floor(ms / 1000) : ms;
   }
 
+  /**
+   * 飞书日期单元格（13 位毫秒 / 10 位秒时间戳 / 文本日期）→ YYYY-MM-DD（北京时间 UTC+8）。
+   * 用于「同一天已有记录则覆盖」的幂等判断，以及周月汇总读取日表日期。无效返回 ''。
+   */
+  dateCellToYMD(v: any): string {
+    if (v === undefined || v === null || v === '') return '';
+    if (typeof v === 'number' || /^\d{10,13}$/.test(String(v).trim())) {
+      const n = Number(v);
+      const ms = n < 1e11 ? n * 1000 : n; // 10 位按秒，13 位按毫秒
+      const d = new Date(ms + 8 * 3600 * 1000);
+      if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+    }
+    const m = String(v).trim().match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
+    return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : '';
+  }
+
+  /**
+   * 按日期列在目标表里找「同一天」的记录 id（幂等覆盖写入用）。
+   * 日期列值可能是毫秒/秒戳或文本，统一归一到 YYYY-MM-DD 比对。找不到返回 ''。
+   */
+  async findRecordIdByDate(binding: any, tableId: string, dateCol: string, ymd: string): Promise<string> {
+    if (!dateCol || !ymd) return '';
+    const rows = await this.listRecords(binding, tableId, 500);
+    for (const r of rows) {
+      const cell = r?.fields?.[dateCol];
+      if (this.dateCellToYMD(cell) === ymd) return String(r.record_id || '');
+    }
+    return '';
+  }
+
   /** 读取子表记录（返回 fields 数组）。 */
   async listRecords(binding: any, tableId: string, pageSize = 100): Promise<any[]> {
     const app = encodeURIComponent(binding.appToken);

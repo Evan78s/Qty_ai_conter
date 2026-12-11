@@ -108,7 +108,7 @@
         <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后系统自动生成写入方案，确认后写入两张飞书表并保存本地。</div>
         <el-divider content-position="left">周月汇总</el-divider>
         <div class="rollup-box">
-          <div class="rollup-tip">把「门店每日台账」的逐日数据按门店汇总成周 / 月，覆盖写入「门店周月汇总」；重复执行不会翻倍。</div>
+          <div class="rollup-tip">以「门店每日台账」为唯一事实源全量重算：周=ISO周(周一起)、月=自然月，营业天数按有记录天数算；整表对账——匹配到整行覆盖、新周期新增、日表已无的残留周期删除。重复执行结果一致，不会翻倍。</div>
           <el-button :loading="rolling" @click="previewRollup">预览重算</el-button>
           <el-button type="primary" :loading="rolling" @click="runRollup">重算并写入周月汇总</el-button>
         </div>
@@ -616,26 +616,34 @@ async function previewRollup() {
   try {
     const r = await api.reconcileRollup({ storeId: app.currentStore, preview: true });
     const cols = r.columns || {};
-    const colText = [cols.type && `类型=「${cols.type}」`, cols.date && `开始日期=「${cols.date}」`,
-      cols.metrics?.length ? `金额列=${cols.metrics.length} 个` : '金额列=未识别'].filter(Boolean).join('；');
+    const metricNames = (cols.metrics || []).map((m: any) => m.key).join('、');
+    const colText = [cols.period && `周期=「${cols.period}」`, cols.type && `类型=「${cols.type}」`,
+      cols.start && `开始日期=「${cols.start}」`, cols.end && `结束日期=「${cols.end}」`,
+      metricNames ? `统计列=${metricNames}` : '统计列=未识别'].filter(Boolean).join('；');
+    const rowLines = (r.rows || []).map((x: any) =>
+      `· ${x.period}（${x.type}）：${x.days} 天 / 营业额 ${x.revenue} / 人数 ${x.visit} → ${x.action}`).join('\n');
     await ElMessageBox.alert(
-      `台账 ${r.ledgerRows} 条 → 生成 ${r.toUpdate + r.toCreate} 行（覆盖 ${r.toUpdate} 行 / 新增 ${r.toCreate} 行）\n` +
+      `台账有效 ${r.ledgerRows} 条 → 生成 ${r.periods} 个周期（覆盖 ${r.toUpdate} / 新增 ${r.toCreate} / 删除残留 ${r.toDelete}）\n` +
       `识别列：${colText || '未识别'}\n` +
-      `目标子表：${r.tableId || '—'}\n\n` +
-      `覆盖口径：按「门店 + 类型 + 周期开始日期」定位，匹配到就整行覆盖，不涉及的行不动。`,
+      `目标子表：${r.tableId || '—'}\n` +
+      (rowLines ? `\n各周期复核：\n${rowLines}\n` : '\n') +
+      `口径：日表是唯一事实源，周=ISO周(周一起)、月=自然月；营业天数=有记录天数；日均=营业额÷天数、人均=营业额÷人数。\n` +
+      `整表对账：匹配到整行覆盖、新周期新增、日表已无的残留行删除。`,
       '重算预览', { confirmButtonText: '知道了', type: 'info' },
     );
   } catch (e: any) { ElMessage.error(e.message || '预览失败'); }
   finally { rolling.value = false; }
 }
 
-/** 真正写入：二次确认后覆盖周月汇总。 */
+/** 真正写入：二次确认后整表对账写入周月汇总。 */
 async function runRollup() {
   if (rolling.value) return;
   try {
     await ElMessageBox.confirm(
-      '将用「门店每日台账」逐日数据重算，覆盖写入「门店周月汇总」中对应周/月的行。\n' +
-      '同一行被覆盖时以台账数据为准；未匹配到的行不动。重复执行不会翻倍。\n\n' +
+      '将用「门店每日台账」逐日数据全量重算，整表对账写入「门店周月汇总」：\n' +
+      '· 周期按 ISO 周（周一起）/ 自然月从实际日期推导，只生成有日行的周期；\n' +
+      '· 匹配到的周期整行覆盖、新周期新增、日表已无的残留周期删除；\n' +
+      '· 日表是唯一事实源，数字有疑问请回日表核对，不要在汇总表直接改。\n\n' +
       '确定继续吗？',
       '确认重算并写入', { type: 'warning', confirmButtonText: '确认写入', cancelButtonText: '取消' },
     );
@@ -643,8 +651,13 @@ async function runRollup() {
   rolling.value = true;
   try {
     const r = await api.reconcileRollup({ storeId: app.currentStore });
-    if (r.failed) ElMessage.warning(`完成：覆盖 ${r.updated} 行、新增 ${r.created} 行、失败 ${r.failed} 行。${r.errors?.[0] || ''}`);
-    else ElMessage.success(`完成：覆盖 ${r.updated} 行、新增 ${r.created} 行（台账 ${r.ledgerRows} 条）`);
+    if (r.forbidden) {
+      ElMessage.error(`写入被拒(403)：机器人被移出或降权为协作者。待写数据已存本地，请管理员恢复机器人可编辑权限后重跑。${r.pendingFile ? `文件：${r.pendingFile}` : ''}`);
+    } else if (r.failed) {
+      ElMessage.warning(`完成：覆盖 ${r.updated} / 新增 ${r.created} / 删除 ${r.deleted} 行，失败 ${r.failed} 行。${r.errors?.[0] || ''}`);
+    } else {
+      ElMessage.success(`完成：覆盖 ${r.updated} / 新增 ${r.created} / 删除 ${r.deleted} 行（台账 ${r.ledgerRows} 条）`);
+    }
   } catch (e: any) { ElMessage.error(e.message || '重算写入失败'); }
   finally { rolling.value = false; }
 }

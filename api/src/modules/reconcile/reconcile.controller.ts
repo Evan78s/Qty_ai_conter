@@ -1,8 +1,10 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   Controller, Get, Post, Body, Query, Req, UseGuards, BadRequestException,
 } from '@nestjs/common';
 import { Request } from 'express';
-import { eq } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { db, schema } from '../../db';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { RequirePerm } from '../../common/decorators/require-perm.decorator';
@@ -323,7 +325,7 @@ export class ReconcileController {
     return { ok: true, date, storeName: storeLabel, plans };
   }
 
-  /** 确认保存：写本地 MySQL + 按预览方案写入全部目标表。 */
+  /** 确认保存：写本地 MySQL + 按预览方案写入全部目标表；同一日期覆盖而非叠加。 */
   @Post('sync')
   @RequirePerm('reconcile', PERM.EDIT)
   async sync(@Req() req: Request, @Body() body: {
@@ -333,6 +335,7 @@ export class ReconcileController {
     const user = (req as any).authUser as AuthUser;
     if (!body.date) throw new BadRequestException('请填写对账日期');
     const storeId = !body.storeId || body.storeId === 'all' ? '' : body.storeId;
+    const ymd = this.feishu.dateCellToYMD(body.date) || body.date;
     const payload: any = {
       date: body.date,
       revenue: body.revenue || '',
@@ -341,12 +344,31 @@ export class ReconcileController {
       text: (body.text || '').slice(0, 20000),
       hasImage: !!body.hasImage,
     };
-    const id = newId('rec');
-    await db.insert(schema.bizRecords).values({
-      id, tenantId: user.tenantId || '', storeId, bizType: 'reconcile',
-      title: `对账 ${body.date}`, payload: JSON.stringify(payload),
-      status: 'active', createdAt: Date.now(), updatedAt: Date.now(),
-    });
+    // 本地留痕幂等：同门店 + 同日期只留一条，重复确认覆盖旧记录，不堆叠。
+    let id = newId('rec');
+    try {
+      const dup = await db.select().from(schema.bizRecords)
+        .where(and(
+          eq(schema.bizRecords.bizType, 'reconcile'),
+          eq(schema.bizRecords.storeId, storeId),
+        )).limit(500);
+      const hit = dup.find((r: any) => {
+        try { return this.feishu.dateCellToYMD(JSON.parse(r.payload || '{}').date) === ymd; } catch { return false; }
+      });
+      if (hit) id = hit.id;
+    } catch { /* 查询失败则退回新增，不阻断保存 */ }
+    const existed = await db.select().from(schema.bizRecords).where(eq(schema.bizRecords.id, id)).limit(1);
+    if (existed.length) {
+      await db.update(schema.bizRecords)
+        .set({ title: `对账 ${body.date}`, payload: JSON.stringify(payload), updatedAt: Date.now() })
+        .where(eq(schema.bizRecords.id, id));
+    } else {
+      await db.insert(schema.bizRecords).values({
+        id, tenantId: user.tenantId || '', storeId, bizType: 'reconcile',
+        title: `对账 ${body.date}`, payload: JSON.stringify(payload),
+        status: 'active', createdAt: Date.now(), updatedAt: Date.now(),
+      });
+    }
 
     const results: any[] = [];
     let syncError = '';
@@ -356,16 +378,17 @@ export class ReconcileController {
       const storeLabel = await this.storeName(storeId);
       for (const tid of targetIds) {
         let recordId = '';
+        let action = '';
         let error = '';
         try {
           const [types, sampleRows] = await Promise.all([
             this.feishu.listFieldTypes(binding, tid),
-            this.feishu.listRecords(binding, tid, 1),
+            this.feishu.listRecords(binding, tid, 500),
           ]);
           const p = this.feishu.prepareReconcileFields(body.fields || {}, types, body.date, storeLabel, FIELD_ALIASES);
           // 日期列用现有记录的秒/毫秒写法（老表用 10 位秒），读不到样本默认毫秒
           if (p.dateKey && types[p.dateKey] === 5) {
-            const sample = sampleRows[0]?.fields?.[p.dateKey];
+            const sample = sampleRows.find((r: any) => r?.fields?.[p.dateKey] !== undefined)?.fields?.[p.dateKey];
             const ss = String(sample ?? '').trim();
             const writeSeconds = typeof sample === 'number' && /^\d{10}$/.test(ss);
             const ts = this.feishu.dateToTimestamp(body.date, writeSeconds);
@@ -376,11 +399,20 @@ export class ReconcileController {
           if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = body.result || '通过';
           if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && body.text) extra['备注'] = String(body.text).slice(0, 2000);
           const fields = { ...p.fields, ...extra };
-          recordId = await this.feishu.createRecord(binding, tid, fields);
+          // 幂等核心：同一日期覆盖原行，不新增。先按日期列找已存在记录。
+          const existId = await this.feishu.findRecordIdByDate(binding, tid, p.dateKey, ymd);
+          if (existId) {
+            await this.feishu.updateRecord(binding, tid, existId, fields);
+            recordId = existId;
+            action = 'updated';
+          } else {
+            recordId = await this.feishu.createRecord(binding, tid, fields);
+            action = 'created';
+          }
         } catch (e: any) {
           error = e?.message || '写入失败';
         }
-        results.push({ tableId: tid, ok: !!recordId, recordId, error });
+        results.push({ tableId: tid, ok: !!recordId || action === 'updated', recordId, action, error });
       }
       if (results.some((r) => !r.ok)) {
         syncError = results.filter((r) => !r.ok).map((r) => `${r.tableId}：${r.error}`).join('；');
@@ -396,9 +428,11 @@ export class ReconcileController {
   }
 
   /**
-   * 从「门店每日台账」逐日数据重算周/月汇总，覆盖写入「门店周月汇总」。
-   * 匹配键 = 门店 + 类型(周/月) + 周期开始日期；匹配到就更新（覆盖，不累加），匹配不到就新增。
-   * 因此重复执行结果一致，不会把数字翻倍。不改动汇总表里没有被台账覆盖到的行。
+   * 周月汇总重算（派生表整表对账）：日表是唯一事实源，每次从日表全量重算、整表覆盖。
+   * - 周期从日表实际日期推导（ISO 周 / 自然月），不预生成空周期；
+   * - 聚合：营业天数 = 命中行数，各合计列求和（金额 2 位、人数取整），日均 = 营业额 ÷ 天数，人均 = 营业额 ÷ 人数；
+   * - 写入按「周期」整表对账：新周期新增、已存在整条覆盖、日表已无的残留行删除；
+   * - 403（bot 被移出/降权协作者）不重试，待写数据落本地 JSON 待管理员处理后重跑。
    */
   @Post('rollup')
   @RequirePerm('reconcile', PERM.EDIT)
@@ -416,159 +450,221 @@ export class ReconcileController {
       this.feishu.listRecords(binding, summaryTable, 500),
     ]);
 
-    // 目标列名：只写汇总表里真实存在的列，别名精确优先、包含兜底
-    const pickCol = (aliases: string[]) => {
-      for (const a of aliases) { const hit = summaryFields.find((f) => f.trim() === a); if (hit) return hit; }
-      for (const a of aliases) { const hit = summaryFields.find((f) => f.includes(a)); if (hit) return hit; }
+    // 列名匹配：精确名优先、包含兜底；excludes 排除易混淆列（如「后台好评数」）
+    const pickCol = (fields: string[], aliases: string[], excludes: string[] = []): string => {
+      const pool = fields.filter((f) => !excludes.some((x) => f.includes(x)));
+      for (const a of aliases) { const hit = pool.find((f) => f.trim() === a); if (hit) return hit; }
+      for (const a of aliases) { const hit = pool.find((f) => f.includes(a)); if (hit) return hit; }
       return '';
     };
-    const colType = pickCol(['类型', '周期类型', '统计类型', '汇总类型']);
-    const colDate = pickCol(['开始日期', '日期', '周期开始', '开始']);
-    const colStore = pickCol(['门店', '门店名称', '店铺', '店名']);
-    if (!colType || !colDate) {
-      throw new BadRequestException(`「门店周月汇总」缺少必要列「类型 / 开始日期」，无法定位要覆盖的行。现有字段：${summaryFields.join('、') || '无'}`);
+    const num = (v: any): number => {
+      const n = Number(String(v ?? '').replace(/[,，¥\s]/g, ''));
+      return Number.isFinite(n) ? n : 0;
+    };
+    const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 100;
+
+    // 汇总表目标列（只写真列，缺失列跳过）
+    const colType = pickCol(summaryFields, ['类型', '周期类型', '统计类型', '汇总类型']);
+    const colStart = pickCol(summaryFields, ['开始日期', '周期开始', '开始']);
+    const colEnd = pickCol(summaryFields, ['结束日期', '周期结束', '结束']);
+    const colPeriod = pickCol(summaryFields, ['周期', '统计周期', '周期文本']);
+    const colStore = pickCol(summaryFields, ['门店', '门店名称', '店铺', '店名']);
+    if (!colType || !colStart) {
+      throw new BadRequestException(`「门店周月汇总」缺少必要列「类型 / 开始日期」，无法做整表对账。现有字段：${summaryFields.join('、') || '无'}`);
+    }
+    // 开始/结束日期写法跟随汇总表现有值：老表 10 位秒戳就写秒，否则写北京零点毫秒戳
+    const sampleStart = summaryRaw[0]?.fields?.[colStart];
+    const dateSeconds = typeof sampleStart === 'number' && /^\d{10}$/.test(String(sampleStart).trim());
+    const bjTs = (ymd: string): number => this.feishu.dateToTimestamp(ymd, dateSeconds);
+
+    // 指标定义：日表候选列 → 汇总候选列；金额 2 位、人数取整；天数/派生列单独算
+    const METRICS: { key: string; daily: string[]; summary: string[]; kind: 'money' | 'int'; excludes?: string[] }[] = [
+      { key: 'practical', daily: ['实操总金额', '实操金额', '实操'], summary: ['实操合计', '实操总金额合计'], kind: 'money' },
+      { key: 'card', daily: ['卡扣金额', '耗卡金额', '卡扣', '耗卡'], summary: ['卡扣合计', '耗卡合计'], kind: 'money' },
+      { key: 'revenue', daily: ['总营业额', '营业额', '营收'], summary: ['营业额合计', '总营业额合计'], kind: 'money' },
+      { key: 'recharge', daily: ['充值金额', '充值'], summary: ['充值合计', '充值金额合计'], kind: 'money' },
+      { key: 'visit', daily: ['总到店人数', '到店人数', '到店客数'], summary: ['到店人数合计', '总到店人数合计'], kind: 'int' },
+      { key: 'good', daily: ['好评总数', '好评数', '好评'], summary: ['好评合计', '好评总数合计'], kind: 'int', excludes: ['后台'] },
+      { key: 'overseas', daily: ['境外充值新增人数', '境外新增充值人数', '境外充值新增', '境外新增'], summary: ['境外充值新增人数合计', '境外新增充值人数合计'], kind: 'int' },
+      { key: 'meituan', daily: ['美团充值新增人数', '美团新增充值人数', '美团充值新增', '美团新增'], summary: ['美团充值新增人数合计', '美团新增充值人数合计'], kind: 'int' },
+      { key: 'renew', daily: ['老客续卡人数', '老客续卡', '续卡人数'], summary: ['老客续卡人数合计', '老客续卡合计'], kind: 'int' },
+      { key: 'elevator', daily: ['电梯新增充值', '电梯新增', '电梯充值'], summary: ['电梯新增充值合计', '电梯新增合计'], kind: 'int' },
+      { key: 'referral', daily: ['转介绍新增充值', '转介绍新增', '转介绍充值'], summary: ['转介绍新增充值合计', '转介绍新增合计'], kind: 'int' },
+      { key: 'days', daily: [], summary: ['营业天数', '记录天数', '天数'], kind: 'int' },
+      { key: 'avgRevenue', daily: [], summary: ['日均营业额', '平均日营业额'], kind: 'money' },
+      { key: 'avgSpend', daily: [], summary: ['人均消费', '人均消费金额'], kind: 'money' },
+    ];
+    const ledgerFields = Array.from(new Set(ledgerRaw.flatMap((r) => Object.keys(r.fields || {}))));
+    const metricPlan = METRICS.map((m) => ({
+      key: m.key, kind: m.kind,
+      dayCol: m.daily.length ? pickCol(ledgerFields, m.daily, m.excludes) : '',
+      sumCol: pickCol(summaryFields, m.summary, m.excludes),
+    })).filter((m) => !!m.sumCol); // 汇总表没有该列就不写，避免写错位置
+
+    // ISO 周：周一起点，跨年按 ISO 年；周期文本严格套用 {ISO年}年第{周数}周（{周一MM/DD}-{周日MM/DD}）
+    const isoWeek = (ymd: string) => {
+      const [y, mo, d] = ymd.split('-').map(Number);
+      const dt = new Date(Date.UTC(y, mo - 1, d));
+      const dow = dt.getUTCDay() || 7; // 周一=1…周日=7
+      const mon = new Date(dt); mon.setUTCDate(dt.getUTCDate() - (dow - 1));
+      const thu = new Date(mon); thu.setUTCDate(mon.getUTCDate() + 3);
+      const isoY = thu.getUTCFullYear();
+      const ys = new Date(Date.UTC(isoY, 0, 1));
+      const wk = Math.ceil(((thu.getTime() - ys.getTime()) / 86400000 + 1) / 7);
+      const sun = new Date(mon); sun.setUTCDate(mon.getUTCDate() + 6);
+      const mmdd = (x: Date) => `${String(x.getUTCMonth() + 1).padStart(2, '0')}/${String(x.getUTCDate()).padStart(2, '0')}`;
+      return { text: `${isoY}年第${wk}周（${mmdd(mon)}-${mmdd(sun)}）`, start: mon.toISOString().slice(0, 10), end: sun.toISOString().slice(0, 10) };
+    };
+    const monthPeriod = (ymd: string) => {
+      const [y, mo] = ymd.split('-').map(Number);
+      const last = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+      const p2 = (n: number) => String(n).padStart(2, '0');
+      return { text: `${y}年${mo}月`, start: `${y}-${p2(mo)}-01`, end: `${y}-${p2(mo)}-${p2(last)}` };
+    };
+
+    // 只取有有效日期的行，按北京时间归入所属周/月（从实际日期推导，不预生成空周期）
+    const dateCol = pickCol(ledgerFields, ['日期', 'date', '对账日期']);
+    const ledger = ledgerRaw
+      .map((r) => ({ f: r.fields || {}, ymd: this.feishu.dateCellToYMD(r?.fields?.[dateCol]) }))
+      .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.ymd));
+    type Bucket = { type: '周' | '月'; text: string; start: string; end: string; rows: any[] };
+    const buckets = new Map<string, Bucket>();
+    for (const row of ledger) {
+      for (const info of [
+        { type: '周' as const, ...isoWeek(row.ymd) },
+        { type: '月' as const, ...monthPeriod(row.ymd) },
+      ]) {
+        const key = `${info.type}|${info.start}`;
+        let b = buckets.get(key);
+        if (!b) { b = { type: info.type, text: info.text, start: info.start, end: info.end, rows: [] }; buckets.set(key, b); }
+        b.rows.push(row);
+      }
     }
 
-    // 门店名兜底：台账没写门店列时用绑定门店的名字
     let storeLabel = '全部门店';
     if (sid) {
       const [s] = await db.select().from(schema.stores).where(eq(schema.stores.id, sid)).limit(1);
       storeLabel = (s as any)?.name || sid;
     }
 
-    const METRICS: Record<string, string[]> = {
-      revenue: ['总营业额', '营业额合计', '营业额', '营收', '业绩'],
-      card: ['卡扣合计', '卡扣金额', '耗卡金额', '耗卡合计', '耗卡', '卡扣'],
-      recharge: ['充值金额', '充值合计', '充值总额', '充值收入'],
-      practical: ['实操总金额', '实操合计', '实操'],
-      visit: ['总到店人数', '到店人数', '到店客数', '到店'],
-      meituanPay: ['美团收款金额', '美团收款', '美团支付'],
-      codePay: ['收款码收款', '收款码金额', '收款码'],
-      posPay: ['Pos收款', 'POS收款', 'pos收款', 'POS机收款', '刷卡收款', 'POS'],
-      overseas: ['境外充值新增人数', '境外新增', '境外充值', '境外'],
-      good: ['好评合计', '好评数', '好评'],
-      renew: ['老客续卡人数', '老客续卡', '续卡人数', '续卡'],
-    };
-    // 每个指标在汇总表里对应的目标列（没有就跳过，不会写错列）
-    const metricCols = Object.entries(METRICS)
-      .map(([key, aliases]) => ({ key, aliases, col: pickCol(aliases) }))
-      .filter((m) => !!m.col);
-
-    const num = (v: any): number => {
-      const n = Number(String(v ?? '').replace(/[,，¥\s]/g, ''));
-      return Number.isFinite(n) ? n : 0;
-    };
-    const valueOf = (p: any, aliases: string[]): any => {
-      for (const a of aliases) { const v = p[a]; if (v !== undefined && v !== null && v !== '') return v; }
-      for (const a of aliases) {
-        const f = (p.fields || []).find((x: any) => String(x.label).trim().includes(a));
-        if (f && f.value !== '' && f.value !== undefined && f.value !== null) return f.value;
-      }
-      return '';
-    };
-    // 日期归一：毫秒/秒时间戳、文本日期都转成 YYYY-MM-DD（按北京时间 +8，与 normalizeRecord 一致）
-    const toDateStr = (v: any): string => {
-      if (v === undefined || v === null || v === '') return '';
-      if (typeof v === 'number' || /^\d{10,13}$/.test(String(v).trim())) {
-        const n = Number(v); const ms = n < 1e11 ? n * 1000 : n;
-        const d = new Date(ms + 8 * 3600 * 1000);
-        if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-      }
-      const m = String(v).trim().match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
-      return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : '';
-    };
-    const weekStart = (d: string): string => {
-      const [y, m, dd] = d.split('-').map(Number);
-      const day = new Date(Date.UTC(y, m - 1, dd)).getUTCDay();
-      const diff = (day + 6) % 7;
-      return new Date(Date.UTC(y, m - 1, dd - diff)).toISOString().slice(0, 10);
-    };
-    const monthStart = (d: string): string => `${d.slice(0, 7)}-01`;
-    const toTs = (d: string): number => {
-      const [y, m, dd] = d.split('-').map(Number);
-      return Date.UTC(y, m - 1, dd) - 8 * 3600 * 1000;
-    };
-    const normType = (v: any): string => {
-      const s = String(v ?? '').trim();
-      return s.includes('月') ? '月' : s.includes('周') ? '周' : s;
-    };
-
-    // 台账逐日 → 按 门店+周/月 分桶累加
-    const ledger = ledgerRaw.map((r) => this.feishu.normalizeRecord(r, 'ledger', sid));
-    const buckets = new Map<string, { store: string; type: string; start: string; sums: Record<string, number>; seen: Record<string, boolean> }>();
-    for (const row of ledger) {
-      const p = row.payload || {};
-      const d = toDateStr(p.date || p['日期'] || p['开始日期']);
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
-      const store = String(p['门店'] || p['门店名称'] || p['店铺'] || storeLabel).trim() || storeLabel;
-      for (const type of ['周', '月']) {
-        const start = type === '周' ? weekStart(d) : monthStart(d);
-        const key = `${store}|${type}|${start}`;
-        let b = buckets.get(key);
-        if (!b) { b = { store, type, start, sums: {}, seen: {} }; buckets.set(key, b); }
-        for (const m of metricCols) {
-          const raw = valueOf(p, m.aliases);
-          if (raw === '') continue;
-          b.sums[m.key] = (b.sums[m.key] || 0) + num(raw);
-          b.seen[m.key] = true;
-        }
+    // 现有汇总行建两套索引：按周期文本、按「类型|开始日期」，兼容脚本建表与系统建表两种口径
+    type SumMeta = { recordId: string; periodText: string; typeStart: string; isSummary: boolean };
+    const indexByPeriod = new Map<string, string>();
+    const indexByStart = new Map<string, string>();
+    const summaryMeta: SumMeta[] = [];
+    for (const r of summaryRaw) {
+      const f = r.fields || {};
+      const typeRaw = String(f[colType] ?? '').trim();
+      const type = typeRaw.includes('月') ? '月' : typeRaw.includes('周') ? '周' : '';
+      const startYmd = this.feishu.dateCellToYMD(f[colStart]);
+      const periodText = colPeriod ? String(f[colPeriod] ?? '').trim() : '';
+      const typeStart = type && startYmd ? `${type}|${startYmd}` : '';
+      const isSummary = !!(periodText || typeStart) && (!!type || /第\d+周|\d{4}年\d{1,2}月/.test(periodText));
+      const recordId = String(r.record_id || '');
+      summaryMeta.push({ recordId, periodText, typeStart, isSummary });
+      if (isSummary) {
+        if (periodText) indexByPeriod.set(periodText, recordId);
+        if (typeStart) indexByStart.set(typeStart, recordId);
       }
     }
 
-    // 汇总表已有行建索引：同键则覆盖，不重复新增
-    const summary = summaryRaw.map((r) => this.feishu.normalizeRecord(r, 'performance', sid));
-    const index = new Map<string, { recordId: string; rawType: string }>();
-    for (const r of summary) {
-      const p = r.payload || {};
-      const type = normType(p[colType]);
-      const d = toDateStr(p[colDate] || p.date);
-      const store = String(p[colStore] ?? '').trim();
-      if (!type || !d) continue;
-      index.set(`${store}|${type}|${d}`, { recordId: r.id, rawType: String(p[colType] ?? type) });
-    }
-    // 日期列写数字还是文本：跟汇总表现有值保持一致
-    const sampleDate = summaryRaw[0]?.fields?.[colDate];
-    const sampleDateStr = String(sampleDate ?? '');
-    const dateIsNumber = typeof sampleDate === 'number' || /^\d{10,13}$/.test(sampleDateStr);
-    const writeSeconds = /^\d{10}$/.test(sampleDateStr);
-
-    const writes = [...buckets.entries()].map(([key, b]) => {
-      const hit = index.get(key);
+    // 计算每个周期的写入 fields 与复核统计
+    const writes: { key: string; period: string; start: string; type: string; recordId: string; fields: Record<string, any>; stat: any }[] = [];
+    for (const b of buckets.values()) {
+      const rows = b.rows.filter((r) => r.ymd >= b.start && r.ymd <= b.end); // 闭区间
+      if (!rows.length) continue; // 无日行不出汇总行
       const fields: Record<string, any> = {};
-      if (colStore) fields[colStore] = b.store;
-      // 更新时保留原「类型」单元格写法（如单选选项原文），新增时写标准值
-      fields[colType] = hit?.rawType || b.type;
-      fields[colDate] = dateIsNumber ? (writeSeconds ? Math.floor(toTs(b.start) / 1000) : toTs(b.start)) : b.start;
-      for (const m of metricCols) {
-        if (b.seen[m.key] && m.col) fields[m.col] = Number((b.sums[m.key] || 0).toFixed(2));
+      if (colStore) fields[colStore] = storeLabel;
+      fields[colType] = b.type;
+      fields[colStart] = bjTs(b.start);
+      if (colEnd) fields[colEnd] = bjTs(b.end);
+      if (colPeriod) fields[colPeriod] = b.text;
+      const sums: Record<string, number> = {};
+      for (const m of metricPlan) {
+        if (m.key === 'days' || m.key === 'avgRevenue' || m.key === 'avgSpend') { sums[m.key] = 0; continue; }
+        let s = 0;
+        if (m.dayCol) for (const r of rows) s += num(r.f[m.dayCol]); // 空值按 0
+        sums[m.key] = m.kind === 'int' ? Math.round(s) : round2(s); // 金额 round 2 位、人数取整
       }
-      return { key, type: b.type, start: b.start, store: b.store, recordId: hit?.recordId || '', fields };
-    });
+      // 日均 = 营业额合计 ÷ 营业天数；人均 = 营业额合计 ÷ 到店人数合计（人数 0 记 0；不拿每日人均再平均）
+      sums.days = rows.length;
+      sums.avgRevenue = rows.length ? round2((sums.revenue || 0) / rows.length) : 0;
+      sums.avgSpend = (sums.visit || 0) > 0 ? round2((sums.revenue || 0) / sums.visit) : 0;
+      for (const m of metricPlan) fields[m.sumCol] = sums[m.key] || 0;
+      const recordId = (colPeriod ? indexByPeriod.get(b.text) : '') || indexByStart.get(`${b.type}|${b.start}`) || '';
+      writes.push({
+        key: `${b.type}|${b.start}`, period: b.text, start: b.start, type: b.type, recordId, fields,
+        stat: { period: b.text, type: b.type, start: b.start, days: rows.length, revenue: round2(sums.revenue || 0), visit: Math.round(sums.visit || 0) },
+      });
+    }
 
+    // 残留：汇总表里存在、但本轮日表已无对应周期的派生行 → 删除
+    const keepPeriods = new Set(writes.map((w) => w.period));
+    const keepStarts = new Set(writes.map((w) => `${w.type}|${w.start}`));
+    const toDelete = summaryMeta
+      .filter((r) => r.isSummary && !(r.periodText && keepPeriods.has(r.periodText)) && !(r.typeStart && keepStarts.has(r.typeStart)))
+      .map((r) => r.recordId);
+
+    const columns = {
+      period: colPeriod, type: colType, start: colStart, end: colEnd, store: colStore,
+      metrics: metricPlan.map((m) => ({ key: m.key, col: m.sumCol, kind: m.kind })),
+    };
     if (body.preview) {
       return {
         ok: true, preview: true,
-        ledgerRows: ledger.length, summaryRows: summary.length,
-        toUpdate: writes.filter((w) => w.recordId).length,
+        ledgerRows: ledger.length, periods: writes.length,
         toCreate: writes.filter((w) => !w.recordId).length,
-        columns: { type: colType, date: colDate, store: colStore, metrics: metricCols.map((m) => m.col) },
-        sample: writes.slice(0, 8), tableId: summaryTable,
+        toUpdate: writes.filter((w) => !!w.recordId).length,
+        toDelete: toDelete.length,
+        rows: writes.map((w) => ({ ...w.stat, action: w.recordId ? '覆盖' : '新增' })),
+        columns, tableId: summaryTable,
       };
     }
 
-    let created = 0, updated = 0, failed = 0;
+    // 整表对账写入；403 = bot 被移出/降权协作者，不重试、落本地 JSON
+    const pending: { action: string; recordId?: string; fields?: Record<string, any> }[] = [];
+    let created = 0, updated = 0, deleted = 0, failed = 0, forbidden = false;
     const errors: string[] = [];
+    const isForbidden = (msg: string) => /403|forbidden|permission|权限|协作者/i.test(msg);
+    const execute = async (fn: () => Promise<any>, action: string, recordId: string | undefined, fields: Record<string, any> | undefined) => {
+      try { await fn(); return true; }
+      catch (e: any) {
+        const msg = e?.message || String(e);
+        if (isForbidden(msg)) { forbidden = true; pending.push({ action, recordId, fields }); return false; }
+        failed++; errors.push(msg); return false;
+      }
+    };
     for (const w of writes) {
-      try {
-        if (w.recordId) { await this.feishu.updateRecord(binding, summaryTable, w.recordId, w.fields); updated++; }
-        else { await this.feishu.createRecord(binding, summaryTable, w.fields); created++; }
-      } catch (e: any) { failed++; errors.push(`${w.store} ${w.type} ${w.start}：${e?.message || '写入失败'}`); }
+      if (w.recordId) {
+        if (await execute(() => this.feishu.updateRecord(binding, summaryTable, w.recordId, w.fields), 'update', w.recordId, w.fields)) updated++;
+      } else {
+        if (await execute(() => this.feishu.createRecord(binding, summaryTable, w.fields), 'create', undefined, w.fields)) created++;
+      }
     }
-    await this.audit.log('重算并覆盖周月汇总', 'reconcile', { userId: user.id, storeId: sid, ip: req.ip }, failed ? 'failed' : 'success');
+    if (!forbidden) {
+      for (const rid of toDelete) {
+        if (await execute(() => this.feishu.deleteRecord(binding, summaryTable, rid), 'delete', rid, undefined)) deleted++;
+      }
+    }
+    let pendingFile = '';
+    if (forbidden) {
+      try {
+        const dir = path.resolve(process.cwd(), 'data');
+        fs.mkdirSync(dir, { recursive: true });
+        pendingFile = path.join(dir, `rollup_pending_${Date.now()}.json`);
+        fs.writeFileSync(pendingFile, JSON.stringify({ tableId: summaryTable, storeId: sid, createdAt: Date.now(), pending }, null, 2), { mode: 0o600 });
+      } catch (e: any) { errors.push(`待写数据落盘失败：${e?.message || e}`); }
+    }
+    await this.audit.log('重算并整表对账周月汇总', 'reconcile', { userId: user.id, storeId: sid, ip: req.ip }, (failed || forbidden) ? 'failed' : 'success');
     return {
-      ok: true, ledgerRows: ledger.length, total: writes.length,
-      created, updated, failed, errors, tableId: summaryTable,
-      columns: { type: colType, date: colDate, store: colStore, metrics: metricCols.map((m) => m.col) },
+      ok: !failed && !forbidden, forbidden, pendingFile,
+      ledgerRows: ledger.length, total: writes.length,
+      created, updated, deleted, failed, errors,
+      periodRows: writes.map((w) => w.stat),
+      tableId: summaryTable, columns,
+      hint: forbidden
+        ? '飞书写入返回 403（GET 正常说明是机器人被移出或降权为协作者，不是 token 失效）。系统已停止重试，待写数据已存本地 JSON；请管理员把机器人重新加为可编辑协作者后点「重算并写入」重跑，整表对账不会重复。'
+        : '',
     };
   }
 }
