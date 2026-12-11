@@ -98,6 +98,33 @@ export class FeishuService {
   }
 
   /**
+   * 不能用普通文本/数字直接写入的飞书字段类型：
+   * 17 附件、18 单向关联、19 双向关联、20 查找引用、21 公式、
+   * 22 创建时间、23 最后修改时间、1001 创建人、1002 最后修改人、1003 自动编号。
+   * 往这些列写字符串会触发 AttachFieldConvFail(1254069) 等转换错误。
+   */
+  isWritableFieldType(type: number): boolean {
+    return !([17, 18, 19, 20, 21, 22, 23, 1001, 1002, 1003] as number[]).includes(Number(type));
+  }
+
+  /**
+   * 按字段真实类型过滤出可写字段。types 为空/未知时保守保留，避免误伤。
+   * 返回 skipped 便于排查是哪些列被跳过。
+   */
+  filterWritableFields(
+    fields: Record<string, any>, types: Record<string, number>,
+  ): { fields: Record<string, any>; skipped: string[] } {
+    const out: Record<string, any> = {};
+    const skipped: string[] = [];
+    for (const [k, v] of Object.entries(fields || {})) {
+      const t = types?.[k];
+      if (t !== undefined && !this.isWritableFieldType(t)) { skipped.push(k); continue; }
+      out[k] = v;
+    }
+    return { fields: out, skipped };
+  }
+
+  /**
    * YYYY-MM-DD（或中文日期）→ 飞书日期列可写的时间戳。
    * 飞书日期列只接受时间戳，写字符串会报 DatetimeFieldConvFail(1254064)。
    * 北京时间当天 00:00 对应的 UTC 时间戳，与 normalizeRecord 读取时的 +8 换算配套。

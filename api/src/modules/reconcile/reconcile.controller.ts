@@ -100,7 +100,10 @@ export class ReconcileController {
     try {
       const binding = await this.binding(body.storeId);
       const tableId = await this.feishu.resolveLedgerTable(binding);
-      ledgerFields = await this.feishu.listFields(binding, tableId);
+      const types = await this.feishu.listFieldTypes(binding, tableId);
+      // 只把"可写"列交给 AI：附件(17)/关联/公式/创建时间等列写文字会触发
+      // AttachFieldConvFail(1254069) 等错误，且这些列本就不该由对账文本填充。
+      ledgerFields = Object.keys(types).filter((k) => this.feishu.isWritableFieldType(types[k]));
     } catch { /* 台账读不到时降级：仅依赖后台 Skill 的格式要求 */ }
     // 门店由系统注入：对账文本里往往没有门店名，让 AI 猜只会得到「未提供」或编造。
     // 这里查当前选中门店名，作为硬约束塞进提示词，AI 只需照抄到 JSON 的门店字段。
@@ -298,7 +301,10 @@ export class ReconcileController {
       // 飞书多选字段(type=4)要写数组，单选/文本写字符串。放展开之后，防止 AI 的「未提供」覆盖。
       const storeLabel = store?.name || '全部门店';
       const storeValue = types[storeKey] === 4 ? [storeLabel] : storeLabel;
-      const incoming: Record<string, any> = { ...(body.fields || {}) };
+      // 过滤不可写列：附件(17)/关联/公式/创建时间等列若被 AI 填了文字，
+      // 飞书会报 AttachFieldConvFail(1254069) 等转换错误，整条记录写入失败（本地已保存但飞书没写进去）。
+      const writable = this.feishu.filterWritableFields(body.fields || {}, types);
+      const incoming: Record<string, any> = { ...writable.fields };
       for (const alias of ['门店', '门店名称', '店铺', '店名', 'store']) if (alias !== storeKey) delete incoming[alias];
       const fields: Record<string, any> = {
         总营业额: body.revenue || '',
