@@ -210,11 +210,12 @@ const remoteRecords = ref<any[]>([]);
 const tableId = ref('');
 const remoteError = ref('');
 const loadingRemote = ref(false);
-// 台账排序口径：write=按最近写入/修改时间（Agent 刚写入的置顶，默认）；date=按业务日期倒序
-const rowSortKey = 'yyh.reconcile.rowSort.v1';
-const rowSort = ref<'write' | 'date'>((localStorage.getItem(rowSortKey) as 'write' | 'date') || 'write');
+// 台账排序口径：date=按业务日期倒序（默认，9日在8日上面）；write=按最近写入/修改时间。
+// v2 键：覆盖上一版误存的 write 偏好，确保升级后默认回到「日期优先」。
+const rowSortKey = 'yyh.reconcile.rowSort.v2';
+const rowSort = ref<'write' | 'date'>((localStorage.getItem(rowSortKey) as 'write' | 'date') || 'date');
 function toggleRowSort() {
-  rowSort.value = rowSort.value === 'write' ? 'date' : 'write';
+  rowSort.value = rowSort.value === 'date' ? 'write' : 'date';
   localStorage.setItem(rowSortKey, rowSort.value);
 }
 const rolling = ref(false);
@@ -258,26 +259,38 @@ function pickField(r: any, names: string[]): string {
   return '';
 }
 function remoteDateOf(r: any): string {
-  const raw = pickField(r, ['日期', '开始日期']);
-  if (!raw) return '—';
-  if (/^\d{10,13}$/.test(raw)) { const n = Number(raw); const ms = n < 1e11 ? n * 1000 : n; return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10); }
+  const raw = pickField(r, ['日期', '开始日期', '对账日期']);
+  if (!raw) return '';
+  // 飞书日期列返回毫秒戳（13 位）或秒戳（10 位），按北京时间换算成 YYYY-MM-DD。
+  if (/^\d{10,13}$/.test(raw)) {
+    const n = Number(raw); const ms = n < 1e11 ? n * 1000 : n;
+    const d = new Date(ms + 8 * 3600 * 1000);
+    return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+  }
   const m = raw.match(/(\d{4})[-/年.](\d{1,2})[-/月.](\d{1,2})/);
-  return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : raw.slice(0, 10);
+  return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : '';
 }
 function remoteStoreOf(r: any): string { return pickField(r, ['门店', '门店名称', '店铺']) || storeName.value; }
-// 排序口径：写入优先=按飞书最后写入/修改时间倒序（Agent 刚对账写入/覆盖的记录置顶，默认）；
-// 日期优先=按业务日期倒序（与业绩看板明细栏一致）。写入时间缺失的记录退回业务日期比较。
+// 排序口径（默认 date）：按业务日期倒序——12/09 在 12/08 上面，这是台账的自然顺序。
+// 同一天内再按写入时间倒序，让当天最新写入/覆盖的那条排前面。
+// write 口径：整体按写入时间倒序（可选，表头按钮切换）。
+// 无日期的记录永远沉底，绝不因为日期解析失败而插到前面或挡住正常记录。
 const remoteRows = computed(() => {
   const rows = [...remoteRecords.value];
-  if (rowSort.value === 'date') {
-    return rows.sort((a, b) => remoteDateOf(b).localeCompare(remoteDateOf(a)));
-  }
   const writeTime = (r: any) => Number(r.modifiedTime || r.createdTime || 0) || 0;
-  return rows.sort((a, b) => {
+  const byWrite = (a: any, b: any) => {
     const d = writeTime(b) - writeTime(a);
-    if (d) return d; // 写入时间不同：最近写入的在前
-    return remoteDateOf(b).localeCompare(remoteDateOf(a)); // 时间相同/缺失：按业务日期倒序兜底
-  });
+    return d || remoteDateOf(b).localeCompare(remoteDateOf(a));
+  };
+  const byDate = (a: any, b: any) => {
+    const da = remoteDateOf(a), db = remoteDateOf(b);
+    if (!da && !db) return writeTime(b) - writeTime(a); // 都无日期：按写入时间
+    if (!da) return 1;   // a 无日期 → 沉底
+    if (!db) return -1;  // b 无日期 → 沉底
+    if (da !== db) return db.localeCompare(da); // 日期倒序：新日期在前
+    return writeTime(b) - writeTime(a);          // 同日期：最新写入在前
+  };
+  return rows.sort(rowSort.value === 'date' ? byDate : byWrite);
 });
 // 列显示设置：全字段可选、按屏幕排版自动分配默认列数、用户勾选持久化
 const PREFERRED_COLS = ['实操总金额', '卡扣金额', '充值金额', '总营业额', '美团收款', '收款码收款', 'Pos收款', '总到店人数', '境外'];
