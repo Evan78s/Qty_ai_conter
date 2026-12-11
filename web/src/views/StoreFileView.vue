@@ -22,23 +22,38 @@
     <div v-if="!stores.length" style="padding:32px;text-align:center;color:var(--ink2)">暂无门店数据，点右上角「新增门店」添加。</div>
 
     <div class="card" style="margin-top:16px">
-      <div class="card-h"><h3>项目价目表 · {{ firstStoreName }}</h3><el-button v-if="canEdit" size="small" @click="openPrice('')"><el-icon><Plus /></el-icon>新增项目</el-button></div>
+      <div class="card-h"><h3>项目价目表 · {{ firstStoreName }}</h3>
+        <div class="col-actions">
+          <span class="page-desc">共 {{ prices.length }} 条 · 显示 {{ priceCols.visibleColumns.value.length }}/{{ priceCols.allColumns.value.length }} 字段（按表格实际列）</span>
+          <el-popover placement="bottom-end" :width="290" trigger="click">
+            <template #reference><el-button size="small"><el-icon><Tools /></el-icon>列设置</el-button></template>
+            <div class="col-panel">
+              <div class="col-panel-h"><b>显示字段</b><span>最多 9 列 · 加一先隐藏一</span></div>
+              <div class="col-ops">
+                <el-button link type="primary" size="small" @click="priceCols.selectAll()">全选</el-button>
+                <el-button link size="small" @click="priceCols.clearAll()">清空</el-button>
+                <el-button link size="small" @click="priceCols.resetAuto()">按排版推荐</el-button>
+              </div>
+              <div class="col-list">
+                <el-checkbox v-for="c in priceCols.allColumns.value" :key="c" :model-value="priceCols.selected.value.includes(c)" @change="onPriceToggle(c)">{{ c }}</el-checkbox>
+                <div v-if="!priceCols.allColumns.value.length" class="page-desc">暂无字段，点「读取飞书」拉取表格列</div>
+              </div>
+            </div>
+          </el-popover>
+          <el-button v-if="canEdit" size="small" type="primary" @click="openPrice('')"><el-icon><Plus /></el-icon>新增项目</el-button>
+        </div>
+      </div>
       <div class="card-b" style="padding:0">
-        <table style="width:100%;border-collapse:collapse;font-size:13px">
-          <thead><tr><th v-for="h in ['项目名称','类别','售价','耗卡价','时长','状态','操作']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead>
-          <tbody>
-            <tr v-for="p in prices" :key="p.id">
-              <td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{p.title}}</td>
-              <td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{p.payload?.category}}</td>
-              <td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{p.payload?.price}}</td>
-              <td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{p.payload?.cardPrice}}</td>
-              <td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{p.payload?.duration}}</td>
-              <td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag" :class="p.status==='active'?'g':'gray'">{{p.status==='active'?'在售':'下架'}}</span></td>
-              <td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-button size="small" text @click="openPrice(p)">编辑</el-button><el-button size="small" text type="danger" @click="removePrice(p)">删除</el-button></td>
-            </tr>
-          </tbody>
-        </table>
-        <div v-if="!prices.length" style="padding:24px;text-align:center;color:var(--ink2)">暂无价目项目，点「新增项目」添加。</div>
+        <div style="overflow-x:auto"><table class="price-table"><thead><tr>
+          <th v-for="c in priceCols.visibleColumns.value" :key="c">{{ c }}</th>
+          <th v-if="canEdit">操作</th>
+        </tr></thead><tbody>
+          <tr v-for="p in prices" :key="p.id">
+            <td v-for="c in priceCols.visibleColumns.value" :key="c" :class="priceCols.isMoney(c) ? 'num' : ''">{{ priceCols.valueOf(p, c) }}</td>
+            <td v-if="canEdit"><el-button size="small" text @click="openPrice(p)">编辑</el-button><el-button size="small" text type="danger" @click="removePrice(p)">删除</el-button></td>
+          </tr>
+          <tr v-if="!prices.length"><td :colspan="priceCols.visibleColumns.value.length + (canEdit ? 1 : 0)" style="text-align:center;padding:24px;color:var(--ink2)">暂无价目项目，点「新增项目」添加。</td></tr>
+        </tbody></table></div>
       </div>
     </div>
 
@@ -77,12 +92,59 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 import { ref, onMounted, computed } from 'vue';
 import { useAppStore } from '../stores/app';
-import { Plus } from '@element-plus/icons-vue';
+import { Plus, Tools } from '@element-plus/icons-vue';
+import { useTableColumns } from '../composables';
 
 const app = useAppStore();
 const canEdit = computed(() => app.can('system', 2));
 const stores = ref<any[]>([]);
 const prices = ref<any[]>([]);
+
+// 价目表列完全按飞书表格实际字段生成：normalizeRecord 已把每行真实列摊平成
+// payload.fields=[{label,value}]，同时把每列平铺到 payload[k]。优先用 fields（顺序即表列顺序），
+// 本地降级记录没有 fields 时再回退到旧的 category/price/cardPrice/duration 结构，保证兼容。
+function priceFieldsOf(p: any): { label: string; value: any }[] {
+  const pay = p?.payload || {};
+  const fields = p?.payload?.fields;
+  if (Array.isArray(fields) && fields.length) {
+    const out = [...fields];
+    // normalizeRecord 把「状态」归入 reserved 不放进 fields，但价目表的在售/下架是有意义的列，这里补回
+    if (!out.some((f: any) => f.label === '状态')) {
+      const statusVal = pay['状态'] ?? (p?.status === 'active' ? '在售' : p?.status === 'disabled' ? '下架' : '');
+      if (statusVal !== '' && statusVal !== undefined && statusVal !== null) out.push({ label: '状态', value: statusVal });
+    }
+    return out;
+  }
+  const fallback: { label: string; value: any }[] = [];
+  const known = ['项目名称', '类别', '售价', '耗卡价', '时长', '状态'];
+  for (const k of known) {
+    let v: any = '';
+    if (k === '项目名称') v = p?.title || pay['项目名称'] || pay.name || '';
+    else if (k === '售价') v = pay.price ?? pay['售价'] ?? '';
+    else if (k === '耗卡价') v = pay.cardPrice ?? pay['耗卡价'] ?? '';
+    else if (k === '状态') v = p?.status === 'active' ? '在售' : p?.status === 'disabled' ? '下架' : (pay['状态'] || '');
+    else v = pay[k] ?? '';
+    if (v !== '' && v !== undefined && v !== null) fallback.push({ label: k, value: v });
+  }
+  // 本地记录可能还有其它自定义列，一并带上（排除内部键）
+  for (const [k, v] of Object.entries(pay)) {
+    if (['date', 'fields', 'text', 'result', 'status', 'name', 'category', 'price', 'cardPrice', 'duration'].includes(k)) continue;
+    if (fallback.some((f) => f.label === k)) continue;
+    if (v !== '' && v !== undefined && v !== null) fallback.push({ label: k, value: v });
+  }
+  return fallback;
+}
+// 推荐顺序仅为兼容旧表，实际显示哪些列由飞书表格真实字段决定
+const priceCols = useTableColumns({
+  storageKey: 'yyh.storefile.price.columns.v1',
+  records: prices,
+  fieldsOf: priceFieldsOf,
+  preferred: ['项目名称', '类别', '售价', '耗卡价', '时长', '状态'],
+  moneyPattern: /价|金额|费|收款|卡扣|充值/,
+});
+function onPriceToggle(c: string) {
+  if (!priceCols.toggle(c)) ElMessage.warning('最多显示 9 列，请先隐藏一列');
+}
 const dialog = ref(false); const editing = ref(false); const saving = ref(false);
 const priceDialog = ref(false); const editingPrice = ref('');
 const form = ref<any>({ id: '', name: '', address: '', managerName: '', staffCount: 0 });
@@ -163,3 +225,16 @@ async function removePrice(p: any) {
   } catch (e: any) { ElMessage.error(e.message || '删除失败'); }
 }
 </script>
+<style scoped>
+.col-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.col-panel-h { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; margin-bottom: 6px; }
+.col-panel-h span { font-size: 11px; color: var(--ink2); }
+.col-ops { display: flex; gap: 4px; border-bottom: 1px solid var(--line2); padding-bottom: 6px; margin-bottom: 6px; }
+.col-list { max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.col-list .el-checkbox { margin-right: 0; height: 26px; }
+.price-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.price-table th { text-align: left; padding: 11px 12px; background: #FAFBF9; color: var(--ink2); font-weight: 600; white-space: nowrap; border-bottom: 1px solid var(--line2); }
+.price-table td { padding: 10px 12px; border-bottom: 1px solid var(--line2); white-space: nowrap; }
+.price-table tbody tr:hover { background: #FAFBF9; }
+.price-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+</style>

@@ -41,8 +41,10 @@ export function useTableColumns(opts: {
   records: Ref<any[]>;                      // 记录数据源
   fieldsOf: (r: any) => TableField[];       // 归一化出字段数组（兼容两种数据结构）
   preferred?: string[];                     // 核心字段，排在可选列表最前、autoFit 时优先显示
+  moneyPattern?: RegExp;                    // 金额列识别规则（可选，默认通用规则）
 }) {
-  const { storageKey, records, fieldsOf, preferred = [] } = opts;
+  const { storageKey, records, fieldsOf, preferred = [], moneyPattern } = opts;
+  const MONEY_RE = moneyPattern || /金额|收款|营业额|卡扣|充值|实操|消费|收入/;
 
   // 所有字段：核心字段优先（按 preferred 顺序），其余按数据首次出现顺序
   const allColumns = computed(() => {
@@ -103,7 +105,7 @@ export function useTableColumns(opts: {
   onBeforeUnmount(() => window.removeEventListener('resize', autoFit));
 
   const visibleColumns: ComputedRef<string[]> = computed(() => allColumns.value.filter((c) => selected.value.includes(c)));
-  function isMoney(col: string) { return /金额|收款|营业额|卡扣|充值|实操|消费|收入/.test(col) && !/人数|人次|客数/.test(col); }
+  function isMoney(col: string) { return MONEY_RE.test(col) && !/人数|人次|客数/.test(col); }
   function valueOf(r: any, col: string): string {
     const fs = fieldsOf(r);
     const f = fs.find((x) => String(x.label).trim() === col) || fs.find((x) => String(x.label).includes(col));
