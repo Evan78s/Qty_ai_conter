@@ -118,6 +118,9 @@
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>飞书「门店每日台账」记录</h3>
       <div class="col-actions">
         <span class="page-desc">{{ tableId ? 'table_id: ' + tableId : '未连接' }} · 共 {{ remoteRows.length }} 条 · 显示 {{ cols.visibleColumns.value.length }}/{{ cols.allColumns.value.length }} 字段</span>
+        <el-button size="small" :title="rowSort === 'write' ? '当前：最近写入的排最前（Agent 刚对账写入/覆盖的记录置顶）' : '当前：按台账业务日期从新到旧排列'" @click="toggleRowSort">
+          <el-icon><Sort /></el-icon>{{ rowSort === 'write' ? '写入优先' : '日期优先' }}
+        </el-button>
         <el-popover placement="bottom-end" :width="290" trigger="click">
           <template #reference><el-button size="small"><el-icon><Tools /></el-icon>列设置</el-button></template>
           <div class="col-panel">
@@ -207,6 +210,13 @@ const remoteRecords = ref<any[]>([]);
 const tableId = ref('');
 const remoteError = ref('');
 const loadingRemote = ref(false);
+// 台账排序口径：write=按最近写入/修改时间（Agent 刚写入的置顶，默认）；date=按业务日期倒序
+const rowSortKey = 'yyh.reconcile.rowSort.v1';
+const rowSort = ref<'write' | 'date'>((localStorage.getItem(rowSortKey) as 'write' | 'date') || 'write');
+function toggleRowSort() {
+  rowSort.value = rowSort.value === 'write' ? 'date' : 'write';
+  localStorage.setItem(rowSortKey, rowSort.value);
+}
 const rolling = ref(false);
 const reconcilePrompts = ['总营业额 18620，耗卡 6340，充值 9800，请核对', '请帮我检查这段对账文本有没有异常', '把识别结果整理成台账字段'];
 /** 只有包含台账字段的 JSON 才视为「可写回台账」，避免普通回答被误识别。 */
@@ -255,8 +265,20 @@ function remoteDateOf(r: any): string {
   return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : raw.slice(0, 10);
 }
 function remoteStoreOf(r: any): string { return pickField(r, ['门店', '门店名称', '店铺']) || storeName.value; }
-// 按日期倒序（与业绩看板明细栏一致）
-const remoteRows = computed(() => [...remoteRecords.value].sort((a, b) => remoteDateOf(b).localeCompare(remoteDateOf(a))));
+// 排序口径：写入优先=按飞书最后写入/修改时间倒序（Agent 刚对账写入/覆盖的记录置顶，默认）；
+// 日期优先=按业务日期倒序（与业绩看板明细栏一致）。写入时间缺失的记录退回业务日期比较。
+const remoteRows = computed(() => {
+  const rows = [...remoteRecords.value];
+  if (rowSort.value === 'date') {
+    return rows.sort((a, b) => remoteDateOf(b).localeCompare(remoteDateOf(a)));
+  }
+  const writeTime = (r: any) => Number(r.modifiedTime || r.createdTime || 0) || 0;
+  return rows.sort((a, b) => {
+    const d = writeTime(b) - writeTime(a);
+    if (d) return d; // 写入时间不同：最近写入的在前
+    return remoteDateOf(b).localeCompare(remoteDateOf(a)); // 时间相同/缺失：按业务日期倒序兜底
+  });
+});
 // 列显示设置：全字段可选、按屏幕排版自动分配默认列数、用户勾选持久化
 const PREFERRED_COLS = ['实操总金额', '卡扣金额', '充值金额', '总营业额', '美团收款', '收款码收款', 'Pos收款', '总到店人数', '境外'];
 // 日期、门店已作为表格前两列固定展示，从可选列里排除，避免重复列与合计行把门店文本当数字累加

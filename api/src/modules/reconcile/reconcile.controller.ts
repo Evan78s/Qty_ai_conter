@@ -94,7 +94,14 @@ export class ReconcileController {
       ok: true,
       appToken: binding.appToken,
       tableId,
-      records: items.map((r: any) => ({ recordId: r.record_id, fields: r.fields || {} })),
+      // 保留飞书记录的写入/修改时间（毫秒戳）：前端据此把 Agent 刚写入/覆盖的记录置顶。
+      // 飞书 list records 返回字符串毫秒戳，统一转成数字，缺失置 0。
+      records: items.map((r: any) => ({
+        recordId: r.record_id,
+        fields: r.fields || {},
+        createdTime: Number(r.created_time || 0) || 0,
+        modifiedTime: Number(r.last_modified_time || 0) || 0,
+      })),
     };
   }
 
