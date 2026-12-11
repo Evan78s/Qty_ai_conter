@@ -196,13 +196,18 @@ export class ReconcileController {
     try {
       // 与 AI 助手一致：网络抖动 / 5xx 自动重试一次，响应兼容 JSON / SSE / 纯文本。
       // 有图片时重试仍保留图片、不降级——多模态网关普遍要求标准 system role，降级会丢图。
-      // 新增：场景模型报「no route for model」时，自动改用全局模型重试一次。
+      // 关键修复（v2.8.34）：Aiporto 等网关对「带图 + 流式(stream:true)」的桥接会返回 HTTP 200 但空 body，
+      // 此时换模型往往也一样空（网关侧问题），必须再试一次非流式(stream:false)——走网关另一条解析路径，
+      // 实测能拿到标准 JSON。每一次尝试的结果写入 trace，最终报错一并带出，一次定位不再靠猜。
       let res: any = null;
       let lastText = '';
       let netRetried = false;
-      const maxAttempts = 3;
+      let useStream = true;
+      let triedNonStream = false;
+      const trace: string[] = [];
+      const maxAttempts = 5;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const degrade = attempt === maxAttempts - 1 && !hasImages && !modelFellBack;
+        const degrade = attempt === maxAttempts - 1 && !hasImages && !modelFellBack && useStream;
         try {
           res = await fetch(url, {
             method: 'POST',
@@ -210,7 +215,7 @@ export class ReconcileController {
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
             body: JSON.stringify({
               model,
-              stream: true,
+              stream: useStream,
               messages: hasImages
                 ? buildVisionMessages(system, baseMessages as any, images, false)
                 : buildChatMessages(system, baseMessages as any, degrade),
@@ -222,27 +227,53 @@ export class ReconcileController {
           // 网络层瞬时失败（fetch failed / ECONNRESET）第一次自动重试；软超时不重试（否则更久）。
           if (!netRetried && !isAiTimeout(netErr)) {
             netRetried = true;
+            trace.push(`${model} / ${useStream ? '流式' : '非流式'}：网络抖动，重试一次`);
             await new Promise((r) => setTimeout(r, 600));
             continue;
           }
           throw netErr;
         }
         lastText = await readAiText(res).catch(() => '');
-        // 关键自愈①：当前模型在网关无路由（场景绑的模型名在新网关下失效），回退到全局模型重试。
+        const parsedNow = parseAiResponse(lastText);
+        trace.push(`${model} / ${useStream ? '流式' : '非流式'}：HTTP ${res.status}，正文 ${parsedNow.content.length} 字，原始 ${lastText.length} 字节`);
+        // 自愈①：当前模型在网关无路由（场景绑的模型名在新网关下失效），回退到全局模型重试。
         if (!res.ok && canFallbackModel && !modelFellBack && isNoRouteModelError(res.status, lastText)) {
           modelFellBack = true;
           model = globalModel;
+          trace.push(`该模型在当前网关无路由，已回退全局模型 ${globalModel}`);
           await new Promise((r) => setTimeout(r, 300));
           continue;
         }
-        // 关键自愈②：HTTP 200 但模型返回空内容——多模态场景常见（场景绑的模型名虽存在，但不支持
-        // 图片输入或网关对它的流式响应解析为空）。回退到全局模型重试一次，仍保留图片。
-        const parsedNow = parseAiResponse(lastText);
-        if (res.ok && !parsedNow.content && hasImages && canFallbackModel && !modelFellBack && attempt < maxAttempts - 1) {
-          modelFellBack = true;
-          model = globalModel;
-          await new Promise((r) => setTimeout(r, 300));
-          continue;
+        // 自愈②：HTTP 200 但正文为空 —— 分层兜底（带图是重灾区）
+        if (res.ok && !parsedNow.content) {
+          if (hasImages && useStream) {
+            // 先换全局模型流式（场景单独绑的模型可能带图不稳）
+            if (canFallbackModel && !modelFellBack) {
+              modelFellBack = true;
+              model = globalModel;
+              trace.push('流式返回空内容，已改全局模型重试');
+              await new Promise((r) => setTimeout(r, 300));
+              continue;
+            }
+            // 再试非流式：网关对流式桥接出问题时，这条路径通常能拿到标准 JSON
+            if (!triedNonStream) {
+              triedNonStream = true;
+              useStream = false;
+              trace.push('流式始终空内容，改用非流式(stream:false)重试');
+              await new Promise((r) => setTimeout(r, 300));
+              continue;
+            }
+          }
+          // 无图也试一次非流式（部分网关流式支持差）
+          if (!hasImages && useStream && !triedNonStream) {
+            triedNonStream = true;
+            useStream = false;
+            trace.push('流式空内容，改用非流式重试');
+            await new Promise((r) => setTimeout(r, 300));
+            continue;
+          }
+          // 流式、非流式都已试过仍空：再试只是空转，直接落到报错
+          if (!useStream) break;
         }
         if (res.ok || res.status < 500 || res.status > 504) break;
         // 5xx 上游抖动：重试一次（兼容降级）
@@ -272,9 +303,12 @@ export class ReconcileController {
       }
       const content = parsed.content || (looksLikeGarbage(raw)
         ? '（网关返回二进制/乱码内容，已尝试 gzip/zstd/deflate/brotli 自动解压；请换通用对话模型名或联系供应商核查该模型的响应格式）'
-        : hasImages
-          ? `⚠️ 网关已响应，但没解析出正文（模型「${model}」本次带图请求返回空内容）。${modelFellBack ? '系统已尝试回退全局模型，同样为空。' : ''}注意：deepseek-v4.1-flash 这类模型本身支持看图，问题通常出在网关对该模型多模态流式响应的格式上，并非模型不支持图片。请到「AI 模型与密钥 → 对账核对场景」改绑一个带图稳定的视觉模型（如之前验证过的 doubao-seed-2.0-mini，或网关确认支持视觉的模型），保存后重试；也可先把图片内容改成文字粘贴。网关原始响应（前 160 字，便于排查）：${(looksLikeGarbage(raw) ? '[二进制/乱码]' : raw).slice(0, 160) || '[空]'}`
-          : '（模型未返回内容，请重试或换一个模型）');
+        : `⚠️ 网关返回成功但正文为空。系统已自动逐级尝试（流式→全局模型→非流式），仍未能解析出内容：\n${trace.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}\n` +
+          (hasImages
+            ? `这通常不是「模型不支持图片」，而是当前网关对「带图 + 流式」的桥接返回了空响应——换模型也常一样空。\n` +
+              `建议按顺序试：①把对账图片内容改成文字粘贴（最稳、最快）；②到「AI 模型与密钥 → 对账核对场景」把模型清空跟随全局，或改绑网关实际支持视觉且带图稳定的模型；③若换模型仍空，联系网关运营方核查带图多模态通道。`
+            : `请重试，或到「AI 模型与密钥」换一个通用对话模型名。`) +
+          `\n网关原始响应（前 160 字）：${(looksLikeGarbage(raw) ? '[二进制/乱码]' : raw).slice(0, 160) || '[空]'}`);
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
       return { ok: true, content, model, ledgerFields };
     } catch (e: any) {
