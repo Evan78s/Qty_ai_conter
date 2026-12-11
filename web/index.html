@@ -20,7 +20,23 @@
     // 注册 Service Worker（仅生产/https 或 localhost；演示模式跳过以免干扰本地调试）
     if ('serviceWorker' in navigator && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
       window.addEventListener('load', function () {
-        navigator.serviceWorker.register('/sw.js').catch(function () {});
+        // 记录加载时是否已被旧 SW 控制：用于区分"首次安装"与"升级接管"。
+        var hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.register('/sw.js').then(function (reg) {
+          // 每次打开页面主动检查 sw.js 是否更新，保证一键升级后前端能换新版。
+          if (reg.update) reg.update();
+        }).catch(function () {});
+
+        // 新 SW 接管（说明前端已升级）时自动刷新一次，让新代码立即生效。
+        // 仅当此前已被旧 SW 控制时才刷新；5 秒内不重复，防止循环。
+        var lastReload = 0;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (!hadController) return;
+          var now = Date.now();
+          if (now - lastReload < 5000) return;
+          lastReload = now;
+          location.reload();
+        });
       });
     }
   </script>

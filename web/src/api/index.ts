@@ -1,4 +1,5 @@
 /** API 封装：access token 存内存，refresh 走 HttpOnly Cookie 自动续期。 */
+import { APP_VERSION } from '../version';
 let accessToken: string | null = null;
 export const setAccessToken = (t: string | null) => { accessToken = t; };
 export const getAccessToken = () => accessToken;
@@ -149,7 +150,7 @@ async function raw(path: string, options: RequestInit = {}, retry = true): Promi
     } else {
       diagnosis = `请求在 ${elapsed.toFixed(1)} 秒内就失败，更像真实的网络波动、切换 App/锁屏导致连接断开，或请求体超过 Nginx 的 client_max_body_size（确认已设 20m）`;
     }
-    throw new Error(`网络连接中断（浏览器提示：${detail || 'Load failed'}）。${diagnosis} 已保存的数据不受影响，可重试`);
+    throw new Error(`[当前前端版本 ${APP_VERSION}] 网络连接中断（浏览器提示：${detail || 'Load failed'}）。${diagnosis} 已保存的数据不受影响，可重试`);
   }
   if (res.status === 401 && retry && !path.includes('/auth/')) {
     const token = await refreshAccess();
@@ -158,7 +159,7 @@ async function raw(path: string, options: RequestInit = {}, retry = true): Promi
     throw new Error('登录已过期');
   }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 504) throw new Error('服务器网关超时（504）：AI 这次响应太慢，被网关掐断。请重试；若反复出现，确认服务器 Nginx 的 proxy_read_timeout 已设为 300s，或到「AI 模型与密钥」换响应更快的模型、把图片改为文字粘贴。你已保存的数据不受影响');
+  if (res.status === 504) throw new Error(`[前端版本 ${APP_VERSION}] 服务器网关超时（504）：AI 这次响应太慢，被网关掐断。请重试；若反复出现，确认服务器 Nginx 的 proxy_read_timeout 已设为 300s，或到「AI 模型与密钥」换响应更快的模型、把图片改为文字粘贴。你已保存的数据不受影响`);
   if (!res.ok) throw new Error(data.message || `请求失败(${res.status})`);
   // 飞书故障降级：后端用响应头标注数据来自只读快照，挂到结果上供看板状态栏显示，不改变数据形状。
   const offline = res.headers.get('X-Data-Offline');
