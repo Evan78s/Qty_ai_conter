@@ -15,6 +15,7 @@
         <button class="btn-login" @click="submit" :disabled="loading">{{ loading ? '登录中…' : '登 录' }}</button>
         <div v-if="DEMO" class="demo-banner">本地演示模式 · 账号已预填，直接点「登录」即可进入（无需后端/数据库）</div>
         <div v-else class="login-tip">由总管理员分配账号 · 首次登录需修改密码</div>
+        <div class="forgot-link"><router-link to="/forgot-password">忘记密码？</router-link></div>
       </div>
     </div>
   </div>
@@ -37,3 +38,8 @@ async function submit() {
   finally { loading.value = false; }
 }
 </script>
+<style scoped>
+.forgot-link { margin-top: 12px; text-align: center; font-size: 13px; }
+.forgot-link a { color: var(--green); text-decoration: none; }
+.forgot-link a:hover { text-decoration: underline; }
+</style>

@@ -151,6 +151,102 @@ export class SettingsService {
     return { ok: true };
   }
 
+  /* ---------- 找回密码：邮件 / 短信通道凭证 ---------- */
+  /** 读取配置：密钥只回掩码，避免明文出库。 */
+  async getRecoveryConfig(user: any, ctx: AuditCtx) {
+    await this.requirePlatform(user);
+    const row = (await db.select().from(schema.platformSettings).limit(1))[0] as any;
+    let mail: any = {};
+    let sms: any = {};
+    try { if (row?.mailConfigEnc) mail = JSON.parse(decryptSafe(row.mailConfigEnc)); } catch { /* ignore */ }
+    try { if (row?.smsConfigEnc) sms = JSON.parse(decryptSafe(row.smsConfigEnc)); } catch { /* ignore */ }
+    return {
+      ok: true,
+      mail: {
+        host: mail.host || '', port: mail.port || 587, secure: !!mail.secure,
+        user: mail.user || '', passMasked: mail.pass ? maskSecret(mail.pass) : '',
+        from: mail.from || '', fromName: mail.fromName || '', configured: !!(mail.host && mail.user && mail.pass),
+      },
+      sms: {
+        accessKeyId: sms.accessKeyId || '', accessKeySecretMasked: sms.accessKeySecret ? maskSecret(sms.accessKeySecret) : '',
+        signName: sms.signName || '', templateCode: sms.templateCode || '', regionId: sms.regionId || 'cn-hangzhou',
+        configured: !!(sms.accessKeyId && sms.accessKeySecret && sms.signName && sms.templateCode),
+      },
+    };
+  }
+
+  /**
+   * 保存配置：敏感字段（授权码 / AccessKeySecret）留空表示沿用旧值，前端不回传明文。
+   * 传 __CLEAR__ 可显式清空。
+   */
+  async saveRecoveryConfig(body: any, user: any, ctx: AuditCtx) {
+    await this.requirePlatform(user);
+    const row = (await db.select().from(schema.platformSettings).limit(1))[0] as any;
+    let oldMail: any = {};
+    let oldSms: any = {};
+    try { if (row?.mailConfigEnc) oldMail = JSON.parse(decryptSafe(row.mailConfigEnc)); } catch { /* ignore */ }
+    try { if (row?.smsConfigEnc) oldSms = JSON.parse(decryptSafe(row.smsConfigEnc)); } catch { /* ignore */ }
+
+    const m = body.mail || {};
+    const s = body.sms || {};
+    const keep = (provided: any, oldVal: any) => {
+      if (provided === '__CLEAR__') return '';
+      if (typeof provided === 'string' && provided.length > 0) return provided;
+      return oldVal || '';
+    };
+    const mail = {
+      host: m.host !== undefined ? String(m.host).trim() : (oldMail.host || ''),
+      port: m.port !== undefined ? Number(m.port) : (oldMail.port || 587),
+      secure: m.secure !== undefined ? !!m.secure : !!oldMail.secure,
+      user: m.user !== undefined ? String(m.user).trim() : (oldMail.user || ''),
+      pass: keep(m.pass, oldMail.pass),
+      from: m.from !== undefined ? String(m.from).trim() : (oldMail.from || ''),
+      fromName: m.fromName !== undefined ? String(m.fromName).trim() : (oldMail.fromName || ''),
+    };
+    const sms = {
+      accessKeyId: s.accessKeyId !== undefined ? String(s.accessKeyId).trim() : (oldSms.accessKeyId || ''),
+      accessKeySecret: keep(s.accessKeySecret, oldSms.accessKeySecret),
+      signName: s.signName !== undefined ? String(s.signName).trim() : (oldSms.signName || ''),
+      templateCode: s.templateCode !== undefined ? String(s.templateCode).trim() : (oldSms.templateCode || ''),
+      regionId: s.regionId !== undefined ? String(s.regionId).trim() : (oldSms.regionId || 'cn-hangzhou'),
+    };
+    const patch: any = {
+      mailConfigEnc: encrypt(JSON.stringify(mail)),
+      smsConfigEnc: encrypt(JSON.stringify(sms)),
+      updatedAt: Date.now(),
+    };
+    if (row) await db.update(schema.platformSettings).set(patch).where(eq(schema.platformSettings.id, row.id));
+    else await db.insert(schema.platformSettings).values({ id: newId('set'), ...patch, createdAt: Date.now() } as any);
+    await this.audit.log('update_recovery_config', 'system', ctx, 'success');
+    return { ok: true };
+  }
+
+  /** 测试邮件连通性：授权码留空时沿用已保存的值。 */
+  async testRecoveryMail(body: any, user: any, ctx: AuditCtx) {
+    await this.requirePlatform(user);
+    const row = (await db.select().from(schema.platformSettings).limit(1))[0] as any;
+    let old: any = {};
+    try { if (row?.mailConfigEnc) old = JSON.parse(decryptSafe(row.mailConfigEnc)); } catch { /* ignore */ }
+    const m = body?.mail || {};
+    const cfg = {
+      host: m.host !== undefined ? String(m.host).trim() : (old.host || ''),
+      port: m.port !== undefined ? Number(m.port) : (old.port || 587),
+      secure: m.secure !== undefined ? !!m.secure : !!old.secure,
+      user: m.user !== undefined ? String(m.user).trim() : (old.user || ''),
+      pass: (typeof m.pass === 'string' && m.pass.length > 0) ? m.pass : (old.pass || ''),
+      from: m.from || old.from || '', fromName: m.fromName || old.fromName || '',
+    };
+    const { verifyMailConfig } = await import('../../common/message-sender');
+    try {
+      await verifyMailConfig(cfg as any);
+      await this.audit.log('test_recovery_mail', 'system', ctx, 'success');
+      return { ok: true, message: '邮件通道连接成功' };
+    } catch (e: any) {
+      await this.audit.log('test_recovery_mail', 'system', ctx, 'fail');
+      throw new (await import('@nestjs/common')).BadRequestException(`连接失败：${e?.message || e}`);
+    }
+  }
+
   /* ---------- 数据库状态 ---------- */
   async dbStatus() {
     const cfg = getDbConfig();
@@ -167,7 +263,7 @@ export class SettingsService {
       config: cfg ? { host: cfg.host, port: cfg.port, name: cfg.name, user: cfg.user } : null,
       tableCount: tables.length,
       tables,
-      systemTables: 13,
+      systemTables: 14,
     };
   }
 }

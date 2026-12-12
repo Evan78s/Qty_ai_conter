@@ -77,6 +77,52 @@
         </div>
       </el-tab-pane>
 
+      <!-- 找回密码通道 -->
+      <el-tab-pane label="找回密码" name="recovery">
+        <div class="panel">
+          <h3>找回密码通道</h3>
+          <p class="hint">配置后，员工在登录页点「忘记密码」，即可通过账号预留的邮箱或手机号收验证码自助重置密码。凭证加密存储，页面只显示掩码；不配置则登录页不显示对应选项。</p>
+
+          <el-divider content-position="left">邮件（SMTP）</el-divider>
+          <el-form label-position="top" class="brand-form">
+            <div class="recover-grid">
+              <el-form-item label="SMTP 主机"><el-input v-model="recoveryForm.mail.host" placeholder="smtp.exmail.qq.com" /></el-form-item>
+              <el-form-item label="端口"><el-input-number v-model="recoveryForm.mail.port" :min="1" :max="65535" controls-position="right" /></el-form-item>
+              <el-form-item label="发件邮箱"><el-input v-model="recoveryForm.mail.user" placeholder="noreply@yourdomain.com" /></el-form-item>
+              <el-form-item label="授权码 / 密码">
+                <el-input v-model="recoveryForm.mail.pass" type="password" show-password :placeholder="recoveryForm.mail.passMasked ? '已保存：' + recoveryForm.mail.passMasked + '，留空表示不修改' : '邮箱授权码（不是登录密码）'" />
+              </el-form-item>
+              <el-form-item label="发件人地址（可选）"><el-input v-model="recoveryForm.mail.from" placeholder="留空同发件邮箱" /></el-form-item>
+              <el-form-item label="发件人名称（可选）"><el-input v-model="recoveryForm.mail.fromName" placeholder="默认用平台名称" /></el-form-item>
+            </div>
+            <el-form-item>
+              <el-checkbox v-model="recoveryForm.mail.secure">使用 SSL/TLS（465 端口勾选，587 一般不勾）</el-checkbox>
+            </el-form-item>
+            <div class="recover-actions">
+              <el-button :loading="mailTesting" @click="testRecoveryMail">测试连接</el-button>
+              <el-button type="primary" :loading="saving" @click="saveRecovery">保存配置</el-button>
+              <span v-if="recoveryForm.mail.configured" class="mini-note">邮件通道已配置</span>
+            </div>
+          </el-form>
+
+          <el-divider content-position="left">手机短信（阿里云）</el-divider>
+          <el-form label-position="top" class="brand-form">
+            <div class="recover-grid">
+              <el-form-item label="AccessKey ID"><el-input v-model="recoveryForm.sms.accessKeyId" placeholder="LTAI..." /></el-form-item>
+              <el-form-item label="AccessKey Secret">
+                <el-input v-model="recoveryForm.sms.accessKeySecret" type="password" show-password :placeholder="recoveryForm.sms.accessKeySecretMasked ? '已保存：' + recoveryForm.sms.accessKeySecretMasked + '，留空表示不修改' : 'AccessKey Secret'" />
+              </el-form-item>
+              <el-form-item label="短信签名"><el-input v-model="recoveryForm.sms.signName" placeholder="如：鹊太医" /></el-form-item>
+              <el-form-item label="模板 CODE"><el-input v-model="recoveryForm.sms.templateCode" placeholder="SMS_xxxxxx" /></el-form-item>
+              <el-form-item label="Region ID"><el-input v-model="recoveryForm.sms.regionId" placeholder="cn-hangzhou" /></el-form-item>
+            </div>
+            <p class="hint">短信模板内容需形如「验证码 ${code}，5 分钟内有效」，且变量必须是 code。使用前请先在阿里云控制台申请签名与模板并通过审核。</p>
+            <el-button type="primary" :loading="saving" @click="saveRecovery">保存配置</el-button>
+            <span v-if="recoveryForm.sms.configured" class="mini-note">短信通道已配置</span>
+          </el-form>
+        </div>
+      </el-tab-pane>
+
       <!-- 数据库 -->
       <el-tab-pane label="数据库" name="database">
         <div class="panel">
@@ -262,6 +308,11 @@ const dbInfo = ref<any>(null);
 const metaForm = reactive<any>({ accessToken: '', accountId: '', businessId: '', exchangeRate: 7.2, conversionAction: '', aov: 400 });
 const metaInfo = ref<any>(null);
 const metaSaving = ref(false); const metaTesting = ref(false); const metaTestResult = ref<any>(null);
+const recoveryForm = reactive<any>({
+  mail: { host: '', port: 587, user: '', pass: '', passMasked: '', from: '', fromName: '', secure: false, configured: false },
+  sms: { accessKeyId: '', accessKeySecret: '', accessKeySecretMasked: '', signName: '', templateCode: '', regionId: 'cn-hangzhou', configured: false },
+});
+const mailTesting = ref(false);
 
 // 全部业务子表统一用下拉选取（仍可手填 table_id 兜底：新建绑定尚未拉取子表时用）。
 // key 与后端 tableIds 的键一一对应，改动这里不会影响已有绑定数据。
@@ -281,13 +332,18 @@ const subModules = [
 async function load() {
   loading.value = true;
   try {
-    const [c, b, s, br, d, m] = await Promise.all([
-      api.feishuCredentials(), api.bindings(), api.settingStores(), api.brand(), api.dbStatus(), api.metaConfig(),
+    const [c, b, s, br, d, m, rec] = await Promise.all([
+      api.feishuCredentials(), api.bindings(), api.settingStores(), api.brand(), api.dbStatus(), api.metaConfig(), api.recoveryConfig(),
     ]);
     credentials.value = c; bindings.value = b; storeList.value = s;
     Object.assign(brandForm, br);
     dbInfo.value = d;
     metaInfo.value = m;
+    // 凭证留空回传掩码；保留用户正在输入的密码框为空，提交时留空即沿用旧值
+    Object.assign(recoveryForm.mail, rec?.mail || {});
+    Object.assign(recoveryForm.sms, rec?.sms || {});
+    recoveryForm.mail.pass = '';
+    recoveryForm.sms.accessKeySecret = '';
     Object.assign(metaForm, {
       accountId: m?.accountId || '', businessId: m?.businessId || '',
       exchangeRate: m?.exchangeRate || 7.2, conversionAction: m?.conversionAction || '',
@@ -390,6 +446,25 @@ async function saveBrand() {
   finally { saving.value = false; }
 }
 
+/* 找回密码通道 */
+async function saveRecovery() {
+  saving.value = true;
+  try {
+    await api.saveRecoveryConfig({ mail: recoveryForm.mail, sms: recoveryForm.sms });
+    ElMessage.success('找回密码配置已保存（加密存储）');
+    await load();
+  } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
+  finally { saving.value = false; }
+}
+async function testRecoveryMail() {
+  mailTesting.value = true;
+  try {
+    const r = await api.testRecoveryMail({ mail: recoveryForm.mail });
+    ElMessage.success(r?.message || '邮件通道连接成功');
+  } catch (e: any) { ElMessage.error(e.message || '连接失败'); }
+  finally { mailTesting.value = false; }
+}
+
 /* 系统升级 */
 const upgradeInfo = ref<any>(null);
 const upgrading = ref(false);
@@ -479,4 +554,7 @@ onUnmounted(stopPolling);
 .subtable-label{width:150px;flex-shrink:0;display:flex;flex-direction:column;gap:2px}
 .subtable-label b{font-size:13px;color:var(--ink,#1F2A26)}
 .subtable-label span{font-size:11px;color:var(--ink2,#6B7B74)}
+.recover-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 16px}
+.recover-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+@media(max-width:640px){.recover-grid{grid-template-columns:1fr}}
 </style>

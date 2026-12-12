@@ -63,6 +63,22 @@ export class SettingsController {
     return this.settings.saveBrand(body, this.user(req), this.ctx(req));
   }
 
+  /* 找回密码通道凭证 */
+  @Get('recovery')
+  getRecovery(@Req() req: Request) { return this.settings.getRecoveryConfig(this.user(req), this.ctx(req)); }
+
+  @Post('recovery')
+  @HttpCode(200)
+  saveRecovery(@Req() req: Request, @Body() body: any) {
+    return this.settings.saveRecoveryConfig(body, this.user(req), this.ctx(req));
+  }
+
+  @Post('recovery/test-mail')
+  @HttpCode(200)
+  testMail(@Req() req: Request, @Body() body: any) {
+    return this.settings.testRecoveryMail(body, this.user(req), this.ctx(req));
+  }
+
   /* 数据库状态 */
   @Get('database')
   dbStatus() { return this.settings.dbStatus(); }

@@ -34,7 +34,7 @@ export class UsersController {
 
   @Post()
   @RequirePerm('system', PERM.EDIT)
-  async create(@Req() req: Request, @Body() body: { username: string; displayName: string; password: string; roleCode: string; storeIds?: string[] }) {
+  async create(@Req() req: Request, @Body() body: { username: string; displayName: string; password: string; roleCode: string; storeIds?: string[]; email?: string; phone?: string }) {
     const user = (req as any).authUser as AuthUser;
     if (!body.password || body.password.length < 8) throw new BadRequestException('密码至少 8 位');
     // 连锁店版部署：tenantId 统一取公司内部占位，不接受前端传入
@@ -49,7 +49,7 @@ export class UsersController {
   @Patch(':id')
   @RequirePerm('system', PERM.EDIT)
   async update(@Req() req: Request, @Param('id') id: string, @Body() body: {
-    displayName?: string; roleCode?: string; status?: string; password?: string; storeIds?: string[];
+    displayName?: string; roleCode?: string; status?: string; password?: string; storeIds?: string[]; email?: string; phone?: string;
   }) {
     const user = (req as any).authUser as AuthUser;
     const [target] = await db.select().from(schema.users).where(eq(schema.users.id, id)).limit(1);
@@ -75,6 +75,8 @@ export class UsersController {
     const patch: any = { displayName: body.displayName ?? target.displayName };
     if (body.roleCode !== undefined) patch.roleCode = body.roleCode;
     if (body.status !== undefined) patch.status = body.status;
+    if (body.email !== undefined) patch.email = String(body.email).trim();
+    if (body.phone !== undefined) patch.phone = String(body.phone).trim();
     if (body.password) {
       if (body.password.length < 8) throw new BadRequestException('密码至少 8 位');
       patch.passwordHash = await bcrypt.hash(body.password + getSecret('passwordPepper'), 12);

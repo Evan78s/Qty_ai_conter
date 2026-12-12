@@ -26,12 +26,18 @@ export const DEMO_SETTINGS = {
     { id: 'b2', storeId: 's2', storeName: '鵲太醫·静安店', appToken: 'bascnDEMO0002', baseUrl: 'https://feishu.cn/base/demo2', tableIds: { performance: 'tbl_perf2', dsp: 'tbl_dsp2' }, credentialId: 'int1', ownerName: '演示管理员', status: 'active' },
   ],
   brand: { platformName: '鵲太醫', logoUrl: '/logo.ico', logoText: '鵲', subtitle: 'AI OPERATION HUB' },
-  database: { installed: true, reachable: true, config: { host: '127.0.0.1', port: 3306, name: 'yangyuanhui', user: 'yyh' }, tableCount: 13, systemTables: 13 },
+  database: { installed: true, reachable: true, config: { host: '127.0.0.1', port: 3306, name: 'yangyuanhui', user: 'yyh' }, tableCount: 14, systemTables: 14 },
 };
 
 function demoResponse(path: string, method: string): any {
   const isGet = method === 'GET';
   if (path === '/auth/login') return { accessToken: 'demo-token', user: DEMO_USER, mustChangePassword: false };
+  if (path.includes('/auth/forgot/channels')) return { ok: true, email: true, sms: true };
+  if (path.includes('/auth/forgot/send-code')) return { ok: true, message: '验证码已发送（演示模式不会真的发信）' };
+  if (path.includes('/auth/forgot/reset')) return { ok: true, message: '密码已重置' };
+  if (path.includes('/settings/recovery')) return isGet
+    ? { ok: true, mail: { host: '', port: 587, configured: false }, sms: { configured: false } }
+    : { ok: true };
   if (path === '/auth/me') return { user: DEMO_USER, stores: DEMO_STORES };
   if (path === '/auth/refresh') return { accessToken: 'demo-token' };
   if (path === '/stores') return DEMO_STORES;
@@ -188,6 +194,10 @@ export const api = {
     finally { saveRefreshToken(null); }
   },
   me: () => raw('/auth/me'),
+  // 找回密码（公开）
+  forgotChannels: () => raw('/auth/forgot/channels', { method: 'POST', body: '{}' }),
+  forgotSendCode: (body: { account: string; channel: string; target: string }) => raw('/auth/forgot/send-code', { method: 'POST', body: JSON.stringify(body) }),
+  forgotReset: (body: { account: string; channel: string; target: string; code: string; newPassword: string }) => raw('/auth/forgot/reset', { method: 'POST', body: JSON.stringify(body) }),
   changePassword: async (oldPassword: string, newPassword: string) => {
     // 改密会吊销全部会话，本地兜底 token 必须一起清掉，否则刷新时会用失效 token 触发家族注销。
     const data = await raw('/auth/change-password', { method: 'POST', body: JSON.stringify({ oldPassword, newPassword }) });
@@ -208,6 +218,9 @@ export const api = {
   deleteBinding: (id: string) => raw(`/settings/bindings/${id}`, { method: 'DELETE' }),
   brand: () => raw('/settings/brand'),
   saveBrand: (body: any) => raw('/settings/brand', { method: 'POST', body: JSON.stringify(body) }),
+  recoveryConfig: () => raw('/settings/recovery'),
+  saveRecoveryConfig: (body: any) => raw('/settings/recovery', { method: 'POST', body: JSON.stringify(body) }),
+  testRecoveryMail: (body: any) => raw('/settings/recovery/test-mail', { method: 'POST', body: JSON.stringify(body) }),
   dbStatus: () => raw('/settings/database'),
   // 系统升级（仅超管可触发）
   upgradeStatus: (force = false) => raw(`/upgrade/status${force ? '?force=1' : ''}`),

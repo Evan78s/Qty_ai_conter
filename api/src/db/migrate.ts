@@ -42,6 +42,7 @@ export const DDL: string[] = [
     username VARCHAR(64) NOT NULL UNIQUE,
     display_name VARCHAR(64) NOT NULL,
     phone VARCHAR(32) NOT NULL DEFAULT '',
+    email VARCHAR(128) NOT NULL DEFAULT '',
     password_hash VARCHAR(255) NOT NULL,
     role_code VARCHAR(48) NOT NULL,
     status VARCHAR(16) NOT NULL DEFAULT 'active',
@@ -119,6 +120,8 @@ export const DDL: string[] = [
     logo_text VARCHAR(16) NOT NULL DEFAULT '鵲',
     subtitle VARCHAR(128) NOT NULL DEFAULT 'AI OPERATION HUB',
     default_feishu_config TEXT NULL,
+    mail_config_enc TEXT NULL,
+    sms_config_enc TEXT NULL,
     updated_at BIGINT NOT NULL,
     created_at BIGINT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -209,6 +212,21 @@ export const DDL: string[] = [
     created_at BIGINT NOT NULL,
     INDEX idx_aimsg_conv (conversation_id, created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // 找回密码验证码：只存哈希、5 分钟过期、错 5 次作废、用后即焚
+  `CREATE TABLE IF NOT EXISTS password_resets (
+    id VARCHAR(36) PRIMARY KEY,
+    user_id VARCHAR(36) NOT NULL,
+    channel VARCHAR(16) NOT NULL,
+    target VARCHAR(128) NOT NULL DEFAULT '',
+    code_hash VARCHAR(64) NOT NULL,
+    expires_at BIGINT NOT NULL,
+    attempts INT NOT NULL DEFAULT 0,
+    used_at BIGINT NULL,
+    ip VARCHAR(64) NOT NULL DEFAULT '',
+    created_at BIGINT NOT NULL,
+    INDEX idx_pwdreset_user (user_id),
+    INDEX idx_pwdreset_target (target, created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
 /**
@@ -233,6 +251,10 @@ const COLUMN_UPGRADES: ColumnUpgrade[] = [
   { table: 'ai_scenes', column: 'system_prompt', ddl: 'ALTER TABLE ai_scenes ADD COLUMN system_prompt TEXT NULL AFTER temperature' },
   // AI 会话场景隔离：assistant=AI助手页 / reconcile=每日对账Agent，老库补列默认归到 assistant
   { table: 'ai_conversations', column: 'scene', ddl: "ALTER TABLE ai_conversations ADD COLUMN scene VARCHAR(32) NOT NULL DEFAULT 'assistant' AFTER user_id" },
+  // v2.8.35：找回密码——用户邮箱 + 平台邮件/短信凭证（老库平滑升级）
+  { table: 'users', column: 'email', ddl: "ALTER TABLE users ADD COLUMN email VARCHAR(128) NOT NULL DEFAULT '' AFTER phone" },
+  { table: 'platform_settings', column: 'mail_config_enc', ddl: 'ALTER TABLE platform_settings ADD COLUMN mail_config_enc TEXT NULL AFTER default_feishu_config' },
+  { table: 'platform_settings', column: 'sms_config_enc', ddl: 'ALTER TABLE platform_settings ADD COLUMN sms_config_enc TEXT NULL AFTER mail_config_enc' },
 ];
 
 const INDEX_UPGRADES: IndexUpgrade[] = [

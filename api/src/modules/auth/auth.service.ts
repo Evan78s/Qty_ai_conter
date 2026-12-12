@@ -104,13 +104,14 @@ export class AuthService {
   }
 
   /** 供 bootstrap/用户管理调用的建用户逻辑。 */
-  async createUser(params: { username: string; displayName: string; password: string; roleCode: string; tenantId?: string | null; storeIds?: string[] }) {
+  async createUser(params: { username: string; displayName: string; password: string; roleCode: string; tenantId?: string | null; storeIds?: string[]; email?: string; phone?: string }) {
     const [exists] = await db.select().from(schema.users).where(eq(schema.users.username, params.username)).limit(1);
     if (exists) throw new ConflictException('账号已存在');
     const hash = await bcrypt.hash(peppered(params.password), 12);
     const userId = newId('usr');
     await db.insert(schema.users).values({
       id: userId, tenantId: params.tenantId ?? null, username: params.username, displayName: params.displayName,
+      email: (params.email || '').trim(), phone: (params.phone || '').trim(),
       passwordHash: hash, roleCode: params.roleCode, mustChangePassword: true, createdAt: Date.now(),
     });
     for (const storeId of params.storeIds || []) {

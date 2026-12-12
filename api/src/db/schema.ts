@@ -64,6 +64,7 @@ export const users = mysqlTable('users', {
   username: varchar('username', { length: 64 }).notNull().unique(),
   displayName: varchar('display_name', { length: 64 }).notNull(),
   phone: varchar('phone', { length: 32 }).notNull().default(''),
+  email: varchar('email', { length: 128 }).notNull().default(''), // 找回密码用邮箱（唯一性由应用层校验）
   passwordHash: varchar('password_hash', { length: 255 }).notNull(),
   roleCode: varchar('role_code', { length: 48 }).notNull(),
   status: varchar('status', { length: 16 }).notNull().default('active'),
@@ -147,6 +148,9 @@ export const platformSettings = mysqlTable('platform_settings', {
   logoText: varchar('logo_text', { length: 16 }).notNull().default('鵲'),
   subtitle: varchar('subtitle', { length: 128 }).notNull().default('AI OPERATION HUB'),
   defaultFeishuConfig: text('default_feishu_config'), // JSON，平台默认机器人配置（可选）
+  // 找回密码发送通道凭证：AES-256-GCM 加密的 JSON（邮件 SMTP / 阿里云短信），只回传掩码给前端
+  mailConfigEnc: text('mail_config_enc'),
+  smsConfigEnc: text('sms_config_enc'),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   createdAt: createdAt(),
 });
@@ -263,8 +267,25 @@ export const aiMessages = mysqlTable('ai_messages', {
   createdAt: createdAt(),
 }, (t) => ({ byConv: index('idx_aimsg_conv').on(t.conversationId, t.createdAt) }));
 
+/** 找回密码验证码：只存哈希不存明文，5 分钟过期、错 5 次作废、用后即焚。 */
+export const passwordResets = mysqlTable('password_resets', {
+  id: id('id'),
+  userId: varchar('user_id', { length: 36 }).notNull(),
+  channel: varchar('channel', { length: 16 }).notNull(), // email | sms
+  target: varchar('target', { length: 128 }).notNull(), // 发送目标（邮箱/手机），便于审计
+  codeHash: varchar('code_hash', { length: 64 }).notNull(), // SHA-256(code + pepper)
+  expiresAt: bigint('expires_at', { mode: 'number' }).notNull(),
+  attempts: int('attempts').notNull().default(0), // 校验失败次数，>=5 作废
+  usedAt: bigint('used_at', { mode: 'number' }),
+  ip: varchar('ip', { length: 64 }).notNull().default(''),
+  createdAt: createdAt(),
+}, (t) => ({
+  byUser: index('idx_pwdreset_user').on(t.userId),
+  byTarget: index('idx_pwdreset_target').on(t.target, t.createdAt),
+}));
+
 export const schema = {
-  tenants, roles, stores, users, userStores, sessions,
+  tenants, roles, stores, users, userStores, sessions, passwordResets,
   aiConfigs, aiScenes, integrations, platformSettings, storeFeishuBindings, syncMappings, auditLogs,
   bizRecords, aiConversations, aiMessages,
 };

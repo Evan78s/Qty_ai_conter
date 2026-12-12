@@ -4,6 +4,7 @@ import { useAppStore } from './stores/app';
 const routes = [
   { path: '/setup', name: 'setup', component: () => import('./views/SetupView.vue'), meta: { public: true } },
   { path: '/login', name: 'login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
+  { path: '/forgot-password', name: 'forgot-password', component: () => import('./views/ForgotPasswordView.vue'), meta: { public: true } },
   { path: '/', name: 'overview', component: () => import('./views/OverviewView.vue') },
   { path: '/ai-assistant', name: 'ai-assistant', component: () => import('./views/AIAssistantView.vue') },
   { path: '/store', name: 'store', component: () => import('./views/StoreView.vue') },
