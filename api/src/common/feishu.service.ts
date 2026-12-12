@@ -98,6 +98,75 @@ export class FeishuService {
   }
 
   /**
+   * 对账「原始工单图」附件列识别：只认 type=17（附件），按真实列名优先、别名兜底。
+   * 找不到就返回 ''（不写），绝不把图片写进普通文本列导致 AttachFieldConvFail(1254069)。
+   */
+  attachmentColumn(types: Record<string, number>): string {
+    const isAttachment = (k: string) => Number(types?.[k]) === 17;
+    const exact = ['原始工单图', '原始工单图片', '工单图', '手抄工单图', '原始单据', '原始单据图', '工单原件', '对账原图', '工单截图', '原始凭证'];
+    for (const k of exact) if (isAttachment(k)) return k;
+    // 兜底：表里唯一的附件列且名字明显是图片/工单类，才采用
+    const candidates = Object.keys(types || {}).filter(isAttachment);
+    if (candidates.length === 1 && /工单|原图|单据|凭证|截图|图片|附件/.test(candidates[0])) return candidates[0];
+    return '';
+  }
+
+  /** dataURL → { buffer, mime, ext }；只接受 base64 图片，异常返回 null。 */
+  private decodeImage(dataUrl: string): { buffer: Buffer; mime: string; ext: string } | null {
+    const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(String(dataUrl || '').trim());
+    if (!m) return null;
+    const mime = m[1].toLowerCase();
+    const buffer = Buffer.from(m[2].replace(/\s/g, ''), 'base64');
+    if (!buffer.length || buffer.length > 10 * 1024 * 1024) return null; // 单张上限 10MB
+    const ext = /png/.test(mime) ? 'png' : /webp/.test(mime) ? 'webp' : /gif/.test(mime) ? 'gif' : 'jpg';
+    return { buffer, mime, ext };
+  }
+
+  /**
+   * 上传一张图片到多维表格素材库，返回 file_token。
+   * 飞书附件列不能直接写 base64/文本，必须先经 drive/v1/medias/upload_all 换 token。
+   */
+  async uploadImage(binding: any, dataUrl: string, fileName?: string): Promise<string> {
+    const decoded = this.decodeImage(dataUrl);
+    if (!decoded) throw new BadRequestException('工单图格式不受支持或超过 10MB，请重新上传 JPG/PNG 图片');
+    const token = await this.tenantToken(binding);
+    const name = (fileName || `工单图_${Date.now()}`).replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) + `.${decoded.ext}`;
+    const form = new FormData();
+    form.append('file_name', name);
+    form.append('parent_type', 'bitable_image');
+    form.append('parent_node', String(binding?.appToken || ''));
+    form.append('size', String(decoded.buffer.length));
+    // Uint8Array.from 生成标准 ArrayBuffer 视图，避免 Node Buffer 的 SharedArrayBuffer 联合类型不满足 BlobPart
+    form.append('file', new Blob([Uint8Array.from(decoded.buffer)], { type: decoded.mime }), name);
+    const res = await fetch('https://open.feishu.cn/open-apis/drive/v1/medias/upload_all', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+      signal: AbortSignal.timeout(30000),
+    } as any);
+    const data: any = await res.json().catch(() => ({}));
+    if (data?.code !== 0 || !data?.data?.file_token) {
+      throw new BadRequestException(`工单图上传飞书失败(${data?.code ?? res.status})：${data?.msg || '请检查应用是否开通云文档/多维表格素材上传权限'}`);
+    }
+    return String(data.data.file_token);
+  }
+
+  /**
+   * 批量上传对账工单图，返回可直接写入附件列的 [{file_token}]。
+   * 单张失败不影响其余；最多 9 张与前端一致。
+   */
+  async uploadReconcileImages(binding: any, images: string[]): Promise<{ tokens: { file_token: string }[]; uploaded: number; errors: string[] }> {
+    const list = Array.isArray(images) ? images.filter((u) => typeof u === 'string' && u.startsWith('data:image/')).slice(0, 9) : [];
+    const tokens: { file_token: string }[] = [];
+    const errors: string[] = [];
+    for (let i = 0; i < list.length; i++) {
+      try { tokens.push({ file_token: await this.uploadImage(binding, list[i], `工单图_${i + 1}`) }); }
+      catch (e: any) { errors.push(`第${i + 1}张：${e?.message || '上传失败'}`); }
+    }
+    return { tokens, uploaded: tokens.length, errors };
+  }
+
+  /**
    * 不能用普通文本/数字直接写入的飞书字段类型：
    * 17 附件、18 单向关联、19 双向关联、20 查找引用、21 公式、
    * 22 创建时间、23 最后修改时间、1001 创建人、1002 最后修改人、1003 自动编号。

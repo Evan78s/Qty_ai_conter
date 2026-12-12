@@ -94,6 +94,7 @@
                 <template v-else>
                   <div class="wp-cols"><span v-for="(v, k) in p.fields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
                   <div v-if="p.skipped && p.skipped.length" class="wp-skip">已自动跳过不可写/无对应列：{{ p.skipped.join('、') }}</div>
+                  <div v-if="p.attachKey" class="wp-img">📎 「{{ p.attachKey }}」：{{ p.imageCount ? `将存入 ${p.imageCount} 张手抄工单图` : '本次无工单图，附件列保持原样' }}</div>
                 </template>
               </div>
               <div v-if="autoFixNote" class="wp-fix">🔧 {{ autoFixNote }}</div>
@@ -102,7 +103,7 @@
             <el-button type="primary" style="margin-top:12px;width:100%" :loading="saving" :disabled="!writePlans.length" @click="saveReconcile">
               确认写入 {{ writePlans.filter(p=>p.ok).length }} 张表并保存本地
             </el-button>
-            <div class="wp-tip" style="margin-top:6px">确认前可核对上表；日期、门店以系统识别为准，附件/公式列不会写入。</div>
+            <div class="wp-tip" style="margin-top:6px">确认前可核对上表；日期、门店以系统识别为准，公式/关联等列不会写入；手抄工单图仅写入「原始工单图」附件列。</div>
           </div>
         </div>
         <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后系统自动生成写入方案，确认后写入两张飞书表并保存本地。</div>
@@ -223,6 +224,17 @@ function toggleRowSort() {
 const rolling = ref(false);
 const reconcilePrompts = ['总营业额 18620，耗卡 6340，充值 9800，请核对', '请帮我检查这段对账文本有没有异常', '把识别结果整理成台账字段'];
 /** 只有包含台账字段的 JSON 才视为「可写回台账」，避免普通回答被误识别。 */
+// 本次会话上传的手抄工单图（当天原始工单图）：从对话里的用户消息收集，最多 9 张。
+// 刷新页面后内存态消失，符合「当天、当次对账」语义，不会把历史旧图重复写进飞书。
+const sessionImages = computed(() => {
+  const out: string[] = [];
+  for (const m of messages.value) {
+    if (m.role !== 'user' || !Array.isArray(m.images)) continue;
+    for (const u of m.images) if (typeof u === 'string' && u.startsWith('data:image/') && !out.includes(u)) out.push(u);
+    if (out.length >= 9) break;
+  }
+  return out.slice(0, 9);
+});
 const LEDGER_KEYS = ['日期', '门店', '总营业额', '营业额', '耗卡', '充值', '核对结果', '备注', 'date', 'store', 'revenue'];
 
 function scrollChat() { nextTick(() => { if (chatBody.value) chatBody.value.scrollTop = chatBody.value.scrollHeight; }); }
@@ -605,6 +617,7 @@ async function runPreview() {
       fields: f,
       result: f['核对结果'] || '通过',
       text: messages.value.map((m) => m.content).join('\n').slice(0, 2000),
+      imageCount: sessionImages.value.length,
     });
     writePlans.value = Array.isArray(res?.plans) ? res.plans : [];
     // 自动纠错说明：汇总被跳过的列，让用户知道系统做了什么
@@ -626,7 +639,7 @@ async function saveReconcile() {
   const okCount = writePlans.value.filter((p: any) => p.ok).length;
   try {
     await ElMessageBox.confirm(
-      `将把本次对账结果写入 ${okCount} 张飞书表（列名/日期/门店已自动对齐，见上方方案），同时在本地留痕。确认无误？`,
+      `将把本次对账结果写入 ${okCount} 张飞书表（列名/日期/门店已自动对齐，见上方方案）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入「原始工单图」附件列` : ''}，同时在本地留痕。确认无误？`,
       '确认写入', { type: 'info', confirmButtonText: '确认写入', cancelButtonText: '再看看' },
     );
   } catch { return; }
@@ -651,11 +664,14 @@ async function saveReconcile() {
       result: f['核对结果'] || '通过',
       text: messages.value.map((m) => `${m.role === 'user' ? '输入' : 'Agent'}：${m.content}`).join('\n').slice(0, 20000),
       hasImage: hasImage.value,
+      images: sessionImages.value,
     });
     const results = Array.isArray(res?.results) ? res.results : [];
     const okN = results.filter((r: any) => r.ok).length;
-    if (res.syncError) ElMessage.warning(`本地已保存；${okN}/${results.length || okCount} 张表写入成功，失败：${res.syncError}`);
-    else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录`);
+    const imgNote = res?.imageCount ? `，工单图 ${res.imageUploaded ?? 0}/${res.imageCount} 张已存入附件列` : '';
+    if (res.syncError) ElMessage.warning(`本地已保存；${okN}/${results.length || okCount} 张表写入成功${imgNote}，失败：${res.syncError}`);
+    else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录${imgNote}`);
+    if (Array.isArray(res?.imageErrors) && res.imageErrors.length) ElMessage.warning(`工单图上传部分失败：${res.imageErrors.slice(0, 2).join('；')}`);
     hasImage.value = false;
     await Promise.all([loadLocal(), loadRemote()]);
   } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
@@ -764,6 +780,7 @@ async function runRollup() {
 .wp-table-name { color: var(--ink2); }
 .wp-cols { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
 .wp-skip { font-size: 11px; color: var(--ink3); margin-top: 6px; line-height: 1.6; }
+.wp-img { font-size: 11.5px; color: #2E7D6B; background: #F0F7F4; border-radius: 6px; padding: 5px 8px; margin-top: 6px; line-height: 1.6; }
 .wp-err { font-size: 11.5px; color: #c45656; margin-top: 6px; }
 .wp-fix { font-size: 11.5px; color: var(--green-d); background: var(--green-l); border-radius: 6px; padding: 6px 8px; margin-top: 10px; line-height: 1.6; }
 .rollup-box { background: #FAFBF9; border: 1px solid var(--line2); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }

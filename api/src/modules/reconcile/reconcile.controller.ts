@@ -345,8 +345,9 @@ export class ReconcileController {
   @RequirePerm('reconcile', PERM.EDIT)
   async preview(@Req() req: Request, @Body() body: {
     storeId?: string; date: string; revenue?: string | number;
-    fields?: Record<string, any>; result?: string; text?: string;
+    fields?: Record<string, any>; result?: string; text?: string; images?: string[]; imageCount?: number;
   }) {
+    const imageCount = Math.max(0, Math.min(9, Number(body.imageCount ?? (Array.isArray(body.images) ? body.images.length : 0)) || 0));
     const storeId = !body.storeId || body.storeId === 'all' ? '' : body.storeId;
     const binding = await this.binding(storeId);
     const targetIds = await this.feishu.reconcileTargetTables(binding);
@@ -369,7 +370,13 @@ export class ReconcileController {
         if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = body.result || '通过';
         if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && body.text) extra['备注'] = String(body.text).slice(0, 2000);
         const fields = { ...p.fields, ...extra };
-        plans.push({ tableId: tid, tableName: tableNameById[tid] || '', ok: true, fields, matched: p.matched, skipped: p.skipped, dateKey: p.dateKey, storeKey: p.storeKey });
+        // 预览里标出该表是否有「原始工单图」附件列、本次将写入几张图（真正上传在 sync 时做）。
+        const attachKey = this.feishu.attachmentColumn(types);
+        plans.push({
+          tableId: tid, tableName: tableNameById[tid] || '', ok: true, fields,
+          matched: p.matched, skipped: p.skipped, dateKey: p.dateKey, storeKey: p.storeKey,
+          attachKey, imageCount: attachKey ? imageCount : 0,
+        });
       } catch (e: any) {
         plans.push({ tableId: tid, tableName: tableNameById[tid] || '', ok: false, error: e?.message || '读取子表字段失败' });
       }
@@ -383,6 +390,7 @@ export class ReconcileController {
   async sync(@Req() req: Request, @Body() body: {
     storeId?: string; date: string; revenue?: string | number;
     fields?: Record<string, any>; result?: string; text?: string; hasImage?: boolean;
+    images?: string[];
   }) {
     const user = (req as any).authUser as AuthUser;
     if (!body.date) throw new BadRequestException('请填写对账日期');
@@ -424,6 +432,12 @@ export class ReconcileController {
 
     const results: any[] = [];
     let syncError = '';
+    // 本次对账上传的手抄工单图：base64 dataURL，只在遇到「原始工单图」附件列时上传一次，
+    // 拿到的 file_token 数组复用到所有目标表，避免每张表重复上传同一批图。
+    const images = Array.isArray(body.images) ? body.images.slice(0, 9) : [];
+    let imageTokens: { file_token: string }[] | null = null;
+    let imageErrors: string[] = [];
+    let imageUploaded = 0;
     try {
       const binding = await this.binding(storeId);
       const targetIds = await this.feishu.reconcileTargetTables(binding);
@@ -450,7 +464,20 @@ export class ReconcileController {
           if ('总营业额' in types && this.feishu.isWritableFieldType(types['总营业额']) && body.revenue) extra['总营业额'] = body.revenue;
           if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = body.result || '通过';
           if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && body.text) extra['备注'] = String(body.text).slice(0, 2000);
-          const fields = { ...p.fields, ...extra };
+          const fields: Record<string, any> = { ...p.fields, ...extra };
+          // 「原始工单图」附件列：飞书附件不能直接写文本，先上传素材换 file_token。
+          // 同一批图只上传一次（imageTokens 缓存），多张目标表共用同一组 token。
+          const attachKey = this.feishu.attachmentColumn(types);
+          if (attachKey && images.length) {
+            if (imageTokens === null) {
+              const up = await this.feishu.uploadReconcileImages(binding, images);
+              imageTokens = up.tokens;
+              imageUploaded = up.uploaded;
+              imageErrors = up.errors;
+              if (imageErrors.length) console.warn('[reconcile] 工单图上传部分失败：', imageErrors.join('；'));
+            }
+            if (imageTokens.length) fields[attachKey] = imageTokens;
+          }
           // 幂等核心：同一日期覆盖原行，不新增。先按日期列找已存在记录。
           const existId = await this.feishu.findRecordIdByDate(binding, tid, p.dateKey, ymd);
           if (existId) {
@@ -464,7 +491,7 @@ export class ReconcileController {
         } catch (e: any) {
           error = e?.message || '写入失败';
         }
-        results.push({ tableId: tid, ok: !!recordId || action === 'updated', recordId, action, error });
+        results.push({ tableId: tid, ok: !!recordId || action === 'updated', recordId, action, error, imageUploaded });
       }
       if (results.some((r) => !r.ok)) {
         syncError = results.filter((r) => !r.ok).map((r) => `${r.tableId}：${r.error}`).join('；');
@@ -474,9 +501,16 @@ export class ReconcileController {
     }
     payload.feishuResults = results;
     payload.syncError = syncError;
+    // 留痕只存图片数量与失败原因，绝不存 base64（太大，会拖垮本地库）。
+    payload.imageCount = images.length;
+    payload.imageUploaded = imageUploaded;
+    payload.imageErrors = imageErrors;
     await db.update(schema.bizRecords).set({ payload: JSON.stringify(payload) }).where(eq(schema.bizRecords.id, id));
     await this.audit.log('保存对账并同步飞书', 'reconcile', { userId: user.id, storeId, ip: req.ip }, syncError ? 'failed' : 'success', id);
-    return { ok: true, id, results, feishuRecordId: results.find((r) => r.ok)?.recordId || '', syncError };
+    return {
+      ok: true, id, results, feishuRecordId: results.find((r) => r.ok)?.recordId || '', syncError,
+      imageCount: images.length, imageUploaded, imageErrors,
+    };
   }
 
   /**
