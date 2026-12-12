@@ -175,7 +175,16 @@ export class AiConfigController {
       // 有图片时不做兼容降级——多模态网关普遍要求标准 system role，且降级会丢图片。
       // 用流式请求：带 reasoning 的模型在非流式下会先思考很久才返回响应头，容易触发 502；
       // 流式上游立刻返回响应头，parseAiResponse 会自动把 SSE delta 聚合成正文。
-      const systemText = body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。';
+      let systemText = body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。';
+      // 所有 AI 对话统一注入当天日期：大模型内置的「当前时间」常停在训练时（如 2024），
+      // 用户对话里一旦涉及「今天/昨天/上个月/今年」就会算错。这里由系统明确告诉它真实日期，
+      // 追加在 system 末尾、权重最高；覆盖 AI 助手、运营顾问、投流、财务、自媒体、创作、各弹窗助手。
+      {
+        const bj = new Date(Date.now() + 8 * 3600 * 1000); // 北京时间 UTC+8
+        const todayYMD = `${bj.getUTCFullYear()}-${String(bj.getUTCMonth() + 1).padStart(2, '0')}-${String(bj.getUTCDate()).padStart(2, '0')}`;
+        const week = ['日', '一', '二', '三', '四', '五', '六'][bj.getUTCDay()];
+        systemText += `\n\n【当前日期（系统提供，以此为准）】今天是 ${todayYMD}（北京时间，星期${week}），当前年份 ${bj.getUTCFullYear()} 年。对话中涉及「今天 / 昨天 / 前几天 / 本月 / 上个月 / 今年 / 去年」等相对时间时，一律以本日期为基准推算，不要使用模型内置的当前时间。`;
+      }
       let res: any = null;
       let errText = '';
       let degraded = false;
