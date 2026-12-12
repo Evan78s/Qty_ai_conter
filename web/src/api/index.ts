@@ -286,5 +286,6 @@ export const api = {
   reconcileAgent: (body: { storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string; images?: string[] }) => raw('/reconcile/agent', { method: 'POST', body: JSON.stringify(body) }),
   reconcilePreview: (body: any) => raw('/reconcile/preview', { method: 'POST', body: JSON.stringify(body) }),
   reconcileSync: (body: any) => raw('/reconcile/sync', { method: 'POST', body: JSON.stringify(body) }),
+  reconcileDedupeLocal: () => raw('/reconcile/dedupe-local', { method: 'POST' }),
   reconcileRollup: (body: any) => raw('/reconcile/rollup', { method: 'POST', body: JSON.stringify(body) }),
 };

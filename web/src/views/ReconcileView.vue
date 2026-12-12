@@ -157,7 +157,7 @@
       </table></div>
     </div></div>
 
-    <div class="card" style="margin-top:16px"><div class="card-h"><h3>本地对账留痕</h3><span class="page-desc">每次确认都会在本地 MySQL 保存一份</span></div><div class="card-b" style="padding:0">
+    <div class="card" style="margin-top:16px"><div class="card-h"><h3>本地对账留痕</h3><span class="page-desc">每次确认都会在本地 MySQL 保存一份</span><el-button size="small" plain :loading="deduping" style="margin-left:auto" @click="dedupeLocal"><el-icon><Delete /></el-icon>清理重复</el-button></div><div class="card-b" style="padding:0">
       <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['日期','门店','总营业额','识别字段','同步状态','创建时间']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
         <tr v-for="r in records" :key="r.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{ r.payload?.date }}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{ storeNameOf(r.storeId) }}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{ r.payload?.revenue || '—' }}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{ Object.keys(r.payload?.fields || {}).length }} 个</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag" :class="r.payload?.syncError ? 'r' : 'g'">{{ r.payload?.syncError ? '飞书同步失败' : '已同步' }}</span></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{ fmtTime(r.createdAt) }}</td></tr>
       </tbody></table>
@@ -169,6 +169,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, nextTick } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { Delete } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import { useTableColumns, MAX_TABLE_COLUMNS, isToday } from '../composables';
@@ -206,6 +207,7 @@ const pendingImages = ref<PendingImage[]>([]);
 const dragging = ref(false);
 const dragDepth = ref(0);
 const records = ref<any[]>([]);
+const deduping = ref(false);
 const remoteRecords = ref<any[]>([]);
 const tableId = ref('');
 const remoteError = ref('');
@@ -308,6 +310,22 @@ function onToggle(c: string) { if (!cols.toggle(c)) ElMessage.warning(`最多显
 
 async function loadLocal() {
   try { records.value = await api.bizList('reconcile'); } catch (e: any) { ElMessage.error(e.message || '加载本地记录失败'); }
+}
+/** 清理历史重复留痕：同门店+同业务日期只保留最新一条，只动本地留痕，不碰飞书/看板。 */
+async function dedupeLocal() {
+  try {
+    await ElMessageBox.confirm(
+      '将清理本地对账留痕里「同一门店、同一日期」的重复记录，每组只保留最新一条。\n只删本地留痕，不会影响飞书台账和看板数据。继续？',
+      '清理重复留痕', { type: 'warning', confirmButtonText: '确认清理', cancelButtonText: '取消' },
+    );
+  } catch { return; }
+  deduping.value = true;
+  try {
+    const res = await api.reconcileDedupeLocal();
+    ElMessage.success(`清理完成：删除 ${res?.deleted || 0} 条重复留痕，剩余 ${res?.remaining ?? '—'} 条（飞书数据未改动）`);
+    await loadLocal();
+  } catch (e: any) { ElMessage.error(e.message || '清理失败'); }
+  finally { deduping.value = false; }
 }
 async function loadRemote() {
   loadingRemote.value = true;

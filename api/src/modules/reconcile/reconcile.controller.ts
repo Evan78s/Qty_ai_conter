@@ -10,6 +10,7 @@ import { AuthGuard } from '../../common/guards/auth.guard';
 import { RequirePerm } from '../../common/decorators/require-perm.decorator';
 import { PERM } from '../../common/constants';
 import { AuthUser } from '../../common/context';
+import { resolveStoreIds } from '../../common/scoped-repo';
 import { FeishuService } from '../../common/feishu.service';
 import { decrypt } from '../../common/crypto';
 import { newId } from '../../db/schema';
@@ -476,6 +477,68 @@ export class ReconcileController {
     await db.update(schema.bizRecords).set({ payload: JSON.stringify(payload) }).where(eq(schema.bizRecords.id, id));
     await this.audit.log('保存对账并同步飞书', 'reconcile', { userId: user.id, storeId, ip: req.ip }, syncError ? 'failed' : 'success', id);
     return { ok: true, id, results, feishuRecordId: results.find((r) => r.ok)?.recordId || '', syncError };
+  }
+
+  /**
+   * 清理本地对账留痕的历史重复：v2.8.29 之前每次确认都新建一条，同门店同日会叠加。
+   * 按「门店 + 归一化业务日期」分组，每组保留 updatedAt 最新的一条，删除其余。
+   * 只动 biz_records 里 biz_type=reconcile 的本地留痕，绝不触碰飞书/看板数据。
+   * 门店隔离：仅处理当前用户可见门店；公司级记录（storeId=''）仅超管可清理。
+   */
+  @Post('dedupe-local')
+  @RequirePerm('reconcile', PERM.EDIT)
+  async dedupeLocal(@Req() req: Request) {
+    const user = (req as any).authUser as AuthUser;
+    const visible = await resolveStoreIds(user);
+    const rows = await db.select().from(schema.bizRecords);
+    const scoped = rows.filter((r: any) => {
+      if (r.bizType !== 'reconcile') return false;
+      const sid = r.storeId || '';
+      if (sid === '') return !!user.isSuper; // 公司级留痕仅超管清理
+      return user.isSuper || visible.includes(sid);
+    });
+
+    // 归一化日期：与 sync 幂等同样的口径；日期解析不到时按记录 id 单独成组（绝不误删无日期记录）。
+    const keyOf = (r: any): string => {
+      let date = '';
+      try { date = this.feishu.dateCellToYMD(JSON.parse(r.payload || '{}').date) || ''; } catch { /* 脏数据 */ }
+      return `${(r.storeId || '')}|${date || `nodate:${r.id}`}`;
+    };
+    const groups = new Map<string, any[]>();
+    for (const r of scoped) {
+      const k = keyOf(r);
+      const arr = groups.get(k) || [];
+      arr.push(r);
+      groups.set(k, arr);
+    }
+
+    const toDelete: string[] = [];
+    const kept: any[] = [];
+    for (const arr of groups.values()) {
+      if (arr.length <= 1) { kept.push(arr[0]); continue; }
+      // 保留最新：updatedAt 优先，其次 createdAt，最后 id 兜底保证确定性。
+      arr.sort((a: any, b: any) => {
+        const ua = Number(a.updatedAt) || 0, ub = Number(b.updatedAt) || 0;
+        if (ua !== ub) return ub - ua;
+        const ca = Number(a.createdAt) || 0, cb = Number(b.createdAt) || 0;
+        if (ca !== cb) return cb - ca;
+        return String(b.id).localeCompare(String(a.id));
+      });
+      kept.push(arr[0]);
+      for (const r of arr.slice(1)) toDelete.push(r.id);
+    }
+
+    // 逐条删除（用主键精确匹配，避免条件误伤其它业务留痕）。
+    let deleted = 0;
+    for (const id of toDelete) {
+      try {
+        await db.delete(schema.bizRecords)
+          .where(and(eq(schema.bizRecords.id, id), eq(schema.bizRecords.bizType, 'reconcile')));
+        deleted++;
+      } catch { /* 单条失败不影响其余 */ }
+    }
+    await this.audit.log('清理本地对账重复留痕', 'reconcile', { userId: user.id }, 'success', `${deleted}/${scoped.length}`);
+    return { ok: true, deleted, scanned: scoped.length, remaining: scoped.length - deleted, groups: groups.size };
   }
 
   /**
