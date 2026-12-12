@@ -46,11 +46,14 @@
       </div>
       <div class="card-b" style="padding:0">
         <div style="overflow-x:auto"><table class="price-table"><thead><tr>
-          <th v-for="c in priceCols.visibleColumns.value" :key="c">{{ priceLabel(c) }}</th>
+          <th v-for="c in priceCols.visibleColumns.value" :key="c" :class="isLongText(c) ? 'wrap-th' : ''">{{ priceLabel(c) }}</th>
           <th v-if="canEdit">操作</th>
         </tr></thead><tbody>
           <tr v-for="p in prices" :key="p.id">
-            <td v-for="c in priceCols.visibleColumns.value" :key="c" :class="priceCols.isMoney(c) ? 'num' : ''">{{ priceCols.valueOf(p, c) }}</td>
+            <td v-for="c in priceCols.visibleColumns.value" :key="c" :class="[priceCols.isMoney(c) ? 'num' : '', isLongText(c) ? 'wrap-col' : '']">
+              <el-tooltip v-if="isLongText(c)" :content="priceCols.valueOf(p, c)" placement="top" :show-after="300" popper-class="price-cell-tip"><span class="wrap-text">{{ priceCols.valueOf(p, c) }}</span></el-tooltip>
+              <template v-else>{{ priceCols.valueOf(p, c) }}</template>
+            </td>
             <td v-if="canEdit"><el-button size="small" text @click="openPrice(p)">编辑</el-button><el-button size="small" text type="danger" @click="removePrice(p)">删除</el-button></td>
           </tr>
           <tr v-if="!prices.length"><td :colspan="priceCols.visibleColumns.value.length + (canEdit ? 1 : 0)" style="text-align:center;padding:24px;color:var(--ink2)">暂无价目项目，点「新增项目」添加。</td></tr>
@@ -106,6 +109,13 @@ const priceOrder = ref<string[]>([]);
 const priceLabels = ref<Record<string, string>>({});
 const priceIdField = ref('');
 function priceLabel(c: string) { return priceLabels.value[c] || c; }
+// 长文本列：service_description（流程说明）、effect（功效）。这两列允许换行并限宽，
+// 避免 nowrap 把整张表撑出浏览器画幅；最多显示 4 行，悬浮 tooltip 可看全文。
+// 归一化列名兼容大小写/下划线/连字符与中文列名。
+function isLongText(c: string): boolean {
+  const n = String(c || '').trim().toLowerCase().replace(/[\s_-]/g, '');
+  return ['servicedescription', '流程说明', 'effect', '功效'].includes(n);
+}
 function orderPriceFields(fs: { label: string; value: any }[]) {
   if (!priceOrder.value.length) return fs;
   const rank = new Map(priceOrder.value.map((c, i) => [c, i]));
@@ -271,4 +281,8 @@ async function removePrice(p: any) {
 .price-table td { padding: 10px 12px; border-bottom: 1px solid var(--line2); white-space: nowrap; }
 .price-table tbody tr:hover { background: #FAFBF9; }
 .price-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+/* 长文本列（service_description / effect）：换行 + 限宽，避免 nowrap 把表格撑出画幅 */
+.price-table th.wrap-th { white-space: normal; word-break: break-word; }
+.price-table td.wrap-col { white-space: normal; word-break: break-word; overflow-wrap: anywhere; width: clamp(140px, 18vw, 240px); min-width: 140px; max-width: clamp(140px, 18vw, 240px); vertical-align: top; line-height: 1.6; }
+.price-table td.wrap-col .wrap-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 </style>

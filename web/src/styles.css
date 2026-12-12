@@ -236,3 +236,5 @@ body{font-family:"PingFang SC","Microsoft YaHei",-apple-system,sans-serif;backgr
 .cred-box>div:last-child{border-bottom:none}
 .cred-box span{color:var(--ink2);font-size:13px}
 .cred-box b{font-size:14px;font-family:monospace}
+/* 项目价目表长文本列（service_description / effect）悬浮看全文：内容换行，不撑出画幅 */
+.price-cell-tip{max-width:min(420px,80vw);line-height:1.7;white-space:pre-wrap;word-break:break-word;font-size:12.5px}
