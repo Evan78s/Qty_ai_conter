@@ -24,7 +24,7 @@
     <div class="card" style="margin-top:16px">
       <div class="card-h"><h3>项目价目表 · {{ firstStoreName }}</h3>
         <div class="col-actions">
-          <span class="page-desc">共 {{ prices.length }} 条 · 显示 {{ priceCols.visibleColumns.value.length }}/{{ priceCols.allColumns.value.length }} 字段（按飞书字段顺序，可在系统设置调整）</span>
+          <span class="page-desc">共 {{ prices.length }} 条 · 显示 {{ priceCols.visibleColumns.value.length }}/{{ priceCols.allColumns.value.length }} 字段（ID 固定第一列，其余按飞书字段顺序，可在系统设置调整）</span>
           <el-popover placement="bottom-end" :width="290" trigger="click">
             <template #reference><el-button size="small"><el-icon><Tools /></el-icon>列设置</el-button></template>
             <div class="col-panel">
@@ -36,7 +36,7 @@
               </div>
               <div class="price-col-note">列的排列顺序在「系统设置 → 门店表格绑定」里调整，改完全端生效。</div>
               <div class="col-list">
-                <el-checkbox v-for="c in priceCols.allColumns.value" :key="c" :model-value="priceCols.selected.value.includes(c)" @change="onPriceToggle(c)">{{ priceLabel(c) }}<span v-if="priceLabel(c) !== c" class="price-col-real">（{{ c }}）</span></el-checkbox>
+                <el-checkbox v-for="c in priceCols.allColumns.value" :key="c" :model-value="priceCols.selected.value.includes(c)" :disabled="c === priceIdField" @change="onPriceToggle(c)">{{ priceLabel(c) }}<span v-if="priceLabel(c) !== c" class="price-col-real">（{{ c }}）</span><span v-if="c === priceIdField" class="price-col-real"> · 固定第一列</span></el-checkbox>
                 <div v-if="!priceCols.allColumns.value.length" class="page-desc">暂无字段，点「读取飞书」拉取表格列</div>
               </div>
             </div>
@@ -101,9 +101,10 @@ const canEdit = computed(() => app.can('system', 2));
 const stores = ref<any[]>([]);
 const prices = ref<any[]>([]);
 // 后台（系统设置 → 门店表格绑定）保存的列顺序与别名：默认即飞书表格字段顺序，
-// service-name 固定显示为「项目名称」并排第一；调整后全端生效。
+// 「ID」字段固定排第一，service-name 显示为「项目名称」但不锁位；调整后全端生效。
 const priceOrder = ref<string[]>([]);
 const priceLabels = ref<Record<string, string>>({});
+const priceIdField = ref('');
 function priceLabel(c: string) { return priceLabels.value[c] || c; }
 function orderPriceFields(fs: { label: string; value: any }[]) {
   if (!priceOrder.value.length) return fs;
@@ -154,7 +155,18 @@ const priceCols = useTableColumns({
   moneyPattern: /价|金额|费|收款|卡扣|充值|price|amount|fee|cost/i,
 });
 function onPriceToggle(c: string) {
+  if (c === priceIdField.value) return; // ID 固定第一列，不允许隐藏
   if (!priceCols.toggle(c)) ElMessage.warning('最多显示 9 列，请先隐藏一列');
+}
+// 老版本浏览器可能存过不含 ID 的勾选集合；补上 ID 并放回第一列，保证「固定第一列」始终成立
+function ensureIdFirst() {
+  const id = priceIdField.value;
+  if (!id) return;
+  const sel = [...priceCols.selected.value];
+  if (sel.includes(id)) return;
+  if (sel.length >= 9) sel.pop();
+  sel.unshift(id);
+  priceCols.selected.value = priceCols.allColumns.value.filter((c) => sel.includes(c));
 }
 const dialog = ref(false); const editing = ref(false); const saving = ref(false);
 const priceDialog = ref(false); const editingPrice = ref('');
@@ -175,7 +187,9 @@ async function load() {
     if (cols && Array.isArray(cols.order)) priceOrder.value = cols.order;
     else priceOrder.value = [];
     priceLabels.value = cols?.labels || {};
+    priceIdField.value = cols?.idField || '';
     prices.value = p;
+    ensureIdFirst();
   } catch (e: any) { ElMessage.error(e.message || '加载失败'); }
 }
 onMounted(load);

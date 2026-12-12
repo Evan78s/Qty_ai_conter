@@ -128,7 +128,8 @@ export class BizRemoteController {
   /**
    * 项目价目表列配置：飞书子表的真实字段顺序 + 后台可调的生效顺序 + 中文别名。
    * 默认顺序 = 飞书表格字段顺序；后台在「系统设置 → 门店表格绑定」把顺序存进
-   * tableIds.priceColumnOrder（数组）覆盖默认；「service-name」固定显示为「项目名称」并排第一。
+   * tableIds.priceColumnOrder（数组）覆盖默认；「ID」字段固定排第一。
+   * 「service-name」显示为「项目名称」但不再锁位，顺序随其它列一起可调。
    * 必须声明在 @Get(':type') 之前，否则会被动态路由当成 type 吃掉。
    */
   @Get('price-columns')
@@ -141,7 +142,7 @@ export class BizRemoteController {
     const tables = await this.feishu.listTables(binding).catch(() => [] as { tableId: string; name: string }[]);
     return {
       tableId, tableName: tables.find((t) => t.tableId === tableId)?.name || '',
-      fields, order: cfg.order, nameField: cfg.nameField, labels: cfg.labels,
+      fields, order: cfg.order, idField: cfg.idField, nameField: cfg.nameField, labels: cfg.labels,
       configured: Array.isArray(ids.priceColumnOrder) && ids.priceColumnOrder.length > 0,
     };
   }
@@ -151,9 +152,18 @@ export class BizRemoteController {
     return String(s || '').trim().toLowerCase().replace(/[\s_-]/g, '');
   }
 
-  /** 价目表「项目名称」对应的真实字段（优先 service-name，兼容旧中文列名）。 */
+  /** 价目表「项目名称」对应的真实字段（优先 service-name，兼容旧中文列名）；只用于中文别名，不锁位。 */
   private priceNameField(fields: string[]): string {
     for (const alias of ['service-name', 'service_name', 'servicename', '项目名称', '名称', 'name']) {
+      const hit = fields.find((f) => this.priceColNorm(f) === this.priceColNorm(alias));
+      if (hit) return hit;
+    }
+    return '';
+  }
+
+  /** 价目表固定第一列的「ID」字段（兼容 id / 编号 / 项目ID / service-id 等写法）。找不到时返回空，不强行锁列。 */
+  private priceIdField(fields: string[]): string {
+    for (const alias of ['ID', 'id', '编号', '项目ID', '项目id', 'service-id', 'service_id', 'serviceid']) {
       const hit = fields.find((f) => this.priceColNorm(f) === this.priceColNorm(alias));
       if (hit) return hit;
     }
@@ -169,8 +179,8 @@ export class BizRemoteController {
     return '';
   }
 
-  /** 生效列顺序：后台配置优先（过滤失效列）→ 飞书顺序补新增列 → 项目名称列固定第一。 */
-  private effectivePriceOrder(fields: string[], saved: any): { order: string[]; nameField: string; labels: Record<string, string> } {
+  /** 生效列顺序：后台配置优先（过滤失效列）→ 飞书顺序补新增列 → ID 列固定第一。 */
+  private effectivePriceOrder(fields: string[], saved: any): { order: string[]; idField: string; nameField: string; labels: Record<string, string> } {
     let picked: string[] = [];
     if (Array.isArray(saved)) picked = saved.map((x) => String(x).trim()).filter(Boolean);
     else if (typeof saved === 'string' && saved.trim()) {
@@ -179,15 +189,16 @@ export class BizRemoteController {
     }
     const order = picked.filter((c) => fields.includes(c));
     for (const f of fields) if (!order.includes(f)) order.push(f);
-    const nameField = this.priceNameField(fields);
-    if (nameField) {
-      const i = order.indexOf(nameField);
+    const idField = this.priceIdField(fields);
+    if (idField) {
+      const i = order.indexOf(idField);
       if (i >= 0) order.splice(i, 1); // 已在第一位也要先移除，否则 unshift 会重复
-      order.unshift(nameField);
+      order.unshift(idField);
     }
+    const nameField = this.priceNameField(fields);
     const labels: Record<string, string> = {};
-    if (nameField) labels[nameField] = '项目名称';
-    return { order, nameField, labels };
+    if (nameField && nameField !== idField) labels[nameField] = '项目名称';
+    return { order, idField, nameField, labels };
   }
 
   /**

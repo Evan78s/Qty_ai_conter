@@ -282,17 +282,18 @@
         <el-form-item label="项目价目表 · 列顺序（后台调整，全端生效）">
           <div class="price-order-box">
             <div class="mini-note">
-              默认按飞书表格的字段顺序排列；「service-name」固定显示为「项目名称」并排第一列。用 ↑ ↓ 调整其余列顺序，点「保存绑定」后所有手机 / 电脑端统一生效。
+              默认按飞书表格的字段顺序排列；「ID」字段固定排第一列（不可移动），「service-name」显示为「项目名称」。用 ↑ ↓ 调整其余列顺序，点「保存绑定」后所有手机 / 电脑端统一生效。
               <el-button size="small" text type="primary" :loading="priceColumnsLoading" @click="loadPriceColumns(true)">重新拉取字段</el-button>
               <el-button size="small" text @click="resetPriceOrder">恢复飞书默认顺序</el-button>
             </div>
             <div v-if="priceColumnsError" class="mini-note" style="color:#B4472E">{{ priceColumnsError }}</div>
+            <div v-if="priceOrder.length && !priceIdField" class="mini-note" style="color:#B4472E">未在飞书价目表中找到「ID」字段（兼容 id / 编号 / 项目ID / service-id），当前第一列为「{{ priceOrder[0] }}」，不会强制锁列。</div>
             <div v-for="(c,i) in priceOrder" :key="c" class="price-order-row">
               <span class="po-idx">{{ i + 1 }}</span>
               <div class="po-name"><b>{{ priceLabels[c] || c }}</b><span v-if="priceLabels[c] && priceLabels[c] !== c">{{ c }}</span></div>
               <el-button size="small" text :disabled="i <= 1" @click="movePrice(i,-1)">↑</el-button>
               <el-button size="small" text :disabled="i === 0 || i >= priceOrder.length - 1" @click="movePrice(i,1)">↓</el-button>
-              <span v-if="i === 0" class="po-fixed">固定第一列</span>
+              <span v-if="i === 0" class="po-fixed">固定第一列 · {{ priceIdField || 'ID' }}</span>
             </div>
             <div v-if="!priceOrder.length" class="mini-note">暂无字段：新建绑定请先填 app_token 保存一次，再回来点「重新拉取字段」；已绑定门店请检查「门店档案 · 价目表」子表是否选对。</div>
           </div>
@@ -420,12 +421,12 @@ const loadingLedger = ref(false);
 const priceOrder = ref<string[]>([]);
 const priceFields = ref<string[]>([]);
 const priceLabels = ref<Record<string, string>>({});
-const priceNameField = ref('');
+const priceIdField = ref('');
 const priceColumnsError = ref('');
 const priceColumnsLoading = ref(false);
 function resetPriceState() {
   priceOrder.value = []; priceFields.value = []; priceLabels.value = {};
-  priceNameField.value = ''; priceColumnsError.value = '';
+  priceIdField.value = ''; priceColumnsError.value = '';
 }
 async function loadPriceColumns(force = false) {
   if (!bindForm.storeId || priceColumnsLoading.value || (priceOrder.value.length && !force)) return;
@@ -434,7 +435,7 @@ async function loadPriceColumns(force = false) {
     const d: any = await api.priceColumns(bindForm.storeId);
     priceFields.value = Array.isArray(d?.fields) ? d.fields : [];
     priceLabels.value = d?.labels || {};
-    priceNameField.value = d?.nameField || '';
+    priceIdField.value = d?.idField || '';
     priceOrder.value = Array.isArray(d?.order) && d.order.length ? [...d.order] : [...priceFields.value];
   } catch (e: any) {
     priceColumnsError.value = e?.message || '拉取字段失败';
@@ -443,7 +444,7 @@ async function loadPriceColumns(force = false) {
 }
 function movePrice(i: number, dir: number) {
   const j = i + dir;
-  // 第 0 项固定为「项目名称」，其它列不能越过它
+  // 第 0 项固定为「ID」，其它列不能越过它
   if (i <= 0 || j <= 0 || j >= priceOrder.value.length) return;
   const arr = [...priceOrder.value];
   [arr[i], arr[j]] = [arr[j], arr[i]];
@@ -451,10 +452,10 @@ function movePrice(i: number, dir: number) {
 }
 function resetPriceOrder() {
   const arr = [...priceFields.value];
-  const n = priceNameField.value;
+  const n = priceIdField.value;
   if (n) { const k = arr.indexOf(n); if (k >= 0) arr.splice(k, 1); arr.unshift(n); }
   priceOrder.value = arr;
-  ElMessage.success('已恢复飞书表格字段顺序，点「保存绑定」生效');
+  ElMessage.success('已恢复飞书表格字段顺序（ID 仍固定第一列），点「保存绑定」生效');
 }
 function onStoreChange() {
   // 换门店后旧子表列表作废，避免下拉里残留上一家门店的子表
