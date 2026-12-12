@@ -37,7 +37,7 @@
     <div class="grid g2" style="margin-top:16px">
       <div class="card"><div class="card-h"><h3>经营记录（最近 {{ visibleRecords.length }} 条）</h3></div><div class="card-b" style="padding:0">
         <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['日期','门店','营业额','字段数']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
-          <tr v-for="r in shown" :key="r.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{dateOf(r) || r.payload?.['周期'] || '—'}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{storeNameOf(r.storeId)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{numOf(r,'总营业额')}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{(r.payload?.fields||[]).length}}</td></tr>
+          <tr v-for="r in shown" :key="r.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{dateOf(r) || r.payload?.['周期'] || '—'}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{storeNameOf(r.storeId)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">¥{{fmt(numOf(r,'总营业额'))}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{(r.payload?.fields||[]).length}}</td></tr>
         </tbody></table>
         <div v-if="!shown.length" style="padding:20px;text-align:center;color:var(--ink2)">暂无记录</div>
       </div></div>
@@ -90,7 +90,7 @@ import { ElMessage } from 'element-plus';
 import { Download, Refresh } from '@element-plus/icons-vue';
 import { useAppStore } from '../stores/app';
 import { api } from '../api';
-import { useChart, axis } from '../composables';
+import { useChart, axis, formatYuan, yuanPlain } from '../composables';
 
 const router = useRouter(); const app = useAppStore();
 const range = ref('7'); const period = ref('day');
@@ -146,7 +146,8 @@ const sourceText = computed(() => {
 
 const storeLabel = computed(() => app.currentStore === 'all' ? '全部门店' : app.stores.find(s=>s.id===app.currentStore)?.name || '全部门店');
 function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
-function fmt(n: number) { return Math.abs(n) >= 10000 ? (n / 10000).toFixed(1) + '万' : String(Math.round(n)); }
+// 统一以「元」为单位、保留两位小数（不再缩写为「万」或取整）
+function fmt(n: number) { return formatYuan(n); }
 const FIELD_ALIAS: Record<string, string[]> = {
   '总营业额': ['总营业额', '营业额合计', '营业额', '营收', '业绩'],
   '耗卡': ['卡扣合计', '卡扣', '耗卡金额', '耗卡合计', '耗卡'],
@@ -265,7 +266,7 @@ const { render: renderTrend } = useChart(trendEl, () => {
   }
   const dates = Object.keys(byDate).sort();
   return {
-    tooltip: { trigger: 'axis' },
+    tooltip: { trigger: 'axis', valueFormatter: (v: any) => '¥' + formatYuan(v) },
     legend: { data: ['营业额', '耗卡'], right: 0, textStyle: { fontSize: 11, color: '#6B7B74' } },
     grid: { left: 50, right: 16, top: 30, bottom: 24 },
     xAxis: { type: 'category', data: dates.length ? dates.map((d) => d.slice(5)) : ['无数据'], ...axis },
@@ -348,9 +349,9 @@ async function runAi() {
   if (!visibleRecords.value.length) return ElMessage.warning('请先录入对账数据');
   aiLoading.value = true; aiResult.value = '';
   try {
-    const summary = visibleRecords.value.slice(0, 10).map((r) => `${dateOf(r) || r.payload?.['周期'] || ''} ${storeNameOf(r.storeId)} 营业额${numOf(r, '总营业额')}`).join('；');
+    const summary = visibleRecords.value.slice(0, 10).map((r) => `${dateOf(r) || r.payload?.['周期'] || ''} ${storeNameOf(r.storeId)} 营业额${yuanPlain(numOf(r, '总营业额'))}`).join('；');
     const data = await api.aiChat({
-      prompt: `以下是门店近期经营数据：${summary}。合计营业额 ¥${totals.value.revenue}，耗卡 ¥${totals.value.card}，充值 ¥${totals.value.recharge}。请给出经营分析与 3 条可执行建议。`,
+      prompt: `以下是门店近期经营数据：${summary}。合计营业额 ¥${yuanPlain(totals.value.revenue)}，耗卡 ¥${yuanPlain(totals.value.card)}，充值 ¥${yuanPlain(totals.value.recharge)}。请给出经营分析与 3 条可执行建议。`,
       system: '你是养生馆连锁运营顾问，分析基于数据、建议具体可执行，中文，简洁。',
       scene: 'reconcile',
     });
@@ -363,7 +364,7 @@ async function runAi() {
 function exportReport() {
   if (!visibleRecords.value.length) return ElMessage.warning('暂无数据可导出');
   const head = '日期,门店,营业额,耗卡,充值,字段数';
-  const rows = visibleRecords.value.map((r) => [dateOf(r) || r.payload?.['周期'] || '', storeNameOf(r.storeId), numOf(r, '总营业额'), numOf(r, '耗卡'), numOf(r, '充值'), (r.payload?.fields || []).length]
+  const rows = visibleRecords.value.map((r) => [dateOf(r) || r.payload?.['周期'] || '', storeNameOf(r.storeId), yuanPlain(numOf(r, '总营业额')), yuanPlain(numOf(r, '耗卡')), yuanPlain(numOf(r, '充值')), (r.payload?.fields || []).length]
     .map((x) => `"${String(x).replace(/"/g, '""')}"`).join(','));
   const blob = new Blob(['\ufeff' + [head, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);

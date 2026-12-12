@@ -80,7 +80,7 @@
             <tfoot v-if="ledgerDetail.length"><tr>
               <td colspan="2" style="text-align:right;padding:10px 12px;font-weight:700">合计（{{ ledgerDetail.length }} 条）</td>
               <td v-for="c in cols.visibleColumns.value" :key="c" :class="cols.isMoney(c) ? 'num' : ''" style="padding:10px 12px">
-                {{ cols.isMoney(c) ? '¥' + cols.sumOf(ledgerDetail, c).toLocaleString() : cols.sumOf(ledgerDetail, c) || '—' }}
+                {{ cols.isMoney(c) ? '¥' + fmt(cols.sumOf(ledgerDetail, c)) : cols.sumOf(ledgerDetail, c) || '—' }}
               </td>
             </tr></tfoot>
           </table>
@@ -99,7 +99,7 @@
       </div></div>
       <div class="card"><div class="card-h"><h3>客户来源渠道</h3></div><div class="card-b" style="padding:0">
         <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left;padding:11px 12px;background:#FAFBF9">渠道</th><th style="text-align:left;padding:11px 12px;background:#FAFBF9">识别金额</th></tr></thead><tbody>
-          <tr v-for="c in channels" :key="c.name"><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{c.name}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">¥{{c.value}}</td></tr>
+          <tr v-for="c in channels" :key="c.name"><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">{{c.name}}</td><td style="padding:10px 12px;border-bottom:1px solid var(--line2)">¥{{fmt(c.value)}}</td></tr>
         </tbody></table>
         <div v-if="!channels.length" style="padding:20px;text-align:center;color:var(--ink2)">对账文本中含「微信/支付宝/现金/美团/抖音」等渠道时可识别</div>
       </div></div>
@@ -162,7 +162,7 @@ import { ElMessage } from 'element-plus';
 import { Tools, Refresh } from '@element-plus/icons-vue';
 import { useAppStore } from '../stores/app';
 import { api } from '../api';
-import { useChart, axis, useTableColumns, MAX_TABLE_COLUMNS } from '../composables';
+import { useChart, axis, useTableColumns, MAX_TABLE_COLUMNS, formatYuan } from '../composables';
 
 const app = useAppStore();
 const period = ref('day'); const klineUnit = ref('week'); const metric = ref('revenue');
@@ -291,7 +291,8 @@ function dateOf(r: any): string {
   return toDateStr(p['开始日期'] || p['日期'] || '');
 }
 function storeNameOf(id: string) { return id ? (app.stores.find((s: any) => s.id === id)?.name || id) : '全部门店'; }
-function fmt(n: number) { return Math.abs(n) >= 10000 ? (n / 10000).toFixed(1) + '万' : String(Math.round(n)); }
+// 统一以「元」为单位、保留两位小数（不再缩写为「万」或取整）
+function fmt(n: number) { return formatYuan(n); }
 function weekKey(d: string): string {
   const dt = new Date(d); if (isNaN(dt.getTime())) return d;
   const day = (dt.getDay() + 6) % 7; dt.setDate(dt.getDate() - day);
@@ -388,7 +389,7 @@ const renders: Array<() => void> = [];
 const rKline = useChart(klineEl, () => {
   const d = klineData.value;
   return {
-    tooltip: { trigger: 'axis', valueFormatter: (v: any) => '¥' + Number(v).toLocaleString() },
+    tooltip: { trigger: 'axis', valueFormatter: (v: any) => '¥' + formatYuan(v) },
     grid: { left: 56, right: 16, top: 20, bottom: 30 },
     xAxis: { type: 'category', boundaryGap: false, data: d.length ? d.map((x) => x.key) : ['无数据'], ...axis, axisLabel: { ...axis.axisLabel, rotate: d.length > 15 ? 35 : 0, interval: d.length > 30 ? 1 : 0 } },
     yAxis: { type: 'value', scale: true, ...axis },
@@ -440,7 +441,7 @@ const rTrend = useChart(trendEl, () => {
   }
   const dates = Object.keys(byDate);
   return {
-    tooltip: { trigger: 'axis' }, legend: { data: ['营业额', '耗卡'], right: 0, textStyle: { fontSize: 11, color: '#6B7B74' } },
+    tooltip: { trigger: 'axis', valueFormatter: (v: any) => '¥' + formatYuan(v) }, legend: { data: ['营业额', '耗卡'], right: 0, textStyle: { fontSize: 11, color: '#6B7B74' } },
     grid: { left: 50, right: 16, top: 30, bottom: 24 }, xAxis: { type: 'category', data: dates.length ? dates : ['无数据'], ...axis }, yAxis: { type: 'value', ...axis },
     series: [
       { name: '营业额', type: 'bar', data: dates.map((d) => byDate[d].rev), itemStyle: { color: '#2E7D6B', borderRadius: [4, 4, 0, 0] }, barMaxWidth: 22 },

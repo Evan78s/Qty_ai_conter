@@ -23,6 +23,22 @@ export function isToday(ts: number | undefined | null): boolean {
   return d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
 }
 
+/**
+ * 金额统一按「元」显示：不再缩写为「万」、不再四舍五入取整，固定保留两位小数并带千分位。
+ * 用于总览驾驶舱 / 店铺业绩看板的日、周、月（含自定义时间段）看板。
+ */
+export function formatYuan(n: number | string | null | undefined): string {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '0.00';
+  return v.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** 纯数字两位小数（不带千分位），用于 CSV 导出、AI 提示词等不宜含逗号的文本。 */
+export function yuanPlain(n: number | string | null | undefined): string {
+  const v = Number(n);
+  return Number.isFinite(v) ? v.toFixed(2) : '0.00';
+}
+
 export const axis = {
   axisLine: { lineStyle: { color: '#E7ECE8' } },
   axisTick: { show: false },
@@ -113,7 +129,7 @@ export function useTableColumns(opts: {
     const v = f.value;
     if (v === undefined || v === null || v === '') return '—';
     const s = String(v).trim();
-    if (isMoney(col) && /^[\d,，.¥\s]+$/.test(s)) return '¥' + Number(s.replace(/[,，¥\s]/g, '')).toLocaleString();
+    if (isMoney(col) && /^[\d,，.¥\s]+$/.test(s)) return '¥' + formatYuan(Number(s.replace(/[,，¥\s]/g, '')));
     if (typeof v === 'object') return JSON.stringify(v);
     return s;
   }
