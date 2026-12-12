@@ -85,6 +85,8 @@
             </div>
             <div v-if="previewing" class="wp-tip">正在检查并自动纠错…</div>
             <template v-else-if="writePlans.length">
+              <div v-if="sessionImages.length" class="wp-img">📷 本次会话已收集 <b>{{ sessionImages.length }}</b> 张手抄工单图（仅同一次会话内有效，刷新或切换会话后需重新发图）</div>
+              <div v-else class="wp-img-warn">📷 本次会话没有工单图：确认写入时不会上传任何图片。若你刚发过图，请检查是否刷新过页面、切换过会话或新开了会话，然后在同一次会话里重新发图再确认。</div>
               <div v-for="(p, pi) in writePlans" :key="p.tableId" class="wp-table">
                 <div class="wp-table-h">
                   <span class="wp-table-name">目标表 {{ pi + 1 }}：<b>{{ p.tableName || p.tableId }}</b></span>
@@ -95,6 +97,7 @@
                   <div class="wp-cols"><span v-for="(v, k) in p.fields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
                   <div v-if="p.skipped && p.skipped.length" class="wp-skip">已自动跳过不可写/无对应列：{{ p.skipped.join('、') }}</div>
                   <div v-if="p.attachKey" class="wp-img">📎 「{{ p.attachKey }}」：{{ p.imageCount ? `将存入 ${p.imageCount} 张手抄工单图` : '本次无工单图，附件列保持原样' }}</div>
+                  <div v-else-if="sessionImages.length" class="wp-img-warn">⚠️ 工单图不会写入本表：{{ p.attachSkipReason || '未找到「原始工单图」附件列' }}<span v-if="p.attachColumns && p.attachColumns.length">（该表附件列：{{ p.attachColumns.join('、') }}）</span><br/>若「原始工单图」列在别的表里，请到「系统设置 → 门店表格绑定 → 对账写入目标表」把那张表勾选上（当前共 {{ writePlans.length }} 张目标表）。另外确认该列在飞书里的字段类型是「附件」，不是文本/超链接。</div>
                 </template>
               </div>
               <div v-if="autoFixNote" class="wp-fix">🔧 {{ autoFixNote }}</div>
@@ -672,6 +675,13 @@ async function saveReconcile() {
     if (res.syncError) ElMessage.warning(`本地已保存；${okN}/${results.length || okCount} 张表写入成功${imgNote}，失败：${res.syncError}`);
     else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录${imgNote}`);
     if (Array.isArray(res?.imageErrors) && res.imageErrors.length) ElMessage.warning(`工单图上传部分失败：${res.imageErrors.slice(0, 2).join('；')}`);
+    // 附件列没找到时给出可操作原因（弹窗，避免一闪而过看不清）
+    const skipReasons = Array.isArray(res?.attachSkipReasons) ? res.attachSkipReasons : [];
+    if (skipReasons.length) {
+      ElMessageBox.alert(skipReasons.join('\n\n'), '工单图未写入：目标表缺少可识别的附件列', {
+        type: 'warning', confirmButtonText: '知道了',
+      }).catch(() => {});
+    }
     hasImage.value = false;
     await Promise.all([loadLocal(), loadRemote()]);
   } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
@@ -781,6 +791,7 @@ async function runRollup() {
 .wp-cols { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
 .wp-skip { font-size: 11px; color: var(--ink3); margin-top: 6px; line-height: 1.6; }
 .wp-img { font-size: 11.5px; color: #2E7D6B; background: #F0F7F4; border-radius: 6px; padding: 5px 8px; margin-top: 6px; line-height: 1.6; }
+.wp-img-warn { font-size: 11.5px; color: #9A5B13; background: #FFF7E8; border: 1px solid #F0D9A8; border-radius: 6px; padding: 7px 9px; margin-top: 6px; line-height: 1.7; }
 .wp-err { font-size: 11.5px; color: #c45656; margin-top: 6px; }
 .wp-fix { font-size: 11.5px; color: var(--green-d); background: var(--green-l); border-radius: 6px; padding: 6px 8px; margin-top: 10px; line-height: 1.6; }
 .rollup-box { background: #FAFBF9; border: 1px solid var(--line2); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }

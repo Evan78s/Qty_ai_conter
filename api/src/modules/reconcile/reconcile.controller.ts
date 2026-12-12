@@ -376,6 +376,8 @@ export class ReconcileController {
           tableId: tid, tableName: tableNameById[tid] || '', ok: true, fields,
           matched: p.matched, skipped: p.skipped, dateKey: p.dateKey, storeKey: p.storeKey,
           attachKey, imageCount: attachKey ? imageCount : 0,
+          attachColumns: this.feishu.attachmentColumns(types),
+          attachSkipReason: attachKey ? '' : this.feishu.attachmentSkipReason(types),
         });
       } catch (e: any) {
         plans.push({ tableId: tid, tableName: tableNameById[tid] || '', ok: false, error: e?.message || '读取子表字段失败' });
@@ -438,6 +440,7 @@ export class ReconcileController {
     let imageTokens: { file_token: string }[] | null = null;
     let imageErrors: string[] = [];
     let imageUploaded = 0;
+    const attachSkipReasons: string[] = [];
     try {
       const binding = await this.binding(storeId);
       const targetIds = await this.feishu.reconcileTargetTables(binding);
@@ -468,6 +471,11 @@ export class ReconcileController {
           // 「原始工单图」附件列：飞书附件不能直接写文本，先上传素材换 file_token。
           // 同一批图只上传一次（imageTokens 缓存），多张目标表共用同一组 token。
           const attachKey = this.feishu.attachmentColumn(types);
+          // 找不到附件列时记录可操作原因，返回给前端提示，避免图片静默丢失
+          if (!attachKey && images.length) {
+            const reason = `【${tid}】${this.feishu.attachmentSkipReason(types)}`;
+            if (!attachSkipReasons.includes(reason)) attachSkipReasons.push(reason);
+          }
           if (attachKey && images.length) {
             if (imageTokens === null) {
               const up = await this.feishu.uploadReconcileImages(binding, images);
@@ -505,11 +513,12 @@ export class ReconcileController {
     payload.imageCount = images.length;
     payload.imageUploaded = imageUploaded;
     payload.imageErrors = imageErrors;
+    payload.attachSkipReasons = attachSkipReasons;
     await db.update(schema.bizRecords).set({ payload: JSON.stringify(payload) }).where(eq(schema.bizRecords.id, id));
     await this.audit.log('保存对账并同步飞书', 'reconcile', { userId: user.id, storeId, ip: req.ip }, syncError ? 'failed' : 'success', id);
     return {
       ok: true, id, results, feishuRecordId: results.find((r) => r.ok)?.recordId || '', syncError,
-      imageCount: images.length, imageUploaded, imageErrors,
+      imageCount: images.length, imageUploaded, imageErrors, attachSkipReasons,
     };
   }
 

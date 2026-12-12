@@ -111,6 +111,18 @@ export class FeishuService {
     return '';
   }
 
+  /** 该表所有附件列（type=17）的真实列名，用于诊断「为什么工单图没写进去」。 */
+  attachmentColumns(types: Record<string, number>): string[] {
+    return Object.keys(types || {}).filter((k) => Number(types[k]) === 17);
+  }
+
+  /** 找不到可写附件列时，给出可操作的原因说明（供写入方案展示，避免静默丢图）。 */
+  attachmentSkipReason(types: Record<string, number>): string {
+    const cols = this.attachmentColumns(types);
+    if (!cols.length) return '该表没有「附件」类型的列：请在飞书表里新建一列，字段类型选「附件」，并命名为「原始工单图」';
+    return `该表有附件列但未匹配：${cols.join('、')}。请把列名改为「原始工单图」，或确保它是唯一的附件列且名字含「工单/单据/凭证/原图/截图/图片/附件」`;
+  }
+
   /** dataURL → { buffer, mime, ext }；只接受 base64 图片，异常返回 null。 */
   private decodeImage(dataUrl: string): { buffer: Buffer; mime: string; ext: string } | null {
     const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(String(dataUrl || '').trim());
