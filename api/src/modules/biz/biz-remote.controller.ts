@@ -126,6 +126,71 @@ export class BizRemoteController {
   }
 
   /**
+   * 项目价目表列配置：飞书子表的真实字段顺序 + 后台可调的生效顺序 + 中文别名。
+   * 默认顺序 = 飞书表格字段顺序；后台在「系统设置 → 门店表格绑定」把顺序存进
+   * tableIds.priceColumnOrder（数组）覆盖默认；「service-name」固定显示为「项目名称」并排第一。
+   * 必须声明在 @Get(':type') 之前，否则会被动态路由当成 type 吃掉。
+   */
+  @Get('price-columns')
+  async priceColumns(@Query('storeId') storeId?: string) {
+    const { binding } = await this.binding(storeId);
+    const tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
+    const fields = await this.feishu.listFields(binding, tableId);
+    const ids = this.feishu.tableIds(binding) as any;
+    const cfg = this.effectivePriceOrder(fields, ids.priceColumnOrder);
+    const tables = await this.feishu.listTables(binding).catch(() => [] as { tableId: string; name: string }[]);
+    return {
+      tableId, tableName: tables.find((t) => t.tableId === tableId)?.name || '',
+      fields, order: cfg.order, nameField: cfg.nameField, labels: cfg.labels,
+      configured: Array.isArray(ids.priceColumnOrder) && ids.priceColumnOrder.length > 0,
+    };
+  }
+
+  /** 归一化列名：忽略大小写、空格、下划线、连字符，便于识别 service-name / service_name 等写法。 */
+  private priceColNorm(s: string): string {
+    return String(s || '').trim().toLowerCase().replace(/[\s_-]/g, '');
+  }
+
+  /** 价目表「项目名称」对应的真实字段（优先 service-name，兼容旧中文列名）。 */
+  private priceNameField(fields: string[]): string {
+    for (const alias of ['service-name', 'service_name', 'servicename', '项目名称', '名称', 'name']) {
+      const hit = fields.find((f) => this.priceColNorm(f) === this.priceColNorm(alias));
+      if (hit) return hit;
+    }
+    return '';
+  }
+
+  /** 按真实列从候选列名里挑一个（写飞书时用真实列名，避免被 createRecord 过滤掉）。 */
+  private pickPriceColumn(fields: string[], candidates: string[]): string {
+    for (const c of candidates) {
+      const hit = fields.find((f) => this.priceColNorm(f) === this.priceColNorm(c));
+      if (hit) return hit;
+    }
+    return '';
+  }
+
+  /** 生效列顺序：后台配置优先（过滤失效列）→ 飞书顺序补新增列 → 项目名称列固定第一。 */
+  private effectivePriceOrder(fields: string[], saved: any): { order: string[]; nameField: string; labels: Record<string, string> } {
+    let picked: string[] = [];
+    if (Array.isArray(saved)) picked = saved.map((x) => String(x).trim()).filter(Boolean);
+    else if (typeof saved === 'string' && saved.trim()) {
+      try { const a = JSON.parse(saved); picked = Array.isArray(a) ? a.map(String) : [saved]; }
+      catch { picked = saved.split(/[,，]/).map((x) => x.trim()); }
+    }
+    const order = picked.filter((c) => fields.includes(c));
+    for (const f of fields) if (!order.includes(f)) order.push(f);
+    const nameField = this.priceNameField(fields);
+    if (nameField) {
+      const i = order.indexOf(nameField);
+      if (i >= 0) order.splice(i, 1); // 已在第一位也要先移除，否则 unshift 会重复
+      order.unshift(nameField);
+    }
+    const labels: Record<string, string> = {};
+    if (nameField) labels[nameField] = '项目名称';
+    return { order, nameField, labels };
+  }
+
+  /**
    * 按模块读取：type = performance(店铺周月汇总) / ledger(门店每日台账) / store(门店档案) / price(价目表)。
    * 飞书读取成功时把结果写入 sync_mappings 只读快照；飞书故障/限流时返回最近快照并通过响应头标注离线。
    * 快照仅作只读降级，不改变"业务以飞书为准"的原则。
@@ -198,14 +263,20 @@ export class BizRemoteController {
     const { binding, sid } = await this.binding(body.storeId);
     const tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
     const p = body.payload || {};
-    const fields: Record<string, any> = {
-      项目名称: body.title || p.name || '',
-      类别: p.category || '',
-      售价: p.price ?? '',
-      耗卡价: p.cardPrice ?? '',
-      时长: p.duration || '',
-      状态: body.status === 'disabled' ? '下架' : '在售',
-    };
+    // 分店表格列名可能不同（如 service-name），一律按真实列名写，否则会被 createRecord 过滤掉。
+    const existing = await this.feishu.listFields(binding, tableId);
+    const col = (candidates: string[]) => this.pickPriceColumn(existing, candidates);
+    const pairs: Array<[string, any]> = [
+      [col(['service-name', 'service_name', '项目名称', '名称', 'name']), body.title || p.name || ''],
+      [col(['类别', 'category']), p.category || ''],
+      [col(['售价', 'price', '价格']), p.price ?? ''],
+      [col(['耗卡价', 'cardPrice', 'card_price']), p.cardPrice ?? ''],
+      [col(['时长', 'duration']), p.duration || ''],
+      [col(['状态', 'status']), body.status === 'disabled' ? '下架' : '在售'],
+    ];
+    const fields: Record<string, any> = {};
+    for (const [k, v] of pairs) if (k) fields[k] = v;
+    if (!Object.keys(fields).length) throw new BadRequestException(`价目表没有可写入的匹配字段（现有字段：${existing.join('、') || '无'}）`);
     if (body.recordId) await this.feishu.updateRecord(binding, tableId, body.recordId, fields);
     else await this.feishu.createRecord(binding, tableId, fields);
     return { ok: true, source: 'feishu' };

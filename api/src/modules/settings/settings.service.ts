@@ -94,15 +94,22 @@ export class SettingsService {
 
   async saveBinding(body: {
     id?: string; storeId: string; appToken: string; baseUrl?: string;
-    tableIds?: Record<string, string>; credentialId?: string | null; ownerName?: string; status?: string;
+    tableIds?: Record<string, any>; credentialId?: string | null; ownerName?: string; status?: string;
   }, user: any, ctx: AuditCtx) {
     await this.requirePlatform(user);
     if (!body.storeId || !body.appToken) throw new BadRequestException('请选择门店并填写多维表格 app_token');
+    // 项目价目表列顺序由后台在绑定弹窗里调整；只存字符串数组，避免脏数据进 JSON
+    const ids: Record<string, any> = { ...(body.tableIds || {}) };
+    if (ids.priceColumnOrder !== undefined) {
+      ids.priceColumnOrder = Array.isArray(ids.priceColumnOrder)
+        ? [...new Set(ids.priceColumnOrder.map((x: any) => String(x).trim()).filter(Boolean))]
+        : [];
+    }
     const data = {
       storeId: body.storeId,
       appToken: body.appToken.trim(),
       baseUrl: (body.baseUrl || '').trim(),
-      tableIds: JSON.stringify(body.tableIds || {}),
+      tableIds: JSON.stringify(ids),
       credentialId: body.credentialId || null,
       ownerName: (body.ownerName || user?.displayName || '').trim(),
       status: body.status || 'active',

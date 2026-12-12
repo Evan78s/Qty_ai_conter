@@ -461,7 +461,8 @@ export class FeishuService {
       return s.slice(0, 24);
     };
     const date = toDateStr(get('日期', 'date', '开始日期', '开始', '周期开始', '周期'));
-    const title = flat(get('门店', '项目名称', '名称', 'title'));
+    // 价目表的项目名称列可能是英文技术名 service-name；识别出来后前端编辑弹窗才有默认值
+    const title = flat(get('门店', '项目名称', 'service-name', 'service_name', '名称', 'name', 'title'));
     const payload: any = {
       date,
       fields,
@@ -473,8 +474,8 @@ export class FeishuService {
     // 价目表保留专题字段，页面可直接取 payload.category / price / cardPrice / duration
     if (bizType === 'price') {
       payload.category = flat(get('类别', 'category')) || '理疗';
-      payload.price = flat(get('售价', 'price'));
-      payload.cardPrice = flat(get('耗卡价', 'cardPrice'));
+      payload.price = flat(get('售价', 'price', '价格'));
+      payload.cardPrice = flat(get('耗卡价', 'cardPrice', 'card_price'));
       payload.duration = flat(get('时长', 'duration'));
     }
     if (bizType === 'store') {

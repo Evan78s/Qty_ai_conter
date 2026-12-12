@@ -279,6 +279,24 @@
             </div>
           </div>
         </el-form-item>
+        <el-form-item label="项目价目表 · 列顺序（后台调整，全端生效）">
+          <div class="price-order-box">
+            <div class="mini-note">
+              默认按飞书表格的字段顺序排列；「service-name」固定显示为「项目名称」并排第一列。用 ↑ ↓ 调整其余列顺序，点「保存绑定」后所有手机 / 电脑端统一生效。
+              <el-button size="small" text type="primary" :loading="priceColumnsLoading" @click="loadPriceColumns(true)">重新拉取字段</el-button>
+              <el-button size="small" text @click="resetPriceOrder">恢复飞书默认顺序</el-button>
+            </div>
+            <div v-if="priceColumnsError" class="mini-note" style="color:#B4472E">{{ priceColumnsError }}</div>
+            <div v-for="(c,i) in priceOrder" :key="c" class="price-order-row">
+              <span class="po-idx">{{ i + 1 }}</span>
+              <div class="po-name"><b>{{ priceLabels[c] || c }}</b><span v-if="priceLabels[c] && priceLabels[c] !== c">{{ c }}</span></div>
+              <el-button size="small" text :disabled="i <= 1" @click="movePrice(i,-1)">↑</el-button>
+              <el-button size="small" text :disabled="i === 0 || i >= priceOrder.length - 1" @click="movePrice(i,1)">↓</el-button>
+              <span v-if="i === 0" class="po-fixed">固定第一列</span>
+            </div>
+            <div v-if="!priceOrder.length" class="mini-note">暂无字段：新建绑定请先填 app_token 保存一次，再回来点「重新拉取字段」；已绑定门店请检查「门店档案 · 价目表」子表是否选对。</div>
+          </div>
+        </el-form-item>
       </el-form>
       <template #footer><el-button @click="bindDialog = false">取消</el-button><el-button type="primary" :loading="saving" @click="saveBinding">保存绑定</el-button></template>
     </el-dialog>
@@ -398,10 +416,52 @@ const bindDialog = ref(false);
 const bindForm = reactive<any>({ id: '', storeId: '', appToken: '', baseUrl: '', credentialId: '', tableIds: {} });
 const ledgerTables = ref<{ tableId: string; name: string }[]>([]);
 const loadingLedger = ref(false);
+/* 项目价目表列顺序：默认取飞书表格字段顺序，后台调整后存 tableIds.priceColumnOrder，全端生效 */
+const priceOrder = ref<string[]>([]);
+const priceFields = ref<string[]>([]);
+const priceLabels = ref<Record<string, string>>({});
+const priceNameField = ref('');
+const priceColumnsError = ref('');
+const priceColumnsLoading = ref(false);
+function resetPriceState() {
+  priceOrder.value = []; priceFields.value = []; priceLabels.value = {};
+  priceNameField.value = ''; priceColumnsError.value = '';
+}
+async function loadPriceColumns(force = false) {
+  if (!bindForm.storeId || priceColumnsLoading.value || (priceOrder.value.length && !force)) return;
+  priceColumnsLoading.value = true; priceColumnsError.value = '';
+  try {
+    const d: any = await api.priceColumns(bindForm.storeId);
+    priceFields.value = Array.isArray(d?.fields) ? d.fields : [];
+    priceLabels.value = d?.labels || {};
+    priceNameField.value = d?.nameField || '';
+    priceOrder.value = Array.isArray(d?.order) && d.order.length ? [...d.order] : [...priceFields.value];
+  } catch (e: any) {
+    priceColumnsError.value = e?.message || '拉取字段失败';
+    priceOrder.value = []; priceFields.value = [];
+  } finally { priceColumnsLoading.value = false; }
+}
+function movePrice(i: number, dir: number) {
+  const j = i + dir;
+  // 第 0 项固定为「项目名称」，其它列不能越过它
+  if (i <= 0 || j <= 0 || j >= priceOrder.value.length) return;
+  const arr = [...priceOrder.value];
+  [arr[i], arr[j]] = [arr[j], arr[i]];
+  priceOrder.value = arr;
+}
+function resetPriceOrder() {
+  const arr = [...priceFields.value];
+  const n = priceNameField.value;
+  if (n) { const k = arr.indexOf(n); if (k >= 0) arr.splice(k, 1); arr.unshift(n); }
+  priceOrder.value = arr;
+  ElMessage.success('已恢复飞书表格字段顺序，点「保存绑定」生效');
+}
 function onStoreChange() {
   // 换门店后旧子表列表作废，避免下拉里残留上一家门店的子表
   ledgerTables.value = [];
+  resetPriceState();
   loadLedgerTables();
+  loadPriceColumns();
 }
 async function loadLedgerTables(force = false) {
   if (!bindForm.storeId || loadingLedger.value || (ledgerTables.value.length && !force)) return;
@@ -421,11 +481,14 @@ function openBinding(row?: any) {
   if (row) Object.assign(bindForm, { id: row.id, storeId: row.storeId, appToken: row.appToken, baseUrl: row.baseUrl, credentialId: row.credentialId, tableIds: { ...row.tableIds } });
   else Object.assign(bindForm, { id: '', storeId: '', appToken: '', baseUrl: '', credentialId: '', tableIds: {} });
   ledgerTables.value = [];
+  resetPriceState();
   bindDialog.value = true;
   // 已保存的绑定可直接拉取子表；新建绑定需先填 app_token 并保存后再回来选
-  if (bindForm.id && bindForm.storeId) loadLedgerTables();
+  if (bindForm.id && bindForm.storeId) { loadLedgerTables(); loadPriceColumns(); }
 }
 async function saveBinding() {
+  // 有字段才写，避免新建绑定时用空数组覆盖已有配置
+  if (priceOrder.value.length) bindForm.tableIds.priceColumnOrder = [...priceOrder.value];
   saving.value = true;
   try { await api.saveBinding(bindForm); ElMessage.success('绑定已保存'); bindDialog.value = false; await load(); }
   catch (e: any) { ElMessage.error(e.message || '保存失败'); }
@@ -554,6 +617,14 @@ onUnmounted(stopPolling);
 .subtable-label{width:150px;flex-shrink:0;display:flex;flex-direction:column;gap:2px}
 .subtable-label b{font-size:13px;color:var(--ink,#1F2A26)}
 .subtable-label span{font-size:11px;color:var(--ink2,#6B7B74)}
+.price-order-box{width:100%;border:1px solid var(--line2,#e8ece9);border-radius:10px;padding:12px;background:var(--panel2,#F7F9F7)}
+.price-order-box>.mini-note{line-height:1.7;margin-bottom:8px}
+.price-order-row{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px dashed var(--line2,#e8ece9)}
+.po-idx{width:22px;height:22px;flex:0 0 22px;border-radius:6px;background:#E6EFEA;color:#2E7D6B;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.po-name{flex:1;display:flex;align-items:baseline;gap:8px;min-width:0}
+.po-name b{font-size:13px;color:var(--ink,#1F2A26)}
+.po-name span{font-size:11px;color:var(--ink2,#6B7B74);word-break:break-all}
+.po-fixed{font-size:11px;color:#2E7D6B;background:var(--green-l,#EAF5F0);border-radius:5px;padding:2px 6px;white-space:nowrap}
 .recover-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 16px}
 .recover-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 @media(max-width:640px){.recover-grid{grid-template-columns:1fr}}

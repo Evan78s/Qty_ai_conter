@@ -59,6 +59,10 @@ function demoResponse(path: string, method: string): any {
   ];
   if (path.includes('/users')) return [];
   if (path.includes('/audit')) return [];
+  if (path.includes('/biz-remote/price-columns')) {
+    const fields = ['service-name', 'category', 'price', 'card_price', 'duration', 'status'];
+    return { tableId: 'tbl_price_demo', tableName: '项目价目表', fields, order: fields, nameField: 'service-name', labels: { 'service-name': '项目名称' }, configured: false };
+  }
   if (path.includes('/biz/')) return isGet ? [] : { ok: true, id: 'demo' };
   if (path.includes('/ai-assistant/conversations')) {
     if (isGet && /\/messages$/.test(path)) return [];
@@ -279,6 +283,8 @@ export const api = {
   bizRemote: (type: string, storeId = 'all') => raw(`/biz-remote/${type}?storeId=${encodeURIComponent(storeId)}`),
   bizRemoteMeta: (storeId = 'all') => raw(`/biz-remote/meta?storeId=${encodeURIComponent(storeId)}`),
   bizRemoteDiagnose: (storeId = 'all') => raw(`/biz-remote/diagnose?storeId=${encodeURIComponent(storeId)}`),
+  // 项目价目表列配置：飞书真实字段顺序 + 后台调整后的生效顺序 + service-name→项目名称 别名
+  priceColumns: (storeId = 'all') => raw(`/biz-remote/price-columns?storeId=${encodeURIComponent(storeId)}`),
   bizRemoteWrite: (type: string, body: any) => raw(`/biz-remote/${type}`, { method: 'POST', body: JSON.stringify(body) }),
   bizRemoteDelete: (type: string, recordId: string) => raw(`/biz-remote/${type}/${encodeURIComponent(recordId)}`, { method: 'DELETE' }),
   reconcileTables: (storeId = 'all') => raw(`/reconcile/tables?storeId=${encodeURIComponent(storeId)}`),

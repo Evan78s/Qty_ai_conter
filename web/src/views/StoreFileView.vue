@@ -24,7 +24,7 @@
     <div class="card" style="margin-top:16px">
       <div class="card-h"><h3>项目价目表 · {{ firstStoreName }}</h3>
         <div class="col-actions">
-          <span class="page-desc">共 {{ prices.length }} 条 · 显示 {{ priceCols.visibleColumns.value.length }}/{{ priceCols.allColumns.value.length }} 字段（按表格实际列）</span>
+          <span class="page-desc">共 {{ prices.length }} 条 · 显示 {{ priceCols.visibleColumns.value.length }}/{{ priceCols.allColumns.value.length }} 字段（按飞书字段顺序，可在系统设置调整）</span>
           <el-popover placement="bottom-end" :width="290" trigger="click">
             <template #reference><el-button size="small"><el-icon><Tools /></el-icon>列设置</el-button></template>
             <div class="col-panel">
@@ -34,8 +34,9 @@
                 <el-button link size="small" @click="priceCols.clearAll()">清空</el-button>
                 <el-button link size="small" @click="priceCols.resetAuto()">按排版推荐</el-button>
               </div>
+              <div class="price-col-note">列的排列顺序在「系统设置 → 门店表格绑定」里调整，改完全端生效。</div>
               <div class="col-list">
-                <el-checkbox v-for="c in priceCols.allColumns.value" :key="c" :model-value="priceCols.selected.value.includes(c)" @change="onPriceToggle(c)">{{ c }}</el-checkbox>
+                <el-checkbox v-for="c in priceCols.allColumns.value" :key="c" :model-value="priceCols.selected.value.includes(c)" @change="onPriceToggle(c)">{{ priceLabel(c) }}<span v-if="priceLabel(c) !== c" class="price-col-real">（{{ c }}）</span></el-checkbox>
                 <div v-if="!priceCols.allColumns.value.length" class="page-desc">暂无字段，点「读取飞书」拉取表格列</div>
               </div>
             </div>
@@ -45,7 +46,7 @@
       </div>
       <div class="card-b" style="padding:0">
         <div style="overflow-x:auto"><table class="price-table"><thead><tr>
-          <th v-for="c in priceCols.visibleColumns.value" :key="c">{{ c }}</th>
+          <th v-for="c in priceCols.visibleColumns.value" :key="c">{{ priceLabel(c) }}</th>
           <th v-if="canEdit">操作</th>
         </tr></thead><tbody>
           <tr v-for="p in prices" :key="p.id">
@@ -90,7 +91,7 @@
 <script setup lang="ts">
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
-import { ref, onMounted, computed } from 'vue';
+import { ref, onMounted, computed, watch } from 'vue';
 import { useAppStore } from '../stores/app';
 import { Plus, Tools } from '@element-plus/icons-vue';
 import { useTableColumns } from '../composables';
@@ -99,6 +100,16 @@ const app = useAppStore();
 const canEdit = computed(() => app.can('system', 2));
 const stores = ref<any[]>([]);
 const prices = ref<any[]>([]);
+// 后台（系统设置 → 门店表格绑定）保存的列顺序与别名：默认即飞书表格字段顺序，
+// service-name 固定显示为「项目名称」并排第一；调整后全端生效。
+const priceOrder = ref<string[]>([]);
+const priceLabels = ref<Record<string, string>>({});
+function priceLabel(c: string) { return priceLabels.value[c] || c; }
+function orderPriceFields(fs: { label: string; value: any }[]) {
+  if (!priceOrder.value.length) return fs;
+  const rank = new Map(priceOrder.value.map((c, i) => [c, i]));
+  return [...fs].sort((a, b) => (rank.get(a.label) ?? 1e6) - (rank.get(b.label) ?? 1e6));
+}
 
 // 价目表列完全按飞书表格实际字段生成：normalizeRecord 已把每行真实列摊平成
 // payload.fields=[{label,value}]，同时把每列平铺到 payload[k]。优先用 fields（顺序即表列顺序），
@@ -113,7 +124,7 @@ function priceFieldsOf(p: any): { label: string; value: any }[] {
       const statusVal = pay['状态'] ?? (p?.status === 'active' ? '在售' : p?.status === 'disabled' ? '下架' : '');
       if (statusVal !== '' && statusVal !== undefined && statusVal !== null) out.push({ label: '状态', value: statusVal });
     }
-    return out;
+    return orderPriceFields(out);
   }
   const fallback: { label: string; value: any }[] = [];
   const known = ['项目名称', '类别', '售价', '耗卡价', '时长', '状态'];
@@ -132,15 +143,15 @@ function priceFieldsOf(p: any): { label: string; value: any }[] {
     if (fallback.some((f) => f.label === k)) continue;
     if (v !== '' && v !== undefined && v !== null) fallback.push({ label: k, value: v });
   }
-  return fallback;
+  return orderPriceFields(fallback);
 }
-// 推荐顺序仅为兼容旧表，实际显示哪些列由飞书表格真实字段决定
+// 默认顺序 = 飞书表格字段顺序（后台可调，见 priceOrder）；不再用硬编码推荐列打乱顺序
 const priceCols = useTableColumns({
   storageKey: 'yyh.storefile.price.columns.v1',
   records: prices,
   fieldsOf: priceFieldsOf,
-  preferred: ['项目名称', '类别', '售价', '耗卡价', '时长', '状态'],
-  moneyPattern: /价|金额|费|收款|卡扣|充值/,
+  preferred: [],
+  moneyPattern: /价|金额|费|收款|卡扣|充值|price|amount|fee|cost/i,
 });
 function onPriceToggle(c: string) {
   if (!priceCols.toggle(c)) ElMessage.warning('最多显示 9 列，请先隐藏一列');
@@ -153,16 +164,23 @@ const firstStoreName = computed(() => app.stores.find((s: any) => s.id === app.c
 
 async function load() {
   try {
-    const [s, p] = await Promise.all([
+    const [s, p, cols] = await Promise.all([
       api.get('/stores'),
       // 价目表优先读该门店配置的飞书子表；未配置/失败时降级到本地
       api.bizRemote('price', app.currentStore).catch(() => api.bizList('price', app.currentStore)),
+      // 列顺序/别名由后台配置；读取失败不阻断数据展示（退回记录本身的字段顺序）
+      api.priceColumns(app.currentStore).catch(() => null),
     ]);
     stores.value = Array.isArray(s) ? s : [];
+    if (cols && Array.isArray(cols.order)) priceOrder.value = cols.order;
+    else priceOrder.value = [];
+    priceLabels.value = cols?.labels || {};
     prices.value = p;
   } catch (e: any) { ElMessage.error(e.message || '加载失败'); }
 }
 onMounted(load);
+// 一店一表：切换门店后列顺序也要跟着该门店的绑定配置刷新
+watch(() => app.currentStore, () => load());
 
 function openCreate() { editing.value = false; form.value = { id: '', name: '', address: '', managerName: '', staffCount: 0 }; dialog.value = true; }
 function openEdit(s: any) { editing.value = true; form.value = { id: s.id, name: s.name, address: s.address || '', managerName: s.managerName || '', staffCount: s.staffCount || 0 }; dialog.value = true; }
@@ -232,6 +250,8 @@ async function removePrice(p: any) {
 .col-ops { display: flex; gap: 4px; border-bottom: 1px solid var(--line2); padding-bottom: 6px; margin-bottom: 6px; }
 .col-list { max-height: 300px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
 .col-list .el-checkbox { margin-right: 0; height: 26px; }
+.price-col-note { font-size: 11px; color: var(--ink2); line-height: 1.6; background: var(--green-l, #EAF5F0); border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; }
+.price-col-real { font-size: 11px; color: var(--ink3, #9AA8A2); }
 .price-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .price-table th { text-align: left; padding: 11px 12px; background: #FAFBF9; color: var(--ink2); font-weight: 600; white-space: nowrap; border-bottom: 1px solid var(--line2); }
 .price-table td { padding: 10px 12px; border-bottom: 1px solid var(--line2); white-space: nowrap; }
