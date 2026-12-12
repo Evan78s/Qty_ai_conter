@@ -15,6 +15,12 @@ import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-url';
 import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT } from '../../common/openai-response';
 
+/** 内置场景：全新安装由 seed 写入；老库升级时由 get() 幂等补齐，保证「AI 助手」可单独绑模型。 */
+const BUILTIN_SCENES: Array<[string, string]> = [
+  ['reconcile', '店铺对账核对'], ['ads', '投流数据分析'], ['social', '自媒体内容创作'],
+  ['service', 'AI 客服回复'], ['video', '视频生成'], ['assistant', 'AI 助手'],
+];
+
 /** AI 模型与密钥：全局配置 + 场景绑定，Key 加密存储，测试连接走后端代理不暴露 Key。 */
 @Controller('api/ai-config')
 @UseGuards(AuthGuard)
@@ -27,7 +33,18 @@ export class AiConfigController {
     const all = await db.select().from(schema.aiConfigs);
     const global = all.find((c) => c.scope === 'platform') || all.find((c) => c.isDefault);
     const personal = all.find((c) => c.scope === 'user' && c.scopeId === user.id);
-    const scenes = await db.select().from(schema.aiScenes);
+    let scenes = await db.select().from(schema.aiScenes);
+    // 老库升级补齐缺失的内置场景（只补不覆盖，已有模型绑定/提示词不受影响）
+    const missing = BUILTIN_SCENES.filter(([code]) => !scenes.some((s) => s.sceneCode === code));
+    if (missing.length) {
+      try {
+        await db.insert(schema.aiScenes).values(missing.map(([sceneCode, name]) => ({
+          id: newId('scn'), tenantId: user.tenantId || '', sceneCode, name,
+          temperature: sceneCode === 'social' ? '0.8' : '0.3', enabled: true, createdAt: Date.now(),
+        })));
+      } catch { /* 并发补齐时唯一键冲突，忽略后重查 */ }
+      scenes = await db.select().from(schema.aiScenes);
+    }
     const mask = (c: any) => c ? ({
       provider: c.provider, baseUrl: normalizeBaseUrl(c.baseUrl), model: c.model, temperature: c.temperature,
       apiKeyMasked: c.apiKeyEnc ? maskSecret(decrypt(c.apiKeyEnc)) : '', hasKey: !!c.apiKeyEnc,
@@ -232,7 +249,7 @@ export class AiConfigController {
         else if (res.status === 401 || /authentication|invalid.*key|unauthorized/i.test(err)) {
           const looksAiportoKey = /^sk-wb-/i.test(apiKey);
           if (/aiporto\.net/i.test(url) && !looksAiportoKey) {
-            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 https://www.aiporto.net/workbench 模型配置页创建 Key 并填入保存';
+            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 https://www.aiporto.net/keys 「API Key 页」领取或轮换 Key 并填入保存（明文只显示一次）';
           } else if (!/aiporto\.net/i.test(url) && looksAiportoKey) {
             hint = '；当前保存的 Key 是 Aiporto 格式（sk-wb- 开头），不能用于当前供应商。切换供应商后必须在「全局 API Key」框填入对应厂家的 Key 再保存——Key 框留空会沿用旧 Key';
           } else if (/\/api\/plan\//i.test(url) && !/^ak-/i.test(apiKey)) {
@@ -309,7 +326,7 @@ export class AiConfigController {
       }).filter((x: any) => typeof x === 'string' && x.trim());
       return {
         ok: true, models, url,
-        hint: models.length ? '' : `网关已连通但未返回模型列表（返回字段：${Object.keys(data || {}).join(', ') || '空'}）。请确认已购买套餐、Key 有效；也可到 Aiporto「可用模型」页手动复制模型名。`,
+        hint: models.length ? '' : `网关已连通但未返回模型列表（返回字段：${Object.keys(data || {}).join(', ') || '空'}）。请确认已购买套餐、Key 有效；也可到 Aiporto「模型配置」页（https://www.aiporto.net/workbench）一键复制模型名。`,
       };
     } catch (e: any) {
       throw new BadRequestException(`拉取失败（${url}）：${e?.message || e}`);
@@ -370,7 +387,7 @@ export class AiConfigController {
         if (res.status === 401 || /authentication|invalid.*key|unauthorized/i.test(err)) {
           const looksAiportoKey = /^sk-wb-/i.test(apiKey);
           if (/aiporto\.net/i.test(url) && !looksAiportoKey) {
-            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 https://www.aiporto.net/workbench 模型配置页创建 Key 并填入保存';
+            hint = '；当前保存的 Key 不是 Aiporto 格式（sk-wb- 开头），请到 https://www.aiporto.net/keys 「API Key 页」领取或轮换 Key 并填入保存（明文只显示一次）';
           } else if (!/aiporto\.net/i.test(url) && looksAiportoKey) {
             hint = '；当前保存的 Key 是 Aiporto 格式（sk-wb- 开头），不能用于当前供应商。切换供应商后必须在「全局 API Key」框填入对应厂家的 Key 再保存——Key 框留空会沿用旧 Key';
           } else if (cfg.scope === 'user') {

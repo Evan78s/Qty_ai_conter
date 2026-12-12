@@ -381,7 +381,8 @@ async function send() {
   let reply: Msg;
   try {
     // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
-    const data = await api.aiChat({ messages: history, system: SYSTEM, images });
+    // 传 scene=assistant：让「AI 模型与密钥 → 场景模型绑定」里给 AI 助手单独指定的模型生效
+    const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant' });
     reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '' };
     pendingImages.value = []; // 发送成功才清图，失败时保留方便重试
   } catch (e: any) {

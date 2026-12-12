@@ -4,7 +4,7 @@
     <div class="card"><div class="card-h"><h3>🔑 全局默认模型（所有用户回退使用）</h3><span class="tag g">总管理员可配置</span></div><div class="card-b">
       <div class="grid g3">
         <el-form-item label="默认供应商"><el-select v-model="global.provider" style="width:100%" :disabled="!canEditGlobal"><el-option label="Aiporto 智港（推荐）" value="aiporto"/><el-option label="DeepSeek" value="deepseek"/><el-option label="方舟 Agent Plan" value="arkplan"/><el-option label="方舟 Ark（按量）" value="ark"/><el-option label="阿里百炼" value="bailian"/><el-option label="自定义接口" value="custom"/></el-select></el-form-item>
-        <el-form-item label="默认模型"><el-input v-model="global.model" placeholder="如 deepseek-chat" :disabled="!canEditGlobal" /></el-form-item>
+        <el-form-item label="默认模型（当前模型）"><el-select v-model="global.model" filterable allow-create default-first-option clearable placeholder="选一个或手动输入模型名" style="width:100%" :disabled="!canEditGlobal"><el-option v-for="m in availableModels" :key="m" :label="m" :value="m" /><el-option v-if="global.model && !availableModels.includes(global.model)" :label="global.model + '（当前已保存）'" :value="global.model" /></el-select></el-form-item>
         <el-form-item label="全局 API Key"><el-input v-model="global.apiKey" type="password" :placeholder="global.hasKey ? ('已配置 '+global.apiKeyMasked+'，留空不修改') : '粘贴 API Key'" show-password :disabled="!canEditGlobal" /><div v-if="keyStale" class="mini-note" style="color:#D64545;margin-top:4px;font-weight:600">⚠️ 当前保存的是上一家供应商的 Key。切换供应商后必须在这里填入新厂家的 Key 再保存，留空会沿用旧 Key 导致 401 认证失败。</div></el-form-item>
       </div>
       <div class="grid g2">
@@ -12,12 +12,12 @@
         <el-form-item label="温度"><el-input v-model="global.temperature" placeholder="0.3" :disabled="!canEditGlobal" /></el-form-item>
       </div>
       <div v-if="isAiporto" class="aiporto-guide">
-        <div class="ag-head"><b>🛳 Aiporto 智港 · 开通三步</b><span>一个 Key 接入多家大模型，统一额度与账单</span></div>
-        <div class="ag-links"><a href="https://www.aiporto.net/register" target="_blank" rel="noopener">① 免费注册 ↗</a><a href="https://www.aiporto.net/plans" target="_blank" rel="noopener">② 选择套餐 ↗</a><a href="https://www.aiporto.net/workbench" target="_blank" rel="noopener">③ 模型配置 / 创建Key ↗</a><a href="https://www.aiporto.net/models" target="_blank" rel="noopener">可用模型（复制模型名）↗</a><a href="https://www.aiporto.net/orders" target="_blank" rel="noopener">订单领 Key ↗</a><a href="https://www.aiporto.net/docs" target="_blank" rel="noopener">接入指南 ↗</a></div>
+        <div class="ag-head"><b>🛳 Aiporto 智港 · 开通三步</b><span>一个账户一把 Key（sk-wb- 开头），升降级沿用；订单只是购买记录</span></div>
+        <div class="ag-links"><a href="https://www.aiporto.net/register" target="_blank" rel="noopener">① 免费注册 ↗</a><a href="https://www.aiporto.net/plans" target="_blank" rel="noopener">② 购买套餐（自动开通 Key）↗</a><a href="https://www.aiporto.net/keys" target="_blank" rel="noopener">③ API Key 页领取 / 轮换 ↗</a><a href="https://www.aiporto.net/workbench" target="_blank" rel="noopener">模型配置（复制模型名）↗</a><a href="https://www.aiporto.net/models" target="_blank" rel="noopener">可用模型 ↗</a><a href="https://www.aiporto.net/docs" target="_blank" rel="noopener">接入指南 ↗</a></div>
         <div class="ag-model"><span>模型名：</span><el-select v-model="global.model" filterable allow-create default-first-option placeholder="可从下拉选，也可直接输入模型名" style="width:280px" :disabled="!canEditGlobal"><el-option v-for="m in availableModels" :key="m" :label="m" :value="m" /></el-select><el-button size="small" :loading="modelsLoading" :disabled="!canEditGlobal" @click="loadModels">拉取可用模型</el-button><span class="mini-note" style="margin:0">Key 形如 sk-wb-xxx；模型名到「模型配置」页一键复制，通常就是 <code>deepseek-chat</code> 这类官方名，按页面显示原样填写即可。</span></div>
         <div class="ag-tip" :class="modelMsgType">{{ modelMsg }}</div>
         <div class="mini-note" style="margin:6px 0 0">若报 <b>HTTP 502 upstream unavailable</b>：表示 Aiporto 网关没拿到上游的有效响应（通道不可达、挂起或上游密钥失效），<b>不是</b>地址或 Key 填错，也不需要你手动开流式——网关已自动把非流式请求转成上游流式并聚合回标准 JSON，本系统也默认用流式 + 150 秒软超时（避免服务器网关 504，可用环境变量 `AI_SOFT_TIMEOUT_MS` 调整）。请把报错里的模型名与请求时间反馈给运营方核查通道；若返回 401，则是上游 Key 失效需运营方更换。</div>
-        <div class="mini-note" style="margin:6px 0 0">接口地址按官方指南填 <code>https://gw.aiporto.net/v1</code>（<b>必须带 /v1</b>）。<b>不要把 <code>/v1/models</code> 或 <code>/v1/chat/completions</code> 粘进来</b>——系统会自动纠正，但请以这里的写法为准。拉不到列表也能用：打开「模型配置」页一键复制模型名，粘贴到模型框即可（支持手动输入）。</div>
+        <div class="mini-note" style="margin:6px 0 0">接口地址按官方指南填 <code>https://gw.aiporto.net/v1</code>（<b>必须带 /v1</b>）。<b>不要把 <code>/v1/models</code> 或 <code>/v1/chat/completions</code> 粘进来</b>——系统会自动纠正，但请以这里的写法为准。拉不到列表也能用：打开「模型配置」页一键复制模型名，粘贴到模型框即可（支持手动输入）。Key 请到「API Key 页」领取或轮换（明文只显示一次）：一个账户只有一把 Key、支付套餐后自动开通，升降级沿用同一把，订单页只是购买记录，不再用于领 Key。</div>
       </div>
       <div v-if="effectiveKey" class="effective-key" :class="effectiveKey.source === 'personal' ? 'warn' : ''">
         <b>当前实际生效的密钥（AI 助手 / 对账 Agent / 通用对话框）：{{ effectiveKey.source === 'personal' ? '个人自带 Key' : '全局 Key' }} <code>{{ effectiveKey.mask }}</code></b>
@@ -49,13 +49,13 @@ import { ElMessage } from 'element-plus';
 import { api } from '../api';
 
 const providers = [
-  { id: 'aiporto', name: 'Aiporto 智港', desc: '一个 Key 接入多家大模型 · 注册购买套餐后领取 Key 即可对接', base: 'https://gw.aiporto.net/v1', model: '', tag: '推荐', color: '#12B39A',
+  { id: 'aiporto', name: 'Aiporto 智港', desc: '一个账户一把 Key · 购买套餐自动开通，到 API Key 页领取后即可对接', base: 'https://gw.aiporto.net/v1', model: '', tag: '推荐', color: '#12B39A',
     links: [
       { label: '免费注册', href: 'https://www.aiporto.net/register' },
       { label: '选择套餐', href: 'https://www.aiporto.net/plans' },
-      { label: '模型配置/创建Key', href: 'https://www.aiporto.net/workbench' },
+      { label: 'API Key 页（领取/轮换）', href: 'https://www.aiporto.net/keys' },
+      { label: '模型配置（复制模型名）', href: 'https://www.aiporto.net/workbench' },
       { label: '可用模型', href: 'https://www.aiporto.net/models' },
-      { label: '订单领 Key', href: 'https://www.aiporto.net/orders' },
       { label: '接入指南', href: 'https://www.aiporto.net/docs' },
     ] },
   { id: 'deepseek', name: 'DeepSeek', desc: '默认模型 · OpenAI 兼容', base: 'https://api.deepseek.com', model: 'deepseek-chat', tag: '', color: '#4A6CF7' },
@@ -128,7 +128,7 @@ function useProvider(p: any) {
   if (keyStale.value) {
     ElMessage({ message: `已切换到 ${p.name}，上方保存的 Key 属于上一家供应商，请在「全局 API Key」填入 ${p.name} 的 Key 再保存（留空会沿用旧 Key 导致 401）`, type: 'warning', duration: 10000 });
   } else if (p.id === 'aiporto') {
-    ElMessage({ message: 'Aiporto：注册购买套餐 → 模型配置页创建 Key → 填入上方保存 → 拉取可用模型即可对接', duration: 6000 });
+    ElMessage({ message: 'Aiporto：注册购买套餐（自动开通 Key）→ API Key 页领取 Key → 填入上方保存 → 模型配置页复制模型名或点「拉取可用模型」选择即可对接', duration: 6000 });
   } else {
     ElMessage.success(`已选用 ${p.name}，记得填 Key 并保存`);
   }

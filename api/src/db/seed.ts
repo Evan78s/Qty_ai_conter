@@ -46,7 +46,7 @@ export async function runSeed(): Promise<void> {
 
   const scenes: Array<[string, string]> = [
     ['reconcile', '店铺对账核对'], ['ads', '投流数据分析'], ['social', '自媒体内容创作'],
-    ['service', 'AI 客服回复'], ['video', '视频生成'],
+    ['service', 'AI 客服回复'], ['video', '视频生成'], ['assistant', 'AI 助手'],
   ];
   for (const [sceneCode, name] of scenes) {
     const found = (await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, sceneCode)).limit(1))[0];

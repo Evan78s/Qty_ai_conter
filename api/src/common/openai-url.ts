@@ -32,8 +32,10 @@ export function openAiUrl(baseUrl: string, path: '/chat/completions' | '/models'
 
 /** 根据请求地址给出「重新生成 API Key」的控制台直达链接，避免用户不知道去哪弄 Key。 */
 export function keyConsoleUrl(url: string): string {
-  // 官方文档：注册登录后进入「模型配置」创建 Key（订单页只用于领取已购套餐的 Key）。
-  if (/aiporto\.net/i.test(url)) return 'https://www.aiporto.net/workbench';
+  // 官方接入指南（2026-12 更新）：注册登录后到「API Key 页」领取或轮换 Key，明文只显示一次。
+  // 一个账户只有一把 Key，升降级套餐沿用同一把；订单页只是购买记录，不再用于领 Key。
+  // 模型名仍到 /workbench「模型配置」页一键复制，两者不要混。
+  if (/aiporto\.net/i.test(url)) return 'https://www.aiporto.net/keys';
   if (/deepseek\.com/i.test(url)) return 'https://platform.deepseek.com/api_keys';
   if (/\/api\/plan\//i.test(url)) return 'https://ark.volcengine.com/region:cn-beijing/subscription/agent-plan';
   if (/volces\.com|volcengine/i.test(url)) return 'https://console.volcengine.com/ark';
