@@ -70,6 +70,7 @@
             <div class="empty-icon">✦</div>
             <div class="empty-title">有什么可以帮你？</div>
             <div class="empty-desc">写文案、想选题、改回复直接问；也能上传或拖入图片让 AI 解读。（需支持视觉的模型）</div>
+            <div class="empty-desc" style="margin-top:6px">🤖 已开启自动技能路由：安装完 Skill 后，系统会按你发的内容自动选用对应技能，回复上会标出「✨ 技能名」；无关闲聊仍用通用助手回答。</div>
             <div class="quick-list">
               <button v-for="q in quickPrompts" :key="q" class="quick" @click="input = q">{{ q }}</button>
             </div>
@@ -79,7 +80,7 @@
             <div class="avatar">{{ m.role === 'user' ? '我' : m.role === 'error' ? '!' : 'AI' }}</div>
             <div class="bubble">
               <div class="msg-head">
-                <span class="role">{{ m.role === 'user' ? '你' : m.role === 'error' ? '提示' : 'AI 助手' }}</span>
+                <span class="role">{{ m.role === 'user' ? '你' : m.role === 'error' ? '提示' : 'AI 助手' }}<span v-if="m.skill" class="msg-skill" :title="'本次自动选用的 Skill（'+m.skill+'）'">✨ {{ m.skill }}</span></span>
                 <button class="copy-one" title="复制这条" @click="copyText(m.content)">复制</button>
               </div>
               <div v-if="m.images && m.images.length" class="msg-images">
@@ -134,7 +135,7 @@ import { useAppStore } from '../stores/app';
 import { isToday } from '../composables';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
-interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number; images?: string[] }
+interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number; images?: string[]; skill?: string }
 interface PendingImage { url: string; name: string }
 
 const app = useAppStore();
@@ -383,7 +384,7 @@ async function send() {
     // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
     // 传 scene=assistant：让「AI 模型与密钥 → 场景模型绑定」里给 AI 助手单独指定的模型生效
     const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant' });
-    reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '' };
+    reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '', skill: data?.skill?.name || '' };
     pendingImages.value = []; // 发送成功才清图，失败时保留方便重试
   } catch (e: any) {
     reply = { role: 'error', content: `⚠️ ${e?.message || '请求失败'}` };
@@ -466,6 +467,7 @@ onMounted(async () => {
 .msg.error .bubble { background: #fdf0ee; border-color: #f0c8c2; }
 .msg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
 .role { font-size: 11px; color: var(--ink2); }
+.msg-skill { display:inline-block; margin-left:8px; padding:1px 6px; border-radius:4px; background:var(--green-l); color:var(--green-d); font-size:10.5px; font-weight:600; }
 .copy-one { border: none; background: transparent; color: var(--ink2); font-size: 11px; cursor: pointer; padding: 1px 4px; border-radius: 4px; opacity: 0; }
 .msg:hover .copy-one { opacity: 1; }
 .copy-one:hover { background: #fff; color: var(--green-d); }

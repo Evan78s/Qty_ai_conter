@@ -3,10 +3,10 @@
     <div class="page-head"><div><div class="page-title">素材生成工坊</div><div class="page-desc">AI 生成图文与视频脚本 · 素材库保存本机 · 需先在「AI 模型与密钥」配置 Key</div></div></div>
     <div class="grid g2">
       <div class="card"><div class="card-h"><h3>✨ AI 创作</h3><span class="tag g">调用已配置模型</span></div><div class="card-b">
+        <div class="mini-note" style="margin-bottom:10px;line-height:1.7">🤖 <b>自动技能路由</b>：安装完 Skill 后，系统会按你发的内容自动选对应的 Skill 工作，<b>不需要手动选择</b>。<template v-if="lastSkill">上次自动选用：<b style="color:var(--green-d)">{{ lastSkill }}</b>（{{ lastSkillReason }}）。</template></div>
         <el-form label-position="top">
           <el-form-item label="素材类型"><el-radio-group v-model="type"><el-radio-button value="image">图文笔记</el-radio-button><el-radio-button value="video">短视频脚本</el-radio-button></el-radio-group></el-form-item>
-          <el-form-item label="使用 Skill"><el-select v-model="selectedSkill" clearable placeholder="不套用（使用系统内置提示词）" style="width:100%"><el-option v-for="s in enabledSkills" :key="s.id" :label="skillLabel(s)" :value="s.id" /></el-select><div class="mini-note" style="margin-top:4px">默认走管理员设定的全局 Skill；可临时切到自己的 Skill。Skill 就是一段提示词，不执行任何脚本。</div></el-form-item>
-          <el-form-item label="主题 / 提示词"><el-input v-model="prompt" type="textarea" :rows="4" placeholder="例如：秋季肩颈理疗套餐种草…"/></el-form-item>
+          <el-form-item label="主题 / 提示词"><el-input v-model="prompt" type="textarea" :rows="4" placeholder="例如：秋季肩颈理疗套餐种草…（系统会自动选 Skill）"/></el-form-item>
           <el-form-item v-if="type==='video'" label="视频供应商"><el-select v-model="vendor" style="width:100%"><el-option label="方舟 · Seedance 2.0" value="ark"/><el-option label="即梦" value="jimeng"/><el-option label="可灵" value="kling"/></el-select></el-form-item>
         </el-form>
         <el-button type="primary" @click="gen" :loading="loading"><el-icon><MagicStick /></el-icon>生成素材</el-button>
@@ -67,11 +67,8 @@ const viewDialog = ref(false); const viewTitle = ref(''); const viewContent = re
 
 /** Skill：全局由超管设定（用户只读），用户只能增删改自己安装的。 */
 const skills = ref<any[]>([]);
-const defaultId = ref('');
-const selectedSkill = ref('');
-const enabledSkills = computed(() => skills.value.filter((s) => s.enabled));
+const lastSkill = ref(''); const lastSkillReason = ref('');
 const canInstall = computed(() => app.can('social', 2));
-function skillLabel(s: any) { return `${s.name}${s.isDefault ? '（全局默认）' : s.scope === 'user' ? '（我的）' : '（全局）'}`; }
 
 async function load() {
   try { materials.value = await api.bizList('material'); }
@@ -81,9 +78,6 @@ async function loadSkills() {
   try {
     const d: any = await api.agentSkills();
     skills.value = Array.isArray(d?.skills) ? d.skills : [];
-    defaultId.value = d?.defaultId || '';
-    // 首次进入默认选全局默认；用户切过的选择在当前页面内保留
-    if (!selectedSkill.value && defaultId.value && enabledSkills.value.some((s) => s.id === defaultId.value)) selectedSkill.value = defaultId.value;
   } catch (e: any) { ElMessage.error(e.message || '加载 Skill 失败'); }
 }
 onMounted(() => { load(); loadSkills(); });
@@ -109,7 +103,7 @@ async function saveSkill() {
 }
 async function uninstall(s: any) {
   try { await ElMessageBox.confirm(`确定卸载 Skill「${s.name}」吗？已生成的素材不受影响。`, '卸载 Skill', { type: 'warning' }); } catch { return; }
-  try { await api.deleteAgentSkill(s.id); ElMessage.success('已卸载'); if (selectedSkill.value === s.id) selectedSkill.value = ''; await loadSkills(); }
+  try { await api.deleteAgentSkill(s.id); ElMessage.success('已卸载'); await loadSkills(); }
   catch (e: any) { ElMessage.error(e.message || '卸载失败'); }
 }
 async function toggleEnabled(s: any) {
@@ -128,16 +122,16 @@ async function gen() {
     const baseSystem = type.value === 'video'
       ? '你是短视频编导，输出分镜脚本（镜头/画面/旁白/时长），中文，可直接拍摄。'
       : '你是小红书运营，输出一篇种草图文笔记（标题+正文+话题标签），中文，真实自然。';
-    // 选中的 Skill 提示词主导，创作类型作为补充约束；不选则沿用内置提示词
-    const skill = enabledSkills.value.find((s) => s.id === selectedSkill.value);
-    const system = skill?.content ? `${skill.content}\n\n【本次创作类型要求】${baseSystem}` : baseSystem;
-    const data = await api.aiChat({ prompt: prompt.value, system, scene: 'social' });
+    // 不手动选 Skill：后端按本条消息自动路由并把选中 Skill 的提示词作为 system
+    const data = await api.aiChat({ prompt: prompt.value, system: baseSystem, scene: 'social' });
+    lastSkill.value = data?.skill?.name || '';
+    lastSkillReason.value = data?.skill?.reason || '未匹配到技能';
     const title = prompt.value.slice(0, 24) + (type.value === 'video' ? '·视频脚本' : '·图文');
     await api.bizCreate('material', {
       storeId: '', title,
-      payload: { type: type.value, prompt: prompt.value, vendor: type.value === 'video' ? vendor.value : '', content: data.content, model: data.model, skill: skill?.name || '' },
+      payload: { type: type.value, prompt: prompt.value, vendor: type.value === 'video' ? vendor.value : '', content: data.content, model: data.model, skill: data?.skill?.name || '' },
     });
-    ElMessage.success(`${type.value === 'video' ? '短视频脚本' : '图文笔记'}已生成并保存到素材库`);
+    ElMessage.success(`${type.value === 'video' ? '短视频脚本' : '图文笔记'}已生成并保存到素材库${data?.skill ? ` · 自动选用「${data.skill.name}」` : ''}`);
     await load();
   } catch (e: any) {
     const msg = e.message || '生成失败';

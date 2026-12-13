@@ -12,6 +12,7 @@ import { AuditService } from '../../common/audit.service';
 import { newId } from '../../db/schema';
 import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
+import { loadVisibleSkills, pickSkillLocal, aiPickSkill } from '../../common/skill-router';
 import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-url';
 import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT } from '../../common/openai-response';
 
@@ -139,6 +140,7 @@ export class AiConfigController {
   @RequirePerm('social', PERM.EDIT)
   async chat(@Req() req: Request, @Body() body: {
     prompt?: string; system?: string; scene?: string; preferGlobal?: boolean; images?: string[];
+    autoSkill?: boolean; // 默认对素材工坊(social)/AI 助手(assistant)开启自动技能路由，传 false 可显式关闭
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) {
     const user = (req as any).authUser as AuthUser;
@@ -192,7 +194,39 @@ export class AiConfigController {
       // 有图片时不做兼容降级——多模态网关普遍要求标准 system role，且降级会丢图片。
       // 用流式请求：带 reasoning 的模型在非流式下会先思考很久才返回响应头，容易触发 502；
       // 流式上游立刻返回响应头，parseAiResponse 会自动把 SSE delta 聚合成正文。
-      let systemText = body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。';
+      // 自动技能路由：用户不用选 Skill，系统按本条消息自己挑（素材工坊 / AI 助手两处共用）。
+      // 本地语义匹配 → 拿不准让 AI 判一次 → 仍无结论按场景兜底；任何异常都不影响正常生成。
+      let routedSkill: { id: string; name: string; scope: string; reason: string } | null = null;
+      let systemSkillContent = '';
+      const autoScenes = body.scene === 'social' || body.scene === 'assistant';
+      if (autoScenes && body.autoSkill !== false) {
+        try {
+          const skills = await loadVisibleSkills(user.id);
+          const lastUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+          // 调用方的 system 常含本次创作类型（图文/短视频），并入意图文本帮助匹配
+          const intent = [body.system || '', prompt || lastUser || (hasImages ? '[图片]' : '')].join(' ').trim().slice(0, 1200);
+          if (skills.length && intent) {
+            const local = pickSkillLocal(intent, skills);
+            if (local.confident && local.skill) {
+              routedSkill = { id: local.skill.id, name: local.skill.name, scope: local.skill.scope, reason: '自动匹配' };
+            } else {
+              const ai = await aiPickSkill(intent, skills, { url, apiKey, model });
+              if (ai.decided && ai.skill) {
+                routedSkill = { id: ai.skill.id, name: ai.skill.name, scope: ai.skill.scope, reason: 'AI 判定' };
+              } else if (!ai.decided && body.scene === 'social') {
+                const def = skills.find((s) => s.isDefault && s.scope === 'global');
+                if (def) routedSkill = { id: def.id, name: def.name, scope: def.scope, reason: '全局默认' };
+              }
+              // AI 助手是通用对话：AI 明确判定「无适用技能」或路由失败时不套用素材类 Skill
+            }
+            const hit = routedSkill ? skills.find((s) => s.id === routedSkill?.id) : null;
+            if (hit?.content) systemSkillContent = hit.content;
+          }
+        } catch { /* 路由失败不影响生成：用调用方原本的 system */ }
+      }
+      let systemText = systemSkillContent
+        ? `${systemSkillContent}\n\n【基础要求】${body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。'}\n\n【本次任务】严格按上述技能设定的角色与输出结构完成回答；用户消息是本次具体需求。`
+        : (body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。');
       // 所有 AI 对话统一注入当天日期：大模型内置的「当前时间」常停在训练时（如 2024），
       // 用户对话里一旦涉及「今天/昨天/上个月/今年」就会算错。这里由系统明确告诉它真实日期，
       // 追加在 system 末尾、权重最高；覆盖 AI 助手、运营顾问、投流、财务、自媒体、创作、各弹窗助手。
@@ -280,7 +314,7 @@ export class AiConfigController {
         throw new Error(`${detail}【请求地址 ${url}，模型 ${model}】。该模型通道返回格式异常，请到「模型配置」页换一个通用对话模型名（如 deepseek-chat / ark-code-latest），或联系供应商核查该模型的响应格式`);
       }
       await this.audit.log('AI 内容生成', 'social', { userId: user.id, ip: req.ip });
-      return { ok: true, content: parsed.content, model, degraded, format: parsed.format };
+      return { ok: true, content: parsed.content, model, degraded, format: parsed.format, skill: routedSkill };
     } catch (e: any) {
       if (isAiTimeout(e)) throw new BadRequestException(`生成失败：${AI_TIMEOUT_HINT}`);
       throw new BadRequestException(`生成失败：${e?.message || e}`);
