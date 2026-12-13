@@ -105,10 +105,42 @@
       </div></div>
     </div>
 
-    <el-drawer v-model="aiOpen" title="AI 对账核对" size="440px">
-      <div v-if="aiLoading" style="padding:32px;text-align:center;color:var(--ink2)">AI 核对中…</div>
-      <div v-else style="background:var(--green-l);padding:14px;border-radius:10px;line-height:1.8;font-size:13px;white-space:pre-wrap">{{ aiResult || '点「开始核对」让 AI 检查近期对账记录的一致性。' }}</div>
-      <template #footer><el-button @click="runAi" :loading="aiLoading">开始核对</el-button><el-button type="primary" @click="writeFeishu">确认写入飞书</el-button></template>
+    <el-drawer v-model="aiOpen" title="AI 对账核对 · 确定性口径" size="620px">
+      <div class="chk-bar">
+        <span class="mini-note">核对月份</span>
+        <el-date-picker v-model="checkMonth" type="month" value-format="YYYY-MM" style="width:132px" :clearable="false" />
+        <span class="mini-note">{{ app.currentStore === 'all' ? '全部门店' : storeNameOf(app.currentStore) }}</span>
+        <el-button size="small" type="primary" :loading="aiLoading" @click="runAi" style="margin-left:auto">开始核对</el-button>
+      </div>
+      <div class="chk-note">按「门店每日台账」全量重算 ISO 周 / 自然月，与「门店周月汇总」现有行逐列比对；<b>数字全部由系统算出</b>，AI 只把差异讲成人话，不参与计算。</div>
+      <div v-if="aiLoading" style="padding:32px;text-align:center;color:var(--ink2)">正在读取日表全量并按 ISO 周 / 自然月重算…</div>
+      <template v-else-if="checkResult">
+        <div class="chk-kpis">
+          <div><span>日表有效行</span><b>{{ checkResult.ledgerRows }}</b></div>
+          <div><span>应有周期</span><b>{{ checkResult.periods }}</b></div>
+          <div><span>差异项</span><b :class="checkResult.diffs?.length ? 'bad' : 'good'">{{ checkResult.diffs?.length || 0 }}</b></div>
+          <div><span>多余/重复行</span><b :class="checkResult.extra?.length ? 'bad' : 'good'">{{ checkResult.extra?.length || 0 }}</b></div>
+        </div>
+        <div class="chk-h">差异明细（{{ checkResult.diffs?.length || 0 }}）</div>
+        <div v-if="!checkResult.diffs?.length" class="chk-ok">✓ 该月汇总行与日表重算结果一致，无需修复</div>
+        <div v-else class="chk-scroll"><table class="chk-table">
+          <thead><tr><th>周期</th><th>字段</th><th>现值</th><th>应为</th><th>差额</th></tr></thead>
+          <tbody><tr v-for="(d,i) in checkResult.diffs" :key="i">
+            <td>{{ d.period }}</td><td>{{ d.col }}</td><td class="num">{{ d.current }}</td><td class="num">{{ d.expected }}</td><td class="num" :class="Number(d.delta) > 0 ? 'up' : 'down'">{{ d.delta }}</td>
+          </tr></tbody>
+        </table></div>
+        <template v-if="checkResult.extra?.length">
+          <div class="chk-h">范围内多余 / 重复汇总行（{{ checkResult.extra.length }}）</div>
+          <div v-for="e in checkResult.extra" :key="e.recordId" class="chk-extra">{{ e.period }} · 记录 {{ e.recordId }}</div>
+        </template>
+        <div class="chk-h">AI 说明（不参与计算）</div>
+        <div class="chk-ai">{{ aiResult || 'AI 说明暂不可用，不影响上方核对结果。' }}</div>
+      </template>
+      <div v-else style="padding:28px;text-align:center;color:var(--ink2)">选好月份后点「开始核对」。想修 11 月错账，就把月份切到 2026-11。</div>
+      <template #footer>
+        <el-button @click="aiOpen=false">关闭</el-button>
+        <el-button type="primary" :disabled="!canFix" :loading="fixing" @click="fixMonth">重算当月并写入汇总</el-button>
+      </template>
     </el-drawer>
 
     <el-drawer v-model="diagOpen" title="数据源诊断" size="560px">
@@ -158,7 +190,7 @@
 </template>
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, nextTick } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { Tools, Refresh } from '@element-plus/icons-vue';
 import { useAppStore } from '../stores/app';
 import { api } from '../api';
@@ -168,6 +200,9 @@ const app = useAppStore();
 const period = ref('day'); const klineUnit = ref('week'); const metric = ref('revenue');
 const dateRange = ref<string[] | null>(null); // 自定义时间段（YYYY-MM-DD），优先于日/周/月
 const aiOpen = ref(false); const aiLoading = ref(false); const aiResult = ref('');
+// 核对抽屉：确定性口径（后端算数），AI 只转述差异
+const checkMonth = ref(''); const checkResult = ref<any>(null); const fixing = ref(false);
+const canFix = computed(() => !!checkResult.value && ((checkResult.value.diffs?.length || 0) > 0 || (checkResult.value.extra?.length || 0) > 0));
 // 双数据源：日维度读「门店每日台账」，周/月维度读「门店周月汇总」并按「类型」字段筛选
 const dailyRows = ref<any[]>([]);   // 门店每日台账（日数据，严格来自该表）
 const summaryRows = ref<any[]>([]); // 门店周月汇总（含周/月两类，按「类型」区分）
@@ -522,29 +557,55 @@ async function openDiagnose() {
 }
 onMounted(load);
 
-function openAi() { aiOpen.value = true; }
-async function runAi() {
-  if (!filtered.value.length) return ElMessage.warning('请先录入业绩/对账数据');
-  aiLoading.value = true; aiResult.value = '';
-  try {
-    const detail = filtered.value.slice(0, 10).map((r) => `${dateOf(r)}：${(r.payload?.fields || []).map((f: any) => f.label + f.value).join('、')}`).join('\n');
-    const data = await api.aiChat({
-      prompt: `请核对以下业绩记录中各字段是否自洽（如到店人数与好评合计、各渠道与总营业额），指出异常：\n${detail}`,
-      system: '你是财务对账助手，基于给定数据核对，明确指出不一致之处，中文，简洁。',
-      scene: 'reconcile',
-    });
-    aiResult.value = data.content;
-  } catch (e: any) {
-    if ((e.message || '').includes('Key')) ElMessage.warning('请先到「AI 模型与密钥」配置 Key');
-    else ElMessage.error(e.message || '核对失败');
-  } finally { aiLoading.value = false; }
+/** 默认核对月份：跟随当前看板期间（自定义时间段取起始月，否则取台账最新日期所属月）。 */
+function guessMonth(): string {
+  if (dateRange.value?.length === 2 && /^\d{4}-\d{2}/.test(dateRange.value[0])) return dateRange.value[0].slice(0, 7);
+  if (/^\d{4}-\d{2}/.test(currentDate.value || '')) return currentDate.value.slice(0, 7);
+  const bj = new Date(Date.now() + 8 * 3600 * 1000);
+  return `${bj.getUTCFullYear()}-${String(bj.getUTCMonth() + 1).padStart(2, '0')}`;
 }
-async function writeFeishu() {
+function openAi() {
+  if (!checkMonth.value) checkMonth.value = guessMonth();
+  aiOpen.value = true;
+}
+const checkStoreId = () => app.currentStore === 'all' ? '' : app.currentStore;
+async function runAi() {
+  aiLoading.value = true; aiResult.value = ''; checkResult.value = null;
   try {
-    const cap = await api.capabilities();
-    if (!cap.capabilities?.feishu?.enabled) return ElMessage.warning('尚未配置飞书凭证/门店表格，请先到「系统设置 → 飞书授权/门店表格绑定」配置');
-    ElMessage.info('飞书已配置，数据同步将在业务接口接入后自动生效');
-  } catch (e: any) { ElMessage.error(e.message || '检查配置失败'); }
+    // 第一步：确定性核对，数字全部来自后端「日表全量 + ISO 周/自然月」重算。
+    const data: any = await api.reconcileCheck({ storeId: checkStoreId(), month: checkMonth.value });
+    checkResult.value = data;
+    // 第二步：AI 只把已算好的差异讲成人话；失败不影响核对结果本身。
+    if (data.narrative) {
+      try {
+        const a: any = await api.aiChat({
+          prompt: `把下面这份已算好的核对结果讲成人话，让店主一眼看懂哪里不一致、要不要修。\n\n${data.narrative}`,
+          system: '你只是核对结果的转述员。只能复述给定文本里已经算好的数字和差异，禁止自己计算、推算、补充或改写任何数字，禁止给出文本里没有的数据或结论。按「结论 → 差异要点 → 建议动作」三段，简体中文，简洁克制。',
+          scene: 'reconcile',
+        });
+        aiResult.value = a.content || '';
+      } catch { aiResult.value = ''; }
+    }
+  } catch (e: any) { ElMessage.error(e.message || '核对失败'); }
+  finally { aiLoading.value = false; }
+}
+/** 有差异时的一键修复：按同一口径重算当月并覆盖汇总行，其它月份不动。 */
+async function fixMonth() {
+  if (!checkResult.value) return;
+  try {
+    await ElMessageBox.confirm(
+      `将按日表全量重算 ${checkMonth.value} 的自然月与相交 ISO 周，覆盖 / 新增该月汇总行；其它月份历史行一律不动。确认继续？`,
+      '重算当月并写入汇总', { type: 'warning' },
+    );
+  } catch { return; }
+  fixing.value = true;
+  try {
+    const r: any = await api.reconcileRollup({ storeId: checkStoreId(), month: checkMonth.value });
+    if (r.forbidden) ElMessage.warning(r.hint || '飞书写入 403：机器人被移出协作者，待写数据已存本地');
+    else ElMessage.success(`重算完成：覆盖 ${r.updated || 0} / 新增 ${r.created || 0} 行`);
+    await runAi(); // 重算后立刻重新核对，确认差异归零
+  } catch (e: any) { ElMessage.error(e.message || '重算失败'); }
+  finally { fixing.value = false; }
 }
 </script>
 <style scoped>
@@ -576,4 +637,21 @@ async function writeFeishu() {
 .diag-sub { font-size: 11px; color: var(--ink2); line-height: 1.7; word-break: break-all; }
 .diag-good { font-size: 12px; color: #2E7D6B; background: var(--green-l); padding: 7px 10px; border-radius: 6px; margin-bottom: 6px; }
 .diag-bad { font-size: 12px; color: #B4472E; background: #FCEDE9; padding: 7px 10px; border-radius: 6px; margin-bottom: 6px; line-height: 1.6; }
+.chk-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.chk-note { font-size: 11px; color: var(--ink2); line-height: 1.7; background: #FAFBF9; border: 1px solid var(--line2); border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; }
+.chk-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; }
+.chk-kpis > div { background: var(--green-l); border-radius: 8px; padding: 9px 10px; display: flex; flex-direction: column; gap: 4px; }
+.chk-kpis span { font-size: 11px; color: var(--ink2); }
+.chk-kpis b { font-size: 18px; font-variant-numeric: tabular-nums; }
+.chk-kpis b.bad { color: #B4472E; } .chk-kpis b.good { color: #2E7D6B; }
+.chk-h { font-size: 12.5px; font-weight: 700; margin: 14px 0 8px; }
+.chk-ok { font-size: 12px; color: #2E7D6B; background: var(--green-l); padding: 10px 12px; border-radius: 7px; }
+.chk-scroll { max-height: 260px; overflow: auto; border: 1px solid var(--line2); border-radius: 7px; }
+.chk-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.chk-table th { text-align: left; padding: 8px 10px; background: #FAFBF9; color: var(--ink2); font-weight: 600; white-space: nowrap; position: sticky; top: 0; }
+.chk-table td { padding: 7px 10px; border-top: 1px solid var(--line2); }
+.chk-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.chk-table .up { color: #B4472E; } .chk-table .down { color: #2E7D6B; }
+.chk-extra { font-size: 11.5px; color: #9A6B12; background: #FDF3E7; padding: 7px 10px; border-radius: 6px; margin-bottom: 6px; word-break: break-all; }
+.chk-ai { background: var(--green-l); padding: 12px; border-radius: 8px; line-height: 1.8; font-size: 12.5px; white-space: pre-wrap; }
 </style>

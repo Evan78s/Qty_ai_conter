@@ -19,6 +19,16 @@ import { PERM } from '../../common/constants';
 import { RequirePerm } from '../../common/decorators/require-perm.decorator';
 import { AuditService } from '../../common/audit.service';
 import { ensureBuiltinSkills } from '../../common/agent-skill-presets';
+import { decrypt } from '../../common/crypto';
+import { openAiUrl } from '../../common/openai-url';
+import { parseAiResponse, readAiText } from '../../common/openai-response';
+import { pickSkillLocal } from '../../common/skill-router';
+
+/** 对话式 Skill 指令允许的操作；任何其它 op 一律当作普通对话，不执行。 */
+const SKILL_OPS = new Set(['install', 'update', 'enable', 'disable', 'remove']);
+const OP_LABEL: Record<string, string> = {
+  install: '安装', update: '修改', enable: '启用', disable: '停用', remove: '卸载',
+};
 
 @Controller('api/agent-skills')
 export class AgentSkillsController {
@@ -157,5 +167,189 @@ export class AgentSkillsController {
     }
     await this.audit.log(id ? '设定全局默认 Skill' : '取消全局默认 Skill', 'social', { userId: user.id, ip: req.ip, targetId: id || undefined });
     return { ok: true, defaultId: id };
+  }
+
+  /** 取该用户可见的原始行（全局 + 自己安装的），含 content / code / ownerUserId 用于归属校验。 */
+  private async visibleRows(user: AuthUser) {
+    await ensureBuiltinSkills();
+    return db.select().from(schema.agentSkills).where(
+      or(
+        eq(schema.agentSkills.scope, 'global'),
+        and(eq(schema.agentSkills.scope, 'user'), eq(schema.agentSkills.ownerUserId, user.id)),
+      ),
+    );
+  }
+
+  /** 按解析结果编辑一段提示词文本：优先精确替换 / 追加，只有明确重写才整体替换，并防丢规则。 */
+  private applyContentEdit(current: string, cmd: any, label: string): { content: string; how: string } {
+    let content = current || '';
+    const reps = Array.isArray(cmd.replace) ? cmd.replace : [];
+    let how = '';
+    if (reps.length) {
+      let n = 0;
+      for (const r of reps) {
+        const from = String(r?.from ?? ''); const to = String(r?.to ?? '');
+        if (!from || !content.includes(from)) throw new BadRequestException(`要改的片段在「${label}」原文中没找到：${from.slice(0, 40)}。请说得更具体一点`);
+        content = content.split(from).join(to); n++;
+      }
+      how = `替换 ${n} 处`;
+    } else if (String(cmd.append || '').trim()) {
+      content = content.trimEnd() + '\n\n' + String(cmd.append).trim();
+      how = '追加 1 段规则';
+    } else if (String(cmd.content || '').trim()) {
+      const nc = String(cmd.content).trim();
+      if (nc.length < (current || '').length * 0.5) throw new BadRequestException('整体重写后提示词不足原文一半，疑似丢规则；请改用「把 X 改成 Y」这种精确说法');
+      content = nc; how = '整体重写';
+    } else { how = '仅改名称/描述'; }
+    return { content: content.slice(0, 20000), how };
+  }
+
+  /** 用系统全局模型把自然语言指令解析成结构化操作；Skill 只是提示词文本，不执行任何脚本。 */
+  private async parseCommand(text: string, rows: any[], scenes: { code: string; name: string; prompt: string }[]): Promise<any> {
+    const all = await db.select().from(schema.aiConfigs);
+    const cfg = all.find((c) => c.scope === 'platform' && c.apiKeyEnc) || all.find((c) => c.isDefault && c.apiKeyEnc);
+    if (!cfg?.apiKeyEnc) throw new BadRequestException('系统尚未配置全局 AI 模型，无法解析 Skill 指令');
+    let apiKey: string;
+    try { apiKey = decrypt(cfg.apiKeyEnc).trim(); } catch { throw new BadRequestException('密钥解密失败，请到「AI 模型与密钥」重新保存 Key'); }
+    const url = openAiUrl(cfg.baseUrl || 'https://api.deepseek.com', '/chat/completions');
+    const model = cfg.model || 'deepseek-chat';
+    const list = [
+      ...rows.map((r, i) => `${i + 1}. [${r.id}] ${r.name}（${r.scope === 'global' ? '全局' : '我的'}${r.code ? '·内置' : ''}${r.enabled ? '' : '·已停用'}）：${r.description || '（无描述）'}`),
+      ...scenes.map((s) => `[scene:${s.code}] ${s.name}（场景系统提示词·仅管理员可改）：${String(s.prompt || '').slice(0, 40)}…`),
+    ].join('\n');
+    // 只把最可能被修改的那一个 Skill 的全文给解析模型，控制输入长度；其余只给名称+描述。
+    const routable = rows.map((r) => ({
+      id: r.id, name: r.name, description: r.description || '', content: r.content || '',
+      scope: r.scope, isDefault: r.isDefault, enabled: r.enabled,
+    }));
+    const local = pickSkillLocal(text, routable);
+    const target = local.skill ? rows.find((r) => r.id === local.skill?.id) : null;
+    const original = [
+      target ? `【Skill 原文】${target.name}\n${String(target.content || '').slice(0, 12000)}` : '',
+      ...scenes.filter((s) => s.prompt).map((s) => `【场景提示词原文】${s.name} [scene:${s.code}]\n${String(s.prompt).slice(0, 12000)}`),
+    ].filter(Boolean).join('\n\n') || '（本次未定位到要修改的现有 Skill）';
+    const system = `你是「Skill 指令解析器」。用户会在对话里用自然语言要求安装、修改、启停或卸载 Skill（Skill 只是一段提示词文本，不是插件或脚本）。
+现有 Skill 清单：
+${list}
+
+<候选Skill原文>
+${original}
+</候选Skill原文>
+
+只输出一个 JSON 对象，不要代码块、不要解释，字段：
+{"op":"install|update|enable|disable|remove|none","targetId":"","name":"","description":"","scope":"user|global","append":"","replace":[{"from":"","to":""}],"content":"","reason":""}
+规则：
+1. op=none 表示这不是 Skill 管理指令（普通创作/问答/闲聊），其余字段全部留空。判断要保守：只有明确提到安装/新增/修改/更新/停用/启用/卸载/删除某个 Skill 或「提示词」才算管理指令。
+2. op 非 install/none 时 targetId 必须是清单里存在的 id，也可以是 scene:xxx 形式的场景系统提示词（仅管理员可改，且只允许 op=update）；也可用名称匹配后填对应 id。找不到目标就 op=none 并在 reason 说明。
+3. op=update 修改提示词时优先用 replace（from 必须是候选原文里逐字存在的片段，to 是改后的文字）或 append（在末尾追加一段规则）；只有用户明确要求「重写/整体替换/精简/压缩」才用 content 返回完整新文本，且必须保留与本次改动无关的全部原文规则。
+4. op=install 时 name 必填，content 是一段完整提示词（角色设定 + 输出结构 + 约束），description 一句话说明做什么；scope 默认 user，只有用户明确说「全局/全公司」且是管理员才填 global。可以安装多个 Skill，每次指令安装一个。
+5. 一次只处理一个 Skill。禁止编造清单里没有的 id，禁止输出与指令无关的内容。`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
+      body: JSON.stringify({
+        model, stream: false, temperature: 0, max_tokens: 4096,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: text }],
+      }),
+      signal: AbortSignal.timeout(30000),
+    } as any);
+    if (!res.ok) throw new BadRequestException(`指令解析失败(${res.status})`);
+    const content = parseAiResponse(await readAiText(res)).content || '';
+    const m = content.match(/\{[\s\S]*\}/);
+    if (!m) return { op: 'none' };
+    try { return JSON.parse(m[0]); } catch { return { op: 'none' }; }
+  }
+
+  /**
+   * 对话式 Skill 指令：用户下自然语言指令，Agent 直接修改/更新/安装自己的 Skill。
+   * 模型只负责「解析意图」，归属校验与落库全部由后端执行；handled=false 表示按普通对话继续。
+   */
+  @Post('command')
+  @RequirePerm('social', PERM.EDIT)
+  async command(@Req() req: Request, @Body() body: { text?: string; scene?: string }) {
+    const user = this.user(req);
+    const text = String(body.text || '').trim().slice(0, 2000);
+    if (!text) return { ok: true, handled: false };
+    const rows = await this.visibleRows(user);
+    // 「AI 模型与密钥 → Agent Skill 提示词」那套场景系统提示词也纳入可选目标（仅管理员可改）。
+    const sceneRows = await db.select().from(schema.aiScenes);
+    const scenes = sceneRows
+      .map((s: any) => ({ code: String(s.sceneCode || ''), name: String(s.name || s.sceneCode || ''), prompt: String(s.systemPrompt || '') }))
+      .filter((s) => !!s.code && !!s.prompt);
+    let cmd: any;
+    try { cmd = await this.parseCommand(text, rows, scenes); }
+    catch (e: any) { throw new BadRequestException(e?.message || 'Skill 指令解析失败'); }
+    const op = String(cmd?.op || 'none');
+    if (op === 'none' || !SKILL_OPS.has(op)) return { ok: true, handled: false, reason: String(cmd?.reason || '') };
+
+    const now = Date.now();
+    let target: any = null;
+    let sceneTarget: { code: string; name: string; prompt: string } | null = null;
+    if (op !== 'install') {
+      const tid = String(cmd.targetId || '').trim();
+      if (tid.startsWith('scene:')) {
+        sceneTarget = scenes.find((s) => s.code === tid.slice(6)) || null;
+        if (!sceneTarget) throw new BadRequestException(`找不到场景系统提示词：${tid}`);
+        if (!user.isSuper) throw new ForbiddenException('场景系统提示词只有管理员可以通过指令修改');
+        if (op !== 'update') throw new BadRequestException('场景系统提示词只支持修改内容，不能启停或卸载');
+      } else {
+        target = rows.find((r) => r.id === tid) || null;
+        if (!target) {
+          const nm = String(cmd.name || '').trim();
+          if (nm) target = rows.find((r) => r.name === nm) || rows.find((r) => r.name.includes(nm)) || null;
+        }
+        if (!target) throw new BadRequestException(`找不到要${OP_LABEL[op]}的 Skill：${tid || cmd.name || '（未指定）'}。可先说「装一个叫…的 Skill」`);
+        this.assertEditable(target, user);
+      }
+    }
+
+    let message = ''; let resultSkill: any = null;
+    if (op === 'install') {
+      const name = String(cmd.name || '').trim().slice(0, 64);
+      const content = String(cmd.content || '').trim().slice(0, 20000);
+      if (!name || !content) throw new BadRequestException('安装 Skill 需要名称与完整提示词，请把要求说清楚');
+      if (rows.some((r) => r.name === name)) throw new BadRequestException(`已存在同名 Skill「${name}」，请改说「更新 ${name} 的提示词…」`);
+      const wantGlobal = cmd.scope === 'global';
+      if (wantGlobal && !user.isSuper) throw new ForbiddenException('只有管理员可以设定全局 Skill');
+      const scope = wantGlobal ? 'global' : 'user';
+      const id = newId('skl');
+      await db.insert(schema.agentSkills).values({
+        id, scope, code: '', ownerUserId: scope === 'user' ? user.id : '',
+        name, description: String(cmd.description || '').trim().slice(0, 255), content,
+        isDefault: false, enabled: true, createdAt: now, updatedAt: now,
+      });
+      await this.audit.log(`对话指令安装${scope === 'global' ? '全局' : '个人'} Skill：${name}`, 'social', { userId: user.id, ip: req.ip, targetId: id });
+      message = `已安装 Skill「${name}」（${scope === 'global' ? '全公司可用' : '我的'}，提示词 ${content.length} 字）。可以继续安装更多 Skill，或直接说需求，系统会自动选用。`;
+      resultSkill = { id, name, scope, enabled: true };
+    } else if (op === 'update' && sceneTarget) {
+      const edited = this.applyContentEdit(sceneTarget.prompt, cmd, sceneTarget.name);
+      await db.update(schema.aiScenes).set({ systemPrompt: edited.content })
+        .where(eq(schema.aiScenes.sceneCode, sceneTarget.code));
+      await this.audit.log(`对话指令修改场景提示词：${sceneTarget.name}（${edited.how}）`, 'system', { userId: user.id, ip: req.ip, targetId: sceneTarget.code });
+      message = `已更新「${sceneTarget.name}」场景系统提示词：${edited.how}，现 ${edited.content.length} 字。后台「AI 模型与密钥 → Agent Skill 提示词」里同步变更，下次对话立即生效。`;
+      resultSkill = { id: `scene:${sceneTarget.code}`, name: sceneTarget.name, scope: 'global', enabled: true };
+    } else if (op === 'update') {
+      const edited = this.applyContentEdit(target.content || '', cmd, target.name);
+      const content = edited.content;
+      const patch: Record<string, any> = { content, updatedAt: now };
+      if (String(cmd.name || '').trim()) patch.name = String(cmd.name).trim().slice(0, 64);
+      if (cmd.description !== undefined && cmd.description !== null && String(cmd.description).trim()) patch.description = String(cmd.description).trim().slice(0, 255);
+      await db.update(schema.agentSkills).set(patch).where(eq(schema.agentSkills.id, target.id));
+      await this.audit.log(`对话指令修改 Skill：${target.name}（${edited.how}）`, 'social', { userId: user.id, ip: req.ip, targetId: target.id });
+      message = `已更新 Skill「${patch.name || target.name}」：${edited.how}，现 ${content.length} 字。下次对话立即生效，不需要重启或升级。`;
+      resultSkill = { id: target.id, name: patch.name || target.name, scope: target.scope, enabled: target.enabled };
+    } else if (op === 'enable' || op === 'disable') {
+      await db.update(schema.agentSkills).set({ enabled: op === 'enable', updatedAt: now }).where(eq(schema.agentSkills.id, target.id));
+      await this.audit.log(`对话指令${OP_LABEL[op]} Skill：${target.name}`, 'social', { userId: user.id, ip: req.ip, targetId: target.id });
+      message = `已${OP_LABEL[op]} Skill「${target.name}」。${op === 'disable' ? '停用后自动路由不会再选它；' : ''}立即生效。`;
+      resultSkill = { id: target.id, name: target.name, scope: target.scope, enabled: op === 'enable' };
+    } else { // remove
+      if (target.code) throw new BadRequestException('内置 Skill 不能卸载，可停用或改写内容');
+      await db.delete(schema.agentSkills).where(eq(schema.agentSkills.id, target.id));
+      await this.audit.log(`对话指令卸载 Skill：${target.name}`, 'social', { userId: user.id, ip: req.ip, targetId: target.id });
+      message = `已卸载 Skill「${target.name}」。已生成的素材与历史会话不受影响。`;
+      resultSkill = { id: target.id, name: target.name, scope: target.scope, enabled: false };
+    }
+    return { ok: true, handled: true, op, message, skill: resultSkill };
   }
 }

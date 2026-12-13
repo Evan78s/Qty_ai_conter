@@ -276,6 +276,8 @@ export const api = {
   updateAgentSkill: (id: string, body: { name?: string; description?: string; content?: string; enabled?: boolean }) => raw(`/agent-skills/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteAgentSkill: (id: string) => raw(`/agent-skills/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   setDefaultAgentSkill: (id: string) => raw('/agent-skills/default', { method: 'POST', body: JSON.stringify({ id }) }),
+  // 对话式 Skill 指令：用户下自然语言指令，Agent 直接安装/修改/更新/启停/卸载自己的 Skill
+  agentSkillCommand: (body: { text: string; scene?: string }) => raw('/agent-skills/command', { method: 'POST', body: JSON.stringify(body) }),
   // AI 助手会话（每个用户独立保存在服务器）
   aiConversations: (scene = 'assistant') => raw(`/ai-assistant/conversations?scene=${encodeURIComponent(scene)}`),
   aiConversationCreate: (body: { title?: string; firstMessage?: string; model?: string; scene?: string } = {}) => raw('/ai-assistant/conversations', { method: 'POST', body: JSON.stringify(body) }),
@@ -308,4 +310,6 @@ export const api = {
   reconcileSync: (body: any) => raw('/reconcile/sync', { method: 'POST', body: JSON.stringify(body) }),
   reconcileDedupeLocal: () => raw('/reconcile/dedupe-local', { method: 'POST' }),
   reconcileRollup: (body: any) => raw('/reconcile/rollup', { method: 'POST', body: JSON.stringify(body) }),
+  // 看板核对：确定性差异事实（日表全量 + ISO 周/自然月），AI 只负责转述不算数
+  reconcileCheck: (body: { storeId?: string; month?: string }) => raw('/reconcile/check', { method: 'POST', body: JSON.stringify(body) }),
 };

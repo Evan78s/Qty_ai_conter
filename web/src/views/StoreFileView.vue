@@ -51,7 +51,7 @@
         </tr></thead><tbody>
           <tr v-for="p in prices" :key="p.id">
             <td v-for="c in priceCols.visibleColumns.value" :key="c" :class="[priceCols.isMoney(c) ? 'num' : '', isLongText(c) ? 'wrap-col' : '']">
-              <el-tooltip v-if="isLongText(c)" :content="priceCols.valueOf(p, c)" placement="top" :show-after="300" popper-class="price-cell-tip"><span class="wrap-text">{{ priceCols.valueOf(p, c) }}</span></el-tooltip>
+              <el-tooltip v-if="isLongText(c)" :content="String(priceCols.valueOf(p, c) ?? '')" placement="top" :show-after="300" popper-class="price-cell-tip"><span class="wrap-text">{{ priceCols.valueOf(p, c) }}</span></el-tooltip>
               <template v-else>{{ priceCols.valueOf(p, c) }}</template>
             </td>
             <td v-if="canEdit"><el-button size="small" text @click="openPrice(p)">编辑</el-button><el-button size="small" text type="danger" @click="removePrice(p)">删除</el-button></td>
@@ -111,10 +111,16 @@ const priceIdField = ref('');
 function priceLabel(c: string) { return priceLabels.value[c] || c; }
 // 长文本列：service_description（流程说明）、effect（功效）。这两列允许换行并限宽，
 // 避免 nowrap 把整张表撑出浏览器画幅；最多显示 4 行，悬浮 tooltip 可看全文。
-// 归一化列名兼容大小写/下划线/连字符与中文列名。
+// 真实列名可能与预设不同：先归一化做关键词匹配，再按内容长度兜底（任一单元格 > 24 字）。
 function isLongText(c: string): boolean {
-  const n = String(c || '').trim().toLowerCase().replace(/[\s_-]/g, '');
-  return ['servicedescription', '流程说明', 'effect', '功效'].includes(n);
+  const n = String(c || '').trim().toLowerCase().replace(/[\s_\-()（）]/g, '');
+  if (!n) return false;
+  if (['servicedescription', '流程说明', 'effect', '功效'].includes(n)) return true;
+  if (/流程|功效|介绍|描述|说明|备注|description|effect|intro|remark/.test(n)) return true;
+  return prices.value.some((p) => {
+    const f = (p?.payload?.fields || []).find((x: any) => String(x.label).trim() === c);
+    return String(f?.value ?? p?.payload?.[c] ?? '').length > 24;
+  });
 }
 function orderPriceFields(fs: { label: string; value: any }[]) {
   if (!priceOrder.value.length) return fs;
@@ -284,5 +290,6 @@ async function removePrice(p: any) {
 /* 长文本列（service_description / effect）：换行 + 限宽，避免 nowrap 把表格撑出画幅 */
 .price-table th.wrap-th { white-space: normal; word-break: break-word; }
 .price-table td.wrap-col { white-space: normal; word-break: break-word; overflow-wrap: anywhere; width: clamp(140px, 18vw, 240px); min-width: 140px; max-width: clamp(140px, 18vw, 240px); vertical-align: top; line-height: 1.6; }
-.price-table td.wrap-col .wrap-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+/* 表格自动布局下 td 的 max-width 会被内容撑开、不生效；真正限宽必须落在内部盒子上。 */
+.price-table td.wrap-col .wrap-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; width: clamp(140px, 18vw, 240px); max-width: clamp(140px, 18vw, 240px); box-sizing: border-box; }
 </style>

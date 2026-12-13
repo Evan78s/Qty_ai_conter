@@ -624,6 +624,7 @@ export class ReconcileController {
   @RequirePerm('reconcile', PERM.EDIT)
   async rollup(@Req() req: Request, @Body() body: {
     storeId?: string; preview?: boolean; month?: string; scope?: 'month' | 'all';
+    check?: boolean; // preview 时附带「现有汇总行 vs 应有值」的确定性差异（供看板核对，AI 不参与计算）
   }) {
     const user = (req as any).authUser as AuthUser;
     const sid = !body.storeId || body.storeId === 'all' ? '' : String(body.storeId);
@@ -818,8 +819,8 @@ export class ReconcileController {
       metrics: metricPlan.map((m) => ({ key: m.key, col: m.sumCol, kind: m.kind })),
     };
     if (body.preview) {
-      return {
-        ok: true, preview: true, month, scope,
+      const base = {
+        ok: true, preview: true, month, scope, storeId: sid, storeLabel,
         ledgerRows: ledger.length, periods: writes.length,
         toCreate: writes.filter((w) => !w.recordId).length,
         toUpdate: writes.filter((w) => !!w.recordId).length,
@@ -827,6 +828,46 @@ export class ReconcileController {
         rows: writes.map((w) => ({ ...w.stat, action: w.recordId ? '覆盖' : '新增' })),
         columns, tableId: summaryTable,
       };
+      if (!body.check) return base;
+      // 确定性核对：现有汇总行 vs 按日表重算的应有值。所有数字由后端算出，AI 只负责转述，不许计算。
+      const existingById = new Map<string, any>();
+      for (const r of summaryRaw) existingById.set(String(r.record_id || ''), r.fields || {});
+      type Diff = { period: string; type: string; start: string; store: string; col: string; key: string; current: number | string; expected: number | string; delta: number | string; action: string };
+      const diffs: Diff[] = [];
+      for (const w of writes) {
+        const cur = w.recordId ? existingById.get(w.recordId) : undefined;
+        if (!cur) {
+          diffs.push({ period: w.period, type: w.type, start: w.start, store: storeLabel, col: '（整行）', key: 'row', current: '缺行', expected: '应有汇总行', delta: '—', action: '新增' });
+          continue;
+        }
+        for (const m of metricPlan) {
+          const exp = num(w.fields[m.sumCol]);
+          const raw = cur[m.sumCol];
+          const got = (raw === undefined || raw === null || raw === '') ? 0 : num(raw);
+          const tol = m.kind === 'money' ? 0.005 : 0.5;
+          if (Math.abs(got - exp) >= tol) {
+            diffs.push({
+              period: w.period, type: w.type, start: w.start, store: storeLabel,
+              col: m.sumCol, key: m.key, current: round2(got), expected: round2(exp),
+              delta: round2(exp - got), action: '覆盖',
+            });
+          }
+        }
+      }
+      // 范围内多余行：本次重算周期里的汇总行却没被任何写入匹配到（重复行 / 残留行），绝不涉及其它月份。
+      const matchedIds = new Set(writes.filter((w) => w.recordId).map((w) => w.recordId));
+      const extra = summaryMeta
+        .filter((r) => r.isSummary && !matchedIds.has(r.recordId)
+          && ((r.typeStart && keepStarts.has(r.typeStart)) || (r.periodText && keepPeriods.has(r.periodText))))
+        .map((r) => ({ recordId: r.recordId, period: r.periodText || r.typeStart || '（无周期文本）' }));
+      const line = (d: Diff) => `周期《${d.period}》· 列「${d.col}」：汇总表现值 ${d.current}，按日表重算应为 ${d.expected}，差额 ${d.delta}（${d.action}）`;
+      const narrative = [
+        `核对范围：${month || '全部'} · ${storeLabel}；日表有效 ${ledger.length} 行，应有汇总周期 ${writes.length} 个；差异 ${diffs.length} 项，范围内多余行 ${extra.length} 条。`,
+        ...diffs.slice(0, 80).map(line),
+        ...extra.map((e) => `汇总表多余/重复行：周期《${e.period}》（记录 ${e.recordId}），按日表重算结果中无对应行。`),
+        '以上数字均由系统按日表与 ISO 周/自然月规则确定性计算，不得自行推算、补充或修改任何数字。',
+      ].join('\n');
+      return { ...base, check: true, checked: writes.length, diffs, extra, narrative };
     }
 
     // 整表对账写入；403 = bot 被移出/降权协作者，不重试、落本地 JSON
@@ -873,6 +914,31 @@ export class ReconcileController {
       hint: forbidden
         ? '飞书写入返回 403（GET 正常说明是机器人被移出或降权为协作者，不是 token 失效）。系统已停止重试，待写数据已存本地 JSON；请管理员把机器人重新加为可编辑协作者后点「重算并写入」重跑，整表对账不会重复。'
         : '',
+    };
+  }
+
+  /**
+   * 看板「AI 对账核对」的确定性数据接口：只返回差异事实，不做主观判定、不写飞书。
+   * 计算完全复用 rollup 的 preview 分支（日表全量 + ISO 周/自然月 + 门店维度），
+   * AI 拿到 narrative 后只把差异讲成人话，一个数都不许它算。
+   */
+  @Post('check')
+  @RequirePerm('reconcile', PERM.VIEW)
+  async check(@Req() req: Request, @Body() body: { storeId?: string; month?: string }) {
+    const user = (req as any).authUser as AuthUser;
+    const bj = new Date(Date.now() + 8 * 3600 * 1000);
+    const thisMonth = `${bj.getUTCFullYear()}-${String(bj.getUTCMonth() + 1).padStart(2, '0')}`;
+    const month = /^\d{4}-\d{2}/.test(String(body.month || '')) ? String(body.month).slice(0, 7) : thisMonth;
+    const r: any = await this.rollup(req, { storeId: body.storeId, month, preview: true, check: true });
+    await this.audit.log(`核对周月汇总差异（${month}）`, 'reconcile',
+      { userId: user.id, storeId: body.storeId || '', ip: req.ip }, 'success',
+      `差异${r.diffs?.length || 0}/多余${r.extra?.length || 0}`);
+    return {
+      ok: true, month, storeId: r.storeId, storeLabel: r.storeLabel, tableId: r.tableId,
+      ledgerRows: r.ledgerRows, periods: r.periods, checked: r.checked,
+      toCreate: r.toCreate, toUpdate: r.toUpdate,
+      diffs: r.diffs || [], extra: r.extra || [], rows: r.rows || [], columns: r.columns,
+      narrative: r.narrative || '',
     };
   }
 }

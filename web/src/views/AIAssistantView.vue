@@ -71,6 +71,7 @@
             <div class="empty-title">有什么可以帮你？</div>
             <div class="empty-desc">写文案、想选题、改回复直接问；也能上传或拖入图片让 AI 解读。（需支持视觉的模型）</div>
             <div class="empty-desc" style="margin-top:6px">🤖 已开启自动技能路由：安装完 Skill 后，系统会按你发的内容自动选用对应技能，回复上会标出「✨ 技能名」；无关闲聊仍用通用助手回答。</div>
+            <div class="empty-desc" style="margin-top:6px">🛠 可以直接用一句话让助手改自己的 Skill：如「装一个叫节气海报文案的 Skill，用来…」「把小红书图文生成里的 300~500 字改成 500~800 字」「停用飞书报告助手」。可连续安装多个，改完立即生效。</div>
             <div class="quick-list">
               <button v-for="q in quickPrompts" :key="q" class="quick" @click="input = q">{{ q }}</button>
             </div>
@@ -342,6 +343,12 @@ function looksLikeImagePath(s: string): boolean {
   const t = (s || '').trim();
   return /^([a-zA-Z]:\\|\/).*\.(jpe?g|png|gif|webp|bmp|heic|tiff?)$/i.test(t);
 }
+/** 粗筛 Skill 管理指令：命中才多一次解析调用，普通创作/问答不受影响。后端仍会二次确认（op=none 即按普通对话）。 */
+function looksLikeSkillCommand(s: string): boolean {
+  if (!s) return false;
+  return /(skill|技能|提示词)/i.test(s)
+    && /(安装|新增|添加|装一个|修改|更新|改成|改为|加上|加一条|追加|删掉|删除|卸载|停用|启用|重写|精简|压缩|设为默认)/.test(s);
+}
 
 async function send() {
   const text = input.value.trim();
@@ -379,16 +386,28 @@ async function send() {
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 
-  let reply: Msg;
-  try {
-    // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
-    // 传 scene=assistant：让「AI 模型与密钥 → 场景模型绑定」里给 AI 助手单独指定的模型生效
-    const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant' });
-    reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '', skill: data?.skill?.name || '' };
-    pendingImages.value = []; // 发送成功才清图，失败时保留方便重试
-  } catch (e: any) {
-    reply = { role: 'error', content: `⚠️ ${e?.message || '请求失败'}` };
+  let reply: Msg | null = null;
+  // 对话式 Skill 指令：用户说「装一个…Skill」「把 X Skill 里的 A 改成 B」时，助手直接改自己的 Skill。
+  if (looksLikeSkillCommand(userText) && !images.length) {
+    try {
+      const cmd: any = await api.agentSkillCommand({ text: userText, scene: 'assistant' });
+      if (cmd?.handled) reply = { role: 'assistant', content: `🛠 ${cmd.message}`, skill: cmd?.skill?.name || '' };
+    } catch (e: any) {
+      // 已是明确管理意图，报错就让用户看到（权限不足 / 找不到目标 / 片段没匹配上），再退回普通对话
+      ElMessage.warning(e?.message || 'Skill 指令处理失败，已按普通对话回复');
+    }
   }
+  if (!reply) {
+    try {
+      // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
+      // 传 scene=assistant：让「AI 模型与密钥 → 场景模型绑定」里给 AI 助手单独指定的模型生效
+      const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant' });
+      reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '', skill: data?.skill?.name || '' };
+      pendingImages.value = []; // 发送成功才清图，失败时保留方便重试
+    } catch (e: any) {
+      reply = { role: 'error', content: `⚠️ ${e?.message || '请求失败'}` };
+    }
+  } else { pendingImages.value = []; }
   messages.value.push(reply);
   scrollBottom();
 

@@ -82,7 +82,8 @@ export function pickSkillLocal(text: string, skills: RoutableSkill[]): LocalPick
 export async function aiPickSkill(
   text: string, skills: RoutableSkill[], cfg: { url: string; apiKey: string; model: string },
 ): Promise<{ skill: RoutableSkill | null; decided: boolean }> {
-  const list = skills.slice(0, 12).map((s, i) => `${i + 1}. ${s.name}：${s.description || '（无描述）'}`).join('\n');
+  // 支持安装多个 Skill：清单放宽到 20 个，描述截短避免清单过长拖慢路由
+  const list = skills.slice(0, 20).map((s, i) => `${i + 1}. ${s.name}：${(s.description || '（无描述）').slice(0, 60)}`).join('\n');
   const system = `你是「技能路由器」。根据用户本条消息，从下面技能清单里选出最合适的一个来完成任务。\n${list}\n\n只输出一个数字：选中的编号；如果没有任何技能适用（例如闲聊、常识问答、与上面技能无关的问题），输出 0。禁止输出解释、标点或其它文字。`;
   try {
     const res = await fetch(cfg.url, {
