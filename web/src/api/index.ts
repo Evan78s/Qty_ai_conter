@@ -26,7 +26,7 @@ export const DEMO_SETTINGS = {
     { id: 'b2', storeId: 's2', storeName: '鵲太醫·静安店', appToken: 'bascnDEMO0002', baseUrl: 'https://feishu.cn/base/demo2', tableIds: { performance: 'tbl_perf2', dsp: 'tbl_dsp2' }, credentialId: 'int1', ownerName: '演示管理员', status: 'active' },
   ],
   brand: { platformName: '鵲太醫', logoUrl: '/logo.ico', logoText: '鵲', subtitle: 'AI OPERATION HUB' },
-  database: { installed: true, reachable: true, config: { host: '127.0.0.1', port: 3306, name: 'yangyuanhui', user: 'yyh' }, tableCount: 14, systemTables: 14 },
+  database: { installed: true, reachable: true, config: { host: '127.0.0.1', port: 3306, name: 'yangyuanhui', user: 'yyh' }, tableCount: 15, systemTables: 15 },
 };
 
 function demoResponse(path: string, method: string): any {
@@ -62,6 +62,14 @@ function demoResponse(path: string, method: string): any {
   if (path.includes('/biz-remote/price-columns')) {
     const fields = ['service-name', 'category', 'price', 'card_price', 'duration', 'status'];
     return { tableId: 'tbl_price_demo', tableName: '项目价目表', fields, order: fields, nameField: 'service-name', labels: { 'service-name': '项目名称' }, configured: false };
+  }
+  if (path.startsWith('/agent-skills')) {
+    if (!isGet) return { ok: true };
+    const demoSkills = [
+      { id: 'skl_demo_1', scope: 'global', code: 'builtin_xhs_note', name: '小红书图文生成', description: '一键生成种草图文笔记', content: '你是小红书运营，输出一篇种草图文笔记（标题+正文+话题标签），中文，真实自然。', isDefault: true, enabled: true, builtin: true, canEdit: true },
+      { id: 'skl_demo_2', scope: 'global', code: 'builtin_video_script', name: 'AI 短视频脚本', description: '分镜脚本 + 旁白生成', content: '你是短视频编导，输出分镜脚本（镜头/画面/旁白/时长），中文，可直接拍摄。', isDefault: false, enabled: true, builtin: true, canEdit: true },
+    ];
+    return { skills: demoSkills, canManageGlobal: true, defaultId: 'skl_demo_1' };
   }
   if (path.includes('/biz/')) return isGet ? [] : { ok: true, id: 'demo' };
   if (path.includes('/ai-assistant/conversations')) {
@@ -262,6 +270,12 @@ export const api = {
     prompt?: string; system?: string; scene?: string; preferGlobal?: boolean; images?: string[];
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) => raw('/ai-config/chat', { method: 'POST', body: JSON.stringify(body) }),
+  // 素材工坊 Skill 管理（全局由超管设定，用户只能装自己的）
+  agentSkills: () => raw('/agent-skills'),
+  installAgentSkill: (body: { name: string; description?: string; content: string; scope?: 'global' | 'user' }) => raw('/agent-skills', { method: 'POST', body: JSON.stringify(body) }),
+  updateAgentSkill: (id: string, body: { name?: string; description?: string; content?: string; enabled?: boolean }) => raw(`/agent-skills/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteAgentSkill: (id: string) => raw(`/agent-skills/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  setDefaultAgentSkill: (id: string) => raw('/agent-skills/default', { method: 'POST', body: JSON.stringify({ id }) }),
   // AI 助手会话（每个用户独立保存在服务器）
   aiConversations: (scene = 'assistant') => raw(`/ai-assistant/conversations?scene=${encodeURIComponent(scene)}`),
   aiConversationCreate: (body: { title?: string; firstMessage?: string; model?: string; scene?: string } = {}) => raw('/ai-assistant/conversations', { method: 'POST', body: JSON.stringify(body) }),

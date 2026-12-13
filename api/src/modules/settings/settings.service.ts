@@ -270,7 +270,7 @@ export class SettingsService {
       config: cfg ? { host: cfg.host, port: cfg.port, name: cfg.name, user: cfg.user } : null,
       tableCount: tables.length,
       tables,
-      systemTables: 14,
+      systemTables: 15,
     };
   }
 }

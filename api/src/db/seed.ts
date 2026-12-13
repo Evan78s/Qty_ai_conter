@@ -3,6 +3,7 @@
 import { db, closeDb, schema } from './index';
 import { newId } from './schema';
 import { eq } from 'drizzle-orm';
+import { ensureBuiltinSkills } from '../common/agent-skill-presets';
 
 /** 可被安装向导复用的种子函数；不在此处关闭连接。 */
 export async function runSeed(): Promise<void> {
@@ -54,6 +55,9 @@ export async function runSeed(): Promise<void> {
       await db.insert(schema.aiScenes).values({ id: newId('scn'), tenantId, sceneCode, name, temperature: sceneCode === 'social' ? '0.8' : '0.3', enabled: true, createdAt: now });
     }
   }
+
+  // 素材工坊内置全局 Skill（幂等：只补不覆盖管理员改过的名称/提示词）
+  await ensureBuiltinSkills();
 
   const brandFound = (await db.select().from(schema.platformSettings).limit(1))[0];
   if (!brandFound) {

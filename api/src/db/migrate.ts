@@ -227,6 +227,22 @@ export const DDL: string[] = [
     INDEX idx_pwdreset_user (user_id),
     INDEX idx_pwdreset_target (target, created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  // v2.8.47：素材生成工坊可安装 Skill（系统库第 15 张表）
+  `CREATE TABLE IF NOT EXISTS agent_skills (
+    id VARCHAR(36) PRIMARY KEY,
+    tenant_id VARCHAR(36) NULL,
+    scope VARCHAR(16) NOT NULL DEFAULT 'user',
+    code VARCHAR(48) NOT NULL DEFAULT '',
+    owner_user_id VARCHAR(36) NOT NULL DEFAULT '',
+    name VARCHAR(64) NOT NULL,
+    description VARCHAR(255) NOT NULL DEFAULT '',
+    content TEXT NULL,
+    is_default BOOLEAN NOT NULL DEFAULT 0,
+    enabled BOOLEAN NOT NULL DEFAULT 1,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    INDEX idx_skill_owner (scope, owner_user_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 ];
 
 /**

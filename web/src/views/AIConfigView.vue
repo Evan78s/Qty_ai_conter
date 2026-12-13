@@ -31,7 +31,7 @@
     </div></div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>场景模型绑定</h3></div><div class="card-b" style="padding:0">
       <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['使用场景','当前模型','温度','状态','操作']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
-        <tr v-for="s in scenes" :key="s.code"><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{s.name}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-input v-model="s.model" size="small" placeholder="留空用全局" style="width:180px" :disabled="!canEditGlobal" /></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-input v-model="s.temperature" size="small" style="width:80px" :disabled="!canEditGlobal" /></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-switch v-model="s.enabled" :disabled="!canEditGlobal" /></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-button size="small" text :disabled="!canEditGlobal" @click="saveScene(s)">保存</el-button></td></tr>
+        <tr v-for="s in scenes" :key="s.code"><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{s.name}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-select v-model="s.model" size="small" filterable allow-create default-first-option clearable placeholder="留空用全局" style="width:230px" :disabled="!canEditGlobal"><el-option v-for="m in availableModels" :key="m" :label="m" :value="m" /><el-option v-if="s.model && !availableModels.includes(s.model)" :label="s.model + '（当前已保存）'" :value="s.model" /></el-select></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-input v-model="s.temperature" size="small" style="width:80px" :disabled="!canEditGlobal" /></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-switch v-model="s.enabled" :disabled="!canEditGlobal" /></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-button size="small" text :disabled="!canEditGlobal" @click="saveScene(s)">保存</el-button></td></tr>
       </tbody></table>
     </div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>Agent Skill 提示词</h3><span class="page-desc">无需安装插件 · 在这里配置全公司统一使用的 Skill（对账 Agent 仅负责对账核对）</span></div><div class="card-b">
@@ -114,7 +114,22 @@ async function load() {
     canEditGlobal.value = !!data.canEditGlobal;
   } catch (e: any) { ElMessage.error(e.message || '加载配置失败'); }
 }
-onMounted(load);
+/**
+ * 进页面时静默拉一次「当前接入商」的可用模型，让全局模型与场景模型绑定的下拉
+ * 直接有选项（Aiporto 走 /v1/models），不用先手动点「拉取可用模型」。
+ * 失败不打扰用户：手动点按钮仍会给出完整错误提示。
+ */
+async function autoLoadModels() {
+  try {
+    const data: any = await api.aiModels({ which: 'global' });
+    const list = Array.isArray(data?.models) ? data.models : [];
+    if (!list.length) return;
+    availableModels.value = list;
+    modelMsg.value = `✅ 已从${isAiporto.value ? ' Aiporto 网关' : '当前接入商'}获取 ${list.length} 个可用模型：${list.slice(0, 8).join('、')}${list.length > 8 ? ' …' : ''}。「当前模型」与各场景都可以直接下拉选择，也可手动输入。`;
+    modelMsgType.value = 'ok';
+  } catch { /* 静默：Key 未配置/网关不通时，手动点「拉取可用模型」会给出原因 */ }
+}
+onMounted(async () => { await load(); autoLoadModels(); });
 
 function useProvider(p: any) {
   const switched = global.value.provider !== p.id;

@@ -17,6 +17,7 @@ import { UpgradeModule } from './modules/upgrade/upgrade.module';
 import { ReconcileModule } from './modules/reconcile/reconcile.module';
 import { MetaModule } from './modules/meta/meta.module';
 import { AiAssistantModule } from './modules/ai-assistant/ai-assistant.module';
+import { AgentSkillsModule } from './modules/agent-skills/agent-skills.module';
 import { AuthGuard } from './common/guards/auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
 import { StoreScopeGuard } from './common/guards/store-scope.guard';
@@ -29,7 +30,7 @@ import './db/index'; // 初始化数据库连接池（未安装时用占位配�
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
-    SetupModule, SettingsModule, AuthModule, StoresModule, UsersModule, HealthModule, AuditModule, BizModule, AiConfigModule, UpgradeModule, ReconcileModule, MetaModule, AiAssistantModule,
+    SetupModule, SettingsModule, AuthModule, StoresModule, UsersModule, HealthModule, AuditModule, BizModule, AiConfigModule, UpgradeModule, ReconcileModule, MetaModule, AiAssistantModule, AgentSkillsModule,
   ],
 })
 class AppModule {}

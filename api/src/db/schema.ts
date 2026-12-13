@@ -284,8 +284,30 @@ export const passwordResets = mysqlTable('password_resets', {
   byTarget: index('idx_pwdreset_target').on(t.target, t.createdAt),
 }));
 
+/* ---------- 素材工坊 Skill 管理（v2.8.47） ---------- */
+/**
+ * 可安装的 Agent Skill：粘贴「名称 + 描述 + 一段提示词文本」存系统库，不做插件/脚本执行。
+ * scope=global 为管理员设定的全公司 Skill（普通用户只读）；scope=user 为用户自己安装的。
+ * 全局默认只允许一个（is_default），由超管设定，用户不能修改删除全局 Skill。
+ */
+export const agentSkills = mysqlTable('agent_skills', {
+  id: id('id'),
+  tenantId: tenantId(),
+  scope: varchar('scope', { length: 16 }).notNull().default('user'), // global / user
+  /** 内置技能的稳定标识（用户自装的为空串），用于升级时幂等补齐，改名也不会重复插入。 */
+  code: varchar('code', { length: 48 }).notNull().default(''),
+  ownerUserId: varchar('owner_user_id', { length: 36 }).notNull().default(''), // scope=user 时必填
+  name: varchar('name', { length: 64 }).notNull(),
+  description: varchar('description', { length: 255 }).notNull().default(''),
+  content: text('content'), // Skill 提示词，生成素材时作为 system 使用
+  isDefault: boolean('is_default').notNull().default(false), // 全局默认（仅 scope=global）
+  enabled: boolean('enabled').notNull().default(true),
+  createdAt: createdAt(),
+  updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
+}, (t) => ({ byOwner: index('idx_skill_owner').on(t.scope, t.ownerUserId) }));
+
 export const schema = {
   tenants, roles, stores, users, userStores, sessions, passwordResets,
   aiConfigs, aiScenes, integrations, platformSettings, storeFeishuBindings, syncMappings, auditLogs,
-  bizRecords, aiConversations, aiMessages,
+  bizRecords, aiConversations, aiMessages, agentSkills,
 };
