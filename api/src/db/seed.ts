@@ -21,7 +21,8 @@ export async function runSeed(): Promise<void> {
   const tenantId = tenant.id;
 
   const roleDefs: Array<[string, string, Record<string, number>]> = [
-    ['super_admin', '公司总管理员', { overview: 4, store: 4, reconcile: 4, ads: 4, service: 4, social: 4, system: 4 }],
+    // price = 项目价目表全字段编辑（超管默认拥有；其它角色默认 0，需超管在权限矩阵授权）
+    ['super_admin', '公司总管理员', { overview: 4, store: 4, reconcile: 4, ads: 4, service: 4, social: 4, price: 4, system: 4 }],
     ['store_manager', '分店店长', { overview: 3, store: 3, reconcile: 3, ads: 1, service: 3, social: 3, system: 0 }],
     ['staff', '员工', { overview: 1, store: 1, reconcile: 2, ads: 0, service: 2, social: 2, system: 0 }],
     ['auditor', '只读审计', { overview: 1, store: 1, reconcile: 1, ads: 1, service: 1, social: 1, system: 1 }],

@@ -346,7 +346,26 @@ export async function runMigrate(): Promise<void> {
       }
     }
   }
+  await ensureRolePermModules();
   await markVersion('2.0.0', '阶段2：多租户运营字段与索引补齐');
+}
+
+/**
+ * 老库升级：给公司总管理员补齐新增功能模块的权限位（只补不覆盖管理员改过的其它键）。
+ * v2.8.52 新增 price（门店档案 → 项目价目表全字段编辑）：超管默认拥有；
+ * 其它角色一律不动，需要由超管到「权限管理 → 角色权限矩阵」显式授权。
+ * 全新安装由 runSeed() 的 roleDefs 直接写入。
+ */
+async function ensureRolePermModules() {
+  const [rows]: any = await pool.query("SELECT code, permissions FROM roles WHERE code = 'super_admin' LIMIT 1");
+  const role = Array.isArray(rows) ? rows[0] : null;
+  if (!role) return; // 表还没种子数据（安装向导未完成），交给 runSeed
+  let perms: Record<string, number> = {};
+  try { perms = JSON.parse(role.permissions || '{}') || {}; } catch { perms = {}; }
+  if (typeof perms.price === 'number') return;
+  perms.price = 4; // VIEW | EDIT
+  await pool.execute('UPDATE roles SET permissions = ? WHERE code = ?', [JSON.stringify(perms), 'super_admin']);
+  console.log('[migrate] 已给公司总管理员补齐 price 权限位（项目价目表编辑）');
 }
 
 /** 独立脚本入口：tsx src/db/migrate.ts */

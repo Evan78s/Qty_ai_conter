@@ -302,7 +302,7 @@ export const api = {
   // 项目价目表列配置：飞书真实字段顺序 + 后台调整后的生效顺序 + service-name→项目名称 别名
   priceColumns: (storeId = 'all') => raw(`/biz-remote/price-columns?storeId=${encodeURIComponent(storeId)}`),
   bizRemoteWrite: (type: string, body: any) => raw(`/biz-remote/${type}`, { method: 'POST', body: JSON.stringify(body) }),
-  bizRemoteDelete: (type: string, recordId: string) => raw(`/biz-remote/${type}/${encodeURIComponent(recordId)}`, { method: 'DELETE' }),
+  bizRemoteDelete: (type: string, recordId: string, storeId = 'all') => raw(`/biz-remote/${type}/${encodeURIComponent(recordId)}?storeId=${encodeURIComponent(storeId)}`, { method: 'DELETE' }),
   reconcileTables: (storeId = 'all') => raw(`/reconcile/tables?storeId=${encodeURIComponent(storeId)}`),
   reconcileRemote: (storeId = 'all') => raw(`/reconcile/remote?storeId=${encodeURIComponent(storeId)}`),
   reconcileAgent: (body: { storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string; images?: string[] }) => raw('/reconcile/agent', { method: 'POST', body: JSON.stringify(body) }),

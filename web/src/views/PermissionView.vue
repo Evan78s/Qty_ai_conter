@@ -22,7 +22,10 @@
         <table style="width:100%;min-width:680px;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left;padding:11px 12px;background:#FAFBF9">功能板块</th><th v-for="r in roles" :key="r.code" style="text-align:center;padding:11px 12px;background:#FAFBF9">{{ r.name }}</th></tr></thead><tbody>
           <tr v-for="m in moduleDefs" :key="m.key"><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{ m.label }}</td><td v-for="r in roles" :key="r.code" style="text-align:center;padding:11px 12px;border-bottom:1px solid var(--line2)"><span v-for="p in permDefs" :key="p.bit" class="perm-tag" :class="(rolePerms[r.code]?.[m.key]||0)&p.bit?'on':'off'" style="margin:0 2px" :title="((rolePerms[r.code]?.[m.key]||0)&p.bit?'已开通':'未开通')+' · '+p.label+'（点击切换）'" @click="togglePerm(r.code,m.key,p.bit)">{{ p.label }}</span></td></tr>
         </tbody></table>
-        <div class="mini-note" style="padding:10px 12px">「自媒体 / Skill 安装」的 <b>E 编辑</b> 位同时控制：生成素材、安装/修改/卸载<b>自己</b>的 Skill。只有<b>公司总管理员</b>能设定全局默认 Skill 与增删改全局 Skill；没开 E 位的角色只能查看 Skill 列表。归属校验在服务端二次执行，不依赖界面隐藏按钮。</div>
+        <div class="mini-note" style="padding:10px 12px">
+          <div>「自媒体 / Skill 安装」的 <b>E 编辑</b> 位同时控制：生成素材、安装/修改/卸载<b>自己</b>的 Skill。只有<b>公司总管理员</b>能设定全局默认 Skill 与增删改全局 Skill；没开 E 位的角色只能查看 Skill 列表。归属校验在服务端二次执行，不依赖界面隐藏按钮。</div>
+          <div style="margin-top:6px">「项目价目表编辑」的 <b>E 编辑</b> 位控制门店档案里项目价目表的<b>新增 / 编辑 / 删除</b>，编辑弹窗会列出飞书表里的全部可写字段。<b>公司总管理员默认拥有</b>，店长 / 员工 / 只读审计默认关闭，需要总管理员在这一行勾选 E 位授权；服务端对写入与删除接口同样校验，不依赖界面隐藏按钮。</div>
+        </div>
       </div></div></el-tab-pane>
       <!-- 门店管理 -->
       <el-tab-pane label="门店管理" name="stores"><div class="card" style="margin-top:14px"><div class="card-h"><h3>门店管理（与「门店档案」同步）</h3><el-button size="small" @click="goStores">添加门店</el-button></div><div class="card-b" style="padding:0">
@@ -77,7 +80,7 @@ const userForm = ref<any>({ id: '', displayName: '', username: '', password: '',
 const moduleDefs = [
   { key: 'overview', label: '总览驾驶舱' }, { key: 'store', label: '店铺看板' },
   { key: 'reconcile', label: '每日对账' }, { key: 'ads', label: '投流看板' },
-  { key: 'service', label: 'AI 客服' }, { key: 'social', label: '自媒体 / Skill 安装' }, { key: 'system', label: '系统设置' },
+  { key: 'service', label: 'AI 客服' }, { key: 'social', label: '自媒体 / Skill 安装' }, { key: 'price', label: '项目价目表编辑' }, { key: 'system', label: '系统设置' },
 ];
 const permDefs = [
   { bit: 1, label: 'V' }, { bit: 2, label: 'E' }, { bit: 4, label: 'A' }, { bit: 8, label: 'X' },

@@ -6,6 +6,9 @@ import { AuthGuard } from '../../common/guards/auth.guard';
 import { AuthUser } from '../../common/context';
 import { resolveStoreIds } from '../../common/scoped-repo';
 import { FeishuService } from '../../common/feishu.service';
+import { AuditService } from '../../common/audit.service';
+import { PERM } from '../../common/constants';
+import { RequirePerm } from '../../common/decorators/require-perm.decorator';
 
 /**
  * 业务模块的飞书直读：店铺业绩 / 门店档案 / 价目表各读自己配置的子表。
@@ -14,7 +17,7 @@ import { FeishuService } from '../../common/feishu.service';
 @Controller('api/biz-remote')
 @UseGuards(AuthGuard)
 export class BizRemoteController {
-  constructor(private readonly feishu: FeishuService) {}
+  constructor(private readonly feishu: FeishuService, private readonly audit: AuditService) {}
 
   private async binding(storeId?: string) {
     const sid = !storeId || storeId === 'all' ? '' : String(storeId);
@@ -137,12 +140,14 @@ export class BizRemoteController {
     const { binding } = await this.binding(storeId);
     const tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
     const fields = await this.feishu.listFields(binding, tableId);
+    // 带上飞书字段类型：编辑弹窗要按真实类型渲染控件、并在写入时过滤自动编号/公式/附件等不可写列
+    const types = await this.feishu.listFieldTypes(binding, tableId);
     const ids = this.feishu.tableIds(binding) as any;
     const cfg = this.effectivePriceOrder(fields, ids.priceColumnOrder);
     const tables = await this.feishu.listTables(binding).catch(() => [] as { tableId: string; name: string }[]);
     return {
       tableId, tableName: tables.find((t) => t.tableId === tableId)?.name || '',
-      fields, order: cfg.order, idField: cfg.idField, nameField: cfg.nameField, labels: cfg.labels,
+      fields, types, order: cfg.order, idField: cfg.idField, nameField: cfg.nameField, labels: cfg.labels,
       configured: Array.isArray(ids.priceColumnOrder) && ids.priceColumnOrder.length > 0,
     };
   }
@@ -268,11 +273,73 @@ export class BizRemoteController {
     } catch { return null; }
   }
 
-  /** 直接写飞书子表（price 项目价目表）：新增或按 record_id 更新。 */
+  /**
+   * 把编辑弹窗提交的「真实列名 → 值」规整成飞书可写的 fields：
+   * ①只留表里存在且可写的列（自动编号/公式/附件/人员等系统字段一律跳过）；
+   * ②按飞书类型转换（数字、日期时间戳、多选数组、复选框布尔）；
+   * ③空值转 null，飞书据此清空该单元格，这样「清空某一列」也能保存。
+   * 返回 skipped/cleared 供前端提示，绝不静默丢数据。
+   */
+  private normalizePriceFields(raw: Record<string, any>, types: Record<string, number>) {
+    const fields: Record<string, any> = {};
+    const skipped: string[] = [];
+    const cleared: string[] = [];
+    for (const [k, v] of Object.entries(raw || {})) {
+      const t = types[k];
+      if (t === undefined) { skipped.push(`${k}（表里已无此列）`); continue; }
+      if (!this.feishu.isWritableFieldType(t) || Number(t) === 11) { skipped.push(`${k}（系统/人员列不可编辑）`); continue; }
+      const empty = v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
+      if (empty) { fields[k] = null; cleared.push(k); continue; }
+      if (Number(t) === 2) { // 数字列：必须传数字类型，传 "62" 会报错
+        const n = Number(v);
+        if (!Number.isFinite(n)) { skipped.push(`${k}（不是有效数字）`); continue; }
+        fields[k] = n;
+      } else if (Number(t) === 5) { // 日期列：飞书只收时间戳，写字符串会报 DatetimeFieldConvFail(1254064)
+        const ts = this.feishu.dateToTimestamp(String(v));
+        if (!Number.isFinite(ts)) { skipped.push(`${k}（日期请用 YYYY-MM-DD）`); continue; }
+        fields[k] = ts;
+      } else if (Number(t) === 7) { // 复选框
+        fields[k] = typeof v === 'boolean' ? v : (v === 'true' || v === '是' || v === 1 || v === '1');
+      } else if (Number(t) === 4) { // 多选：文本按「、/,」拆成数组
+        fields[k] = Array.isArray(v) ? v.map(String) : String(v).split(/[、,，]/).map((x) => x.trim()).filter(Boolean);
+      } else if (typeof v === 'object') {
+        fields[k] = String((v as any).text ?? (v as any).value ?? JSON.stringify(v));
+      } else {
+        fields[k] = String(v);
+      }
+    }
+    return { fields, skipped, cleared };
+  }
+
+  /**
+   * 直接写飞书子表（price 项目价目表）：新增或按 record_id 更新。
+   * 全字段模式（body.fields）：价目表编辑弹窗按飞书真实列提交全部可写字段，后端按类型规整后写入；
+   * 旧模式（title/payload/status）保留给本地降级记录与其它调用方，行为不变。
+   * 权限：独立 price 模块 EDIT 位——公司总管理员默认拥有，其它角色由超管在权限矩阵授权。
+   */
+  @RequirePerm('price', PERM.EDIT)
   @Post('price')
-  async writePrice(@Req() req: Request, @Body() body: { recordId?: string; storeId?: string; title?: string; payload?: any; status?: string }) {
-    const { binding, sid } = await this.binding(body.storeId);
+  async writePrice(@Req() req: Request, @Body() body: {
+    recordId?: string; storeId?: string; title?: string; payload?: any; status?: string;
+    fields?: Record<string, any>;
+  }) {
+    const user = (req as any).authUser as AuthUser;
+    const { binding } = await this.binding(body.storeId);
     const tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
+    if (body.fields && typeof body.fields === 'object' && !Array.isArray(body.fields)) {
+      const types = await this.feishu.listFieldTypes(binding, tableId);
+      const { fields, skipped, cleared } = this.normalizePriceFields(body.fields, types);
+      if (!Object.keys(fields).length) {
+        throw new BadRequestException(`没有可写入的字段（表内字段：${Object.keys(types).join('、') || '无'}；跳过：${skipped.join('、') || '无'}）`);
+      }
+      // allowEmpty=true：让 null 通过，用于清空列；默认 false 的旧行为不受影响
+      if (body.recordId) await this.feishu.updateRecord(binding, tableId, body.recordId, fields, true);
+      else await this.feishu.createRecord(binding, tableId, fields, true);
+      await this.audit.log(body.recordId ? '编辑项目价目表记录（全字段）' : '新增项目价目表记录（全字段）', 'price', {
+        userId: user.id, ip: req.ip, targetId: body.recordId || undefined,
+      });
+      return { ok: true, source: 'feishu', updated: Object.keys(fields).length, skipped, cleared };
+    }
     const p = body.payload || {};
     // 分店表格列名可能不同（如 service-name），一律按真实列名写，否则会被 createRecord 过滤掉。
     const existing = await this.feishu.listFields(binding, tableId);
@@ -290,15 +357,21 @@ export class BizRemoteController {
     if (!Object.keys(fields).length) throw new BadRequestException(`价目表没有可写入的匹配字段（现有字段：${existing.join('、') || '无'}）`);
     if (body.recordId) await this.feishu.updateRecord(binding, tableId, body.recordId, fields);
     else await this.feishu.createRecord(binding, tableId, fields);
+    await this.audit.log(body.recordId ? '编辑项目价目表记录' : '新增项目价目表记录', 'price', {
+      userId: user.id, ip: req.ip, targetId: body.recordId || undefined,
+    });
     return { ok: true, source: 'feishu' };
   }
 
   /** 直接删除飞书子表记录（price）：用 record_id。 */
+  @RequirePerm('price', PERM.EDIT)
   @Delete('price/:recordId')
-  async deletePrice(@Param('recordId') recordId: string, @Query('storeId') storeId?: string) {
+  async deletePrice(@Req() req: Request, @Param('recordId') recordId: string, @Query('storeId') storeId?: string) {
+    const user = (req as any).authUser as AuthUser;
     const { binding } = await this.binding(storeId);
     const tableId = await this.feishu.resolveTable(binding, 'price', '项目价目表', ['项目价目', '价目表', '价目', '价格']);
     await this.feishu.deleteRecord(binding, tableId, recordId);
+    await this.audit.log('删除项目价目表记录', 'price', { userId: user.id, ip: req.ip, targetId: recordId });
     return { ok: true, source: 'feishu' };
   }
 }

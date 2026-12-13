@@ -324,12 +324,16 @@ export class FeishuService {
     return out;
   }
 
-  /** 写入一条记录；自动丢弃该子表里不存在的字段。 */
-  async createRecord(binding: any, tableId: string, fields: Record<string, any>): Promise<string> {
+  /**
+   * 写入一条记录；自动丢弃该子表里不存在的字段。
+   * allowEmpty=true 时保留 null/''（价目表全字段编辑用来「清空」某一列，飞书接受 null 清空单元格）；
+   * 默认 false 保持对账链路的旧行为不变。
+   */
+  async createRecord(binding: any, tableId: string, fields: Record<string, any>, allowEmpty = false): Promise<string> {
     const names = await this.listFields(binding, tableId);
     const kept: Record<string, any> = {};
     for (const [k, v] of Object.entries(fields)) {
-      if (names.includes(k) && v !== undefined && v !== null && v !== '') kept[k] = v;
+      if (names.includes(k) && (allowEmpty ? v !== undefined : (v !== undefined && v !== null && v !== ''))) kept[k] = v;
     }
     if (!Object.keys(kept).length) {
       throw new BadRequestException(`子表没有可写入的匹配字段（现有字段：${names.join('、') || '无'}）`);
@@ -343,13 +347,13 @@ export class FeishuService {
     return data.record?.record_id || '';
   }
 
-  /** 更新一条记录；自动丢弃该子表里不存在的字段。 */
-  async updateRecord(binding: any, tableId: string, recordId: string, fields: Record<string, any>): Promise<void> {
+  /** 更新一条记录；自动丢弃该子表里不存在的字段。allowEmpty 语义同 createRecord。 */
+  async updateRecord(binding: any, tableId: string, recordId: string, fields: Record<string, any>, allowEmpty = false): Promise<void> {
     if (!recordId) return;
     const names = await this.listFields(binding, tableId);
     const kept: Record<string, any> = {};
     for (const [k, v] of Object.entries(fields)) {
-      if (names.includes(k) && v !== undefined && v !== null && v !== '') kept[k] = v;
+      if (names.includes(k) && (allowEmpty ? v !== undefined : (v !== undefined && v !== null && v !== ''))) kept[k] = v;
     }
     if (!Object.keys(kept).length) return;
     const app = encodeURIComponent(binding.appToken);
