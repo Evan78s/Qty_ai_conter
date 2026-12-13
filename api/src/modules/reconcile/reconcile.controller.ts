@@ -399,7 +399,7 @@ export class ReconcileController {
   async sync(@Req() req: Request, @Body() body: {
     storeId?: string; date: string; revenue?: string | number;
     fields?: Record<string, any>; result?: string; text?: string; hasImage?: boolean;
-    images?: string[];
+    images?: string[]; autoRollup?: boolean;
   }) {
     const user = (req as any).authUser as AuthUser;
     if (!body.date) throw new BadRequestException('请填写对账日期');
@@ -514,6 +514,23 @@ export class ReconcileController {
     } catch (e: any) {
       syncError = e?.message || '飞书写入失败';
     }
+    // 一次确认即写两表 + 自动重算「本次业务日期所属月」的周/月汇总：
+    // 复用 rollup 的当月范围（只覆盖/新增该月及覆盖该月的 ISO 周，绝不删其它周期），
+    // 失败不影响已完成的飞书写入与本地留痕，只把结果回传给前端提示。
+    let rollupResult: any = null;
+    if (body.autoRollup !== false) {
+      try {
+        const month = /^\d{4}-\d{2}-\d{2}$/.test(ymd) ? ymd.slice(0, 7) : '';
+        rollupResult = await this.rollup(req, { storeId, month });
+        payload.rollupSummary = {
+          month: rollupResult.month || month, ok: rollupResult.ok,
+          created: rollupResult.created || 0, updated: rollupResult.updated || 0,
+          total: rollupResult.total || 0,
+        };
+      } catch (e: any) {
+        rollupResult = { ok: false, error: e?.message || '当月汇总重算失败' };
+      }
+    }
     payload.feishuResults = results;
     payload.syncError = syncError;
     // 留痕只存图片数量与失败原因，绝不存 base64（太大，会拖垮本地库）。
@@ -526,6 +543,11 @@ export class ReconcileController {
     return {
       ok: true, id, results, feishuRecordId: results.find((r) => r.ok)?.recordId || '', syncError,
       imageCount: images.length, imageUploaded, imageErrors, attachSkipReasons,
+      rollup: rollupResult ? {
+        ok: rollupResult.ok !== false, month: rollupResult.month || '', created: rollupResult.created || 0,
+        updated: rollupResult.updated || 0, total: rollupResult.total || 0,
+        error: rollupResult.error || rollupResult.errors?.[0] || '',
+      } : null,
     };
   }
 
@@ -600,9 +622,19 @@ export class ReconcileController {
    */
   @Post('rollup')
   @RequirePerm('reconcile', PERM.EDIT)
-  async rollup(@Req() req: Request, @Body() body: { storeId?: string; preview?: boolean }) {
+  async rollup(@Req() req: Request, @Body() body: {
+    storeId?: string; preview?: boolean; month?: string; scope?: 'month' | 'all';
+  }) {
     const user = (req as any).authUser as AuthUser;
     const sid = !body.storeId || body.storeId === 'all' ? '' : String(body.storeId);
+    // 重算范围：给了 month 就只算该自然月（含跨月但覆盖该月的 ISO 周），否则按 scope 决定。
+    // 「只算当月」时绝不删除其它周期的行，避免日表读不全时把历史汇总误判成残留删掉。
+    const month = /^\d{4}-\d{2}/.test(String(body.month || '')) ? String(body.month).slice(0, 7) : '';
+    const scope: 'month' | 'all' = month ? 'month' : (body.scope === 'all' ? 'all' : 'month');
+    const monthStart = month ? `${month}-01` : '';
+    const monthLast = month ? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate() : 0;
+    const monthEnd = month ? `${month}-${String(monthLast).padStart(2, '0')}` : '';
+    const inMonth = (start: string, end: string) => !month || (start <= monthEnd && end >= monthStart);
     const binding = await this.binding(sid);
     const [ledgerTable, summaryTable] = await Promise.all([
       this.feishu.resolveLedgerTable(binding),
@@ -636,9 +668,12 @@ export class ReconcileController {
     if (!colType || !colStart) {
       throw new BadRequestException(`「门店周月汇总」缺少必要列「类型 / 开始日期」，无法做整表对账。现有字段：${summaryFields.join('、') || '无'}`);
     }
-    // 开始/结束日期写法跟随汇总表现有值：老表 10 位秒戳就写秒，否则写北京零点毫秒戳
-    const sampleStart = summaryRaw[0]?.fields?.[colStart];
-    const dateSeconds = typeof sampleStart === 'number' && /^\d{10}$/.test(String(sampleStart).trim());
+    // 开始/结束日期写法跟随汇总表现有值：老表 10 位秒戳就写秒，否则写北京零点毫秒戳。
+    // 按全表多数样本判定而非只看第一条——第一条为空/格式不同会让整批日期写错、匹配不到旧行反复新增。
+    const startCells = summaryRaw.map((r: any) => r?.fields?.[colStart])
+      .filter((v: any) => v !== undefined && v !== null && v !== '');
+    const secCells = startCells.filter((v: any) => typeof v === 'number' && /^\d{10}$/.test(String(v).trim()));
+    const dateSeconds = startCells.length > 0 && secCells.length > startCells.length / 2;
     const bjTs = (ymd: string): number => this.feishu.dateToTimestamp(ymd, dateSeconds);
 
     // 指标定义：日表候选列 → 汇总候选列；金额 2 位、人数取整；天数/派生列单独算
@@ -711,7 +746,9 @@ export class ReconcileController {
       storeLabel = (s as any)?.name || sid;
     }
 
-    // 现有汇总行建两套索引：按周期文本、按「类型|开始日期」，兼容脚本建表与系统建表两种口径
+    // 现有汇总行建两套索引：按「周期文本 + 门店」、按「类型|开始日期 + 门店」，兼容脚本建表与系统建表两种口径。
+    // 必须带门店：多店共用一张汇总表时同一周期会有多行，不带门店只会映射到最后一条，
+    // 把 A 店的合计写到 B 店行上；汇总行没填门店时回退到当前门店，兼容老数据。
     type SumMeta = { recordId: string; periodText: string; typeStart: string; isSummary: boolean };
     const indexByPeriod = new Map<string, string>();
     const indexByStart = new Map<string, string>();
@@ -725,16 +762,19 @@ export class ReconcileController {
       const typeStart = type && startYmd ? `${type}|${startYmd}` : '';
       const isSummary = !!(periodText || typeStart) && (!!type || /第\d+周|\d{4}年\d{1,2}月/.test(periodText));
       const recordId = String(r.record_id || '');
+      const storeKey = colStore ? (String(f[colStore] ?? '').trim() || storeLabel) : storeLabel;
       summaryMeta.push({ recordId, periodText, typeStart, isSummary });
       if (isSummary) {
-        if (periodText) indexByPeriod.set(periodText, recordId);
-        if (typeStart) indexByStart.set(typeStart, recordId);
+        if (periodText) indexByPeriod.set(`${periodText}|${storeKey}`, recordId);
+        if (typeStart) indexByStart.set(`${typeStart}|${storeKey}`, recordId);
       }
     }
 
     // 计算每个周期的写入 fields 与复核统计
     const writes: { key: string; period: string; start: string; type: string; recordId: string; fields: Record<string, any>; stat: any }[] = [];
     for (const b of buckets.values()) {
+      // 只算当月：月周期必须落在该月，ISO 周只要区间与该月相交就一起算（跨月周本来就该整周统计）
+      if (!inMonth(b.start, b.end)) continue;
       const rows = b.rows.filter((r) => r.ymd >= b.start && r.ymd <= b.end); // 闭区间
       if (!rows.length) continue; // 无日行不出汇总行
       const fields: Record<string, any> = {};
@@ -755,19 +795,23 @@ export class ReconcileController {
       sums.avgRevenue = rows.length ? round2((sums.revenue || 0) / rows.length) : 0;
       sums.avgSpend = (sums.visit || 0) > 0 ? round2((sums.revenue || 0) / sums.visit) : 0;
       for (const m of metricPlan) fields[m.sumCol] = sums[m.key] || 0;
-      const recordId = (colPeriod ? indexByPeriod.get(b.text) : '') || indexByStart.get(`${b.type}|${b.start}`) || '';
+      const recordId = (colPeriod ? indexByPeriod.get(`${b.text}|${storeLabel}`) : '')
+        || indexByStart.get(`${b.type}|${b.start}|${storeLabel}`) || '';
       writes.push({
         key: `${b.type}|${b.start}`, period: b.text, start: b.start, type: b.type, recordId, fields,
         stat: { period: b.text, type: b.type, start: b.start, days: rows.length, revenue: round2(sums.revenue || 0), visit: Math.round(sums.visit || 0) },
       });
     }
 
-    // 残留：汇总表里存在、但本轮日表已无对应周期的派生行 → 删除
+    // 残留删除只在「整表重算」(scope=all) 时做；只算当月时绝不删其它周期的行——
+    // 日表哪怕读不全或某月还没录，也不该把历史汇总行抹掉。
     const keepPeriods = new Set(writes.map((w) => w.period));
     const keepStarts = new Set(writes.map((w) => `${w.type}|${w.start}`));
-    const toDelete = summaryMeta
-      .filter((r) => r.isSummary && !(r.periodText && keepPeriods.has(r.periodText)) && !(r.typeStart && keepStarts.has(r.typeStart)))
-      .map((r) => r.recordId);
+    const toDelete = scope === 'all'
+      ? summaryMeta
+        .filter((r) => r.isSummary && !(r.periodText && keepPeriods.has(r.periodText)) && !(r.typeStart && keepStarts.has(r.typeStart)))
+        .map((r) => r.recordId)
+      : [];
 
     const columns = {
       period: colPeriod, type: colType, start: colStart, end: colEnd, store: colStore,
@@ -775,7 +819,7 @@ export class ReconcileController {
     };
     if (body.preview) {
       return {
-        ok: true, preview: true,
+        ok: true, preview: true, month, scope,
         ledgerRows: ledger.length, periods: writes.length,
         toCreate: writes.filter((w) => !w.recordId).length,
         toUpdate: writes.filter((w) => !!w.recordId).length,
@@ -819,9 +863,9 @@ export class ReconcileController {
         fs.writeFileSync(pendingFile, JSON.stringify({ tableId: summaryTable, storeId: sid, createdAt: Date.now(), pending }, null, 2), { mode: 0o600 });
       } catch (e: any) { errors.push(`待写数据落盘失败：${e?.message || e}`); }
     }
-    await this.audit.log('重算并整表对账周月汇总', 'reconcile', { userId: user.id, storeId: sid, ip: req.ip }, (failed || forbidden) ? 'failed' : 'success');
+    await this.audit.log(`重算周月汇总（${scope === 'all' ? '整表' : month || '当月'}）`, 'reconcile', { userId: user.id, storeId: sid, ip: req.ip }, (failed || forbidden) ? 'failed' : 'success');
     return {
-      ok: !failed && !forbidden, forbidden, pendingFile,
+      ok: !failed && !forbidden, forbidden, pendingFile, month, scope,
       ledgerRows: ledger.length, total: writes.length,
       created, updated, deleted, failed, errors,
       periodRows: writes.map((w) => w.stat),

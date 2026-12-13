@@ -109,12 +109,12 @@
             <div class="wp-tip" style="margin-top:6px">确认前可核对上表；日期、门店以系统识别为准，公式/关联等列不会写入；手抄工单图仅写入「原始工单图」附件列。</div>
           </div>
         </div>
-        <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后系统自动生成写入方案，确认后写入两张飞书表并保存本地。</div>
+        <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后系统自动生成写入方案，确认后一次写入两张飞书表、自动重算当月周月汇总并保存本地。</div>
         <el-divider content-position="left">周月汇总</el-divider>
         <div class="rollup-box">
-          <div class="rollup-tip">以「门店每日台账」为唯一事实源全量重算：周=ISO周(周一起)、月=自然月，营业天数按有记录天数算；整表对账——匹配到整行覆盖、新周期新增、日表已无的残留周期删除。重复执行结果一致，不会翻倍。</div>
-          <el-button :loading="rolling" @click="previewRollup">预览重算</el-button>
-          <el-button type="primary" :loading="rolling" @click="runRollup">重算并写入周月汇总</el-button>
+          <div class="rollup-tip">只按「对账日期」所属月份重算（含跨月的 ISO 周）：周=ISO周(周一起)、月=自然月，营业天数按有记录天数算；以「门店每日台账」为唯一事实源，只覆盖/新增该月周期，<b>绝不删其它月份的历史行</b>。正常对账在上方点一次「确认写入」就会自动带上这步，无需单独点。重复执行结果一致，不会翻倍。</div>
+          <el-button :loading="rolling" @click="previewRollup">预览当月重算</el-button>
+          <el-button type="primary" :loading="rolling" @click="runRollup">重算当月并写入汇总</el-button>
         </div>
       </div></div>
     </div>
@@ -642,7 +642,8 @@ async function saveReconcile() {
   const okCount = writePlans.value.filter((p: any) => p.ok).length;
   try {
     await ElMessageBox.confirm(
-      `将把本次对账结果写入 ${okCount} 张飞书表（列名/日期/门店已自动对齐，见上方方案）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入「原始工单图」附件列` : ''}，同时在本地留痕。确认无误？`,
+      `将把本次对账结果写入 ${okCount} 张飞书表（列名/日期/门店已自动对齐，见上方方案）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入「原始工单图」附件列` : ''}，` +
+      `并自动重算「${(dateFromFields(lastFields.value as any) || date.value).slice(0, 7)}」所在月的周/月汇总（只更新该月周期，不动其它月份），同时在本地留痕。确认无误？`,
       '确认写入', { type: 'info', confirmButtonText: '确认写入', cancelButtonText: '再看看' },
     );
   } catch { return; }
@@ -668,12 +669,18 @@ async function saveReconcile() {
       text: messages.value.map((m) => `${m.role === 'user' ? '输入' : 'Agent'}：${m.content}`).join('\n').slice(0, 20000),
       hasImage: hasImage.value,
       images: sessionImages.value,
+      autoRollup: true,
     });
     const results = Array.isArray(res?.results) ? res.results : [];
     const okN = results.filter((r: any) => r.ok).length;
     const imgNote = res?.imageCount ? `，工单图 ${res.imageUploaded ?? 0}/${res.imageCount} 张已存入附件列` : '';
-    if (res.syncError) ElMessage.warning(`本地已保存；${okN}/${results.length || okCount} 张表写入成功${imgNote}，失败：${res.syncError}`);
-    else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录${imgNote}`);
+    const ru = res?.rollup;
+    const rollNote = ru
+      ? (ru.ok ? `；${ru.month || '当月'}周月汇总已同步（覆盖 ${ru.updated} / 新增 ${ru.created} 行）` : `；当月汇总重算未成功：${ru.error || '请点「重算当月并写入汇总」重试'}`)
+      : '';
+    if (res.syncError) ElMessage.warning(`本地已保存；${okN}/${results.length || okCount} 张表写入成功${imgNote}${rollNote}，失败：${res.syncError}`);
+    else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录${imgNote}${rollNote}`);
+    if (ru && !ru.ok) ElMessage.warning(`周月汇总未自动重算：${ru.error || '未知原因'}，可点「重算当月并写入汇总」手动补`);
     if (Array.isArray(res?.imageErrors) && res.imageErrors.length) ElMessage.warning(`工单图上传部分失败：${res.imageErrors.slice(0, 2).join('；')}`);
     // 附件列没找到时给出可操作原因（弹窗，避免一闪而过看不清）
     const skipReasons = Array.isArray(res?.attachSkipReasons) ? res.attachSkipReasons : [];
@@ -693,7 +700,7 @@ async function previewRollup() {
   if (rolling.value) return;
   rolling.value = true;
   try {
-    const r = await api.reconcileRollup({ storeId: app.currentStore, preview: true });
+    const r = await api.reconcileRollup({ storeId: app.currentStore, preview: true, month: date.value.slice(0, 7) });
     const cols = r.columns || {};
     const metricNames = (cols.metrics || []).map((m: any) => m.key).join('、');
     const colText = [cols.period && `周期=「${cols.period}」`, cols.type && `类型=「${cols.type}」`,
@@ -702,12 +709,13 @@ async function previewRollup() {
     const rowLines = (r.rows || []).map((x: any) =>
       `· ${x.period}（${x.type}）：${x.days} 天 / 营业额 ${x.revenue} / 人数 ${x.visit} → ${x.action}`).join('\n');
     await ElMessageBox.alert(
-      `台账有效 ${r.ledgerRows} 条 → 生成 ${r.periods} 个周期（覆盖 ${r.toUpdate} / 新增 ${r.toCreate} / 删除残留 ${r.toDelete}）\n` +
+      `重算范围：${r.month || date.value.slice(0, 7)}（只算该月及覆盖该月的 ISO 周）\n` +
+      `台账有效 ${r.ledgerRows} 条 → 本范围生成 ${r.periods} 个周期（覆盖 ${r.toUpdate} / 新增 ${r.toCreate} / 删除残留 ${r.toDelete}）\n` +
       `识别列：${colText || '未识别'}\n` +
       `目标子表：${r.tableId || '—'}\n` +
       (rowLines ? `\n各周期复核：\n${rowLines}\n` : '\n') +
       `口径：日表是唯一事实源，周=ISO周(周一起)、月=自然月；营业天数=有记录天数；日均=营业额÷天数、人均=营业额÷人数。\n` +
-      `整表对账：匹配到整行覆盖、新周期新增、日表已无的残留行删除。`,
+      `当月重算：匹配到整行覆盖、新周期新增；不删除其它月份的历史行。`,
       '重算预览', { confirmButtonText: '知道了', type: 'info' },
     );
   } catch (e: any) { ElMessage.error(e.message || '预览失败'); }
@@ -719,17 +727,17 @@ async function runRollup() {
   if (rolling.value) return;
   try {
     await ElMessageBox.confirm(
-      '将用「门店每日台账」逐日数据全量重算，整表对账写入「门店周月汇总」：\n' +
-      '· 周期按 ISO 周（周一起）/ 自然月从实际日期推导，只生成有日行的周期；\n' +
-      '· 匹配到的周期整行覆盖、新周期新增、日表已无的残留周期删除；\n' +
+      `将按「对账日期」所属月份 ${date.value.slice(0, 7)} 重算并写入「门店周月汇总」：\n` +
+      '· 只算该月及覆盖该月的 ISO 周，周期按 ISO 周（周一起）/ 自然月从实际日期推导；\n' +
+      '· 匹配到的周期整行覆盖、新周期新增，其它月份的历史行一律不动；\n' +
       '· 日表是唯一事实源，数字有疑问请回日表核对，不要在汇总表直接改。\n\n' +
       '确定继续吗？',
-      '确认重算并写入', { type: 'warning', confirmButtonText: '确认写入', cancelButtonText: '取消' },
+      '确认重算当月并写入', { type: 'warning', confirmButtonText: '确认写入', cancelButtonText: '取消' },
     );
   } catch { return; }
   rolling.value = true;
   try {
-    const r = await api.reconcileRollup({ storeId: app.currentStore });
+    const r = await api.reconcileRollup({ storeId: app.currentStore, month: date.value.slice(0, 7) });
     if (r.forbidden) {
       ElMessage.error(`写入被拒(403)：机器人被移出或降权为协作者。待写数据已存本地，请管理员恢复机器人可编辑权限后重跑。${r.pendingFile ? `文件：${r.pendingFile}` : ''}`);
     } else if (r.failed) {

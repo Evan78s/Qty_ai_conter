@@ -302,12 +302,26 @@ export class FeishuService {
     return '';
   }
 
-  /** 读取子表记录（返回 fields 数组）。 */
+  /**
+   * 读取子表记录（返回 fields 数组），自动翻页拉全量。
+   * 飞书「列出记录」单页 page_size 上限 100：旧实现传 500 却不翻页，实际只拿到前 100 行，
+   * 导致周月汇总按前 100 天算、并把之外的历史周期误判成残留删掉。这里按 has_more/page_token
+   * 循环取完；pageSize 被 clamp 到 1~100，最多 50 页（5000 行）防止异常数据造成死循环。
+   */
   async listRecords(binding: any, tableId: string, pageSize = 100): Promise<any[]> {
     const app = encodeURIComponent(binding.appToken);
     const tbl = encodeURIComponent(tableId);
-    const data = await this.api(binding, `apps/${app}/tables/${tbl}/records?page_size=${pageSize}`);
-    return data.items || [];
+    const size = Math.max(1, Math.min(100, Number(pageSize) || 100));
+    const out: any[] = [];
+    let pageToken = '';
+    for (let page = 0; page < 50; page++) {
+      const q = `page_size=${size}${pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''}`;
+      const data = await this.api(binding, `apps/${app}/tables/${tbl}/records?${q}`);
+      out.push(...(data.items || []));
+      if (!data.has_more || !data.page_token) break;
+      pageToken = String(data.page_token);
+    }
+    return out;
   }
 
   /** 写入一条记录；自动丢弃该子表里不存在的字段。 */
