@@ -40,7 +40,26 @@ export function isNoRouteModelError(status: number, text: string): boolean {
   // 避免把纯 HTML 的 404 Not Found、或页面路由 404 误判成模型问题。
   return /no route|invalid.?model|unknown.?model|model.{0,30}not.{0,15}(found|exist)|(not found|does not exist).{0,30}model/i.test(t);
 }
-export const AI_TIMEOUT_HINT = `AI 响应超时（已等待 ${AI_TIMEOUT_SECONDS} 秒，服务端主动停止以免网关返回 504）。这不是额度用完或系统故障。最常见原因是「Agent Skill 提示词」过长、要求模型做的推理太多（实测几千字提示词单次就要 60 秒以上）：①到「AI 模型与密钥 → Agent Skill 提示词」把该场景提示词精简到核心规则，或点「套用默认 Skill 模板」对比；②换响应更快的模型；③减少图片数量或把图片改为文字粘贴；④确认服务器 Nginx 的 proxy_read_timeout 已设为 300s。已保存的会话和数据不受影响`;
+export const AI_TIMEOUT_HINT = `AI 响应超时（已等待 ${AI_TIMEOUT_SECONDS} 秒，服务端主动停止以免网关返回 504）。这不是额度用完或系统故障，而是模型在时限内没返回完整内容。按可能性排查：①到「AI 模型与密钥 → 场景模型绑定」看本场景「当前模型」是否被换成了思考版/大参数慢模型，清空可跟随全局（对账带图建议快速视觉模型）；②到「Agent Skill 提示词」看该场景提示词是否被改长（实测几千字单次就要 60 秒以上），精简到核心规则——日期、门店、台账列名这些系统会自动注入，不必重复写；③减少图片数量或把图片改为文字粘贴；④确认服务器 Nginx 的 proxy_read_timeout 已设为 300s（这是避免裸 504 的保险项，不是本次变慢的原因）。已保存的会话和数据不受影响`;
+
+/** 软超时时拼出本次调用的可读诊断，避免用户只看到通用话术、每次都要靠猜。 */
+export function aiTimeoutDiagnosis(info: {
+  model: string; images: number; historyRounds: number; systemChars: number;
+  waitedSeconds: number; trace?: string[];
+}): string {
+  const trace = (info.trace || []).filter(Boolean);
+  const lines: string[] = [
+    `【本次诊断】模型「${info.model}」；${info.images ? `带 ${info.images} 张图片` : '纯文本'}；历史 ${info.historyRounds} 轮；系统提示词 ${info.systemChars} 字；已等待 ${info.waitedSeconds} 秒。`,
+    trace.length ? `尝试轨迹：\n${trace.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}` : '尝试轨迹：第一次请求就未在时限内返回，没有触发任何重试。',
+  ];
+  const advice: string[] = [];
+  if (!trace.length) advice.push('第一次调用就跑满时限 → 优先查场景绑定的模型是不是慢模型、以及 Agent Skill 提示词是否被改长');
+  else if (trace.length >= 3 || /空内容|无路由|重试/.test(trace.join(''))) advice.push('耗时主要花在多次兜底重试上 → 优先查带图流式通道与场景模型是否在网关稳定可用');
+  if (info.systemChars > 1500) advice.push(`系统提示词已 ${info.systemChars} 字（后台 Skill + 系统自动注入的台账列名/门店/日期规则），建议精简后台 Skill`);
+  if (info.images) advice.push('本次带图，可先试把工单图内容改成文字粘贴，最快也最稳');
+  if (advice.length) lines.push(`据此判断：${advice.join('；')}。`);
+  return lines.join('\n');
+}
 
 /**
  * 从 fetch Response 读取文本，兼容网关返回但未被自动解压的压缩内容。

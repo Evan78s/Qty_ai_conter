@@ -14,7 +14,7 @@ import { encrypt, decrypt, maskSecret } from '../../common/crypto';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { loadVisibleSkills, pickSkillLocal, aiPickSkill } from '../../common/skill-router';
 import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-url';
-import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT } from '../../common/openai-response';
+import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT, aiTimeoutDiagnosis } from '../../common/openai-response';
 
 /** 内置场景：全新安装由 seed 写入；老库升级时由 get() 幂等补齐，保证「AI 助手」可单独绑模型。 */
 const BUILTIN_SCENES: Array<[string, string]> = [
@@ -187,8 +187,12 @@ export class AiConfigController {
       messages.push({ role: 'user' as const, content: '[图片] 请识别图中的内容' });
     }
     if (!messages.length) throw new BadRequestException('对话内容不能为空');
-    // 软超时可配置（默认 150s）< Nginx 部署模板的 300s：网关还没掐断，后端先给出人话提示
+    // 软超时 < Nginx 部署模板的 300s：网关还没掐断，后端先给出人话提示。
+    // 与对账 Agent 一样，signal 贯穿整个重试链，超时需回传轨迹才能定位卡点。
     const soft = aiSoftTimeout();
+    const chatStartedAt = Date.now();
+    const chatTrace: string[] = [];
+    let systemText = '';
     try {
       // 5xx 时用「兼容模式」重试：把 system 提示词并入首条 user 消息并显式给 max_tokens。
       // 有图片时不做兼容降级——多模态网关普遍要求标准 system role，且降级会丢图片。
@@ -224,7 +228,7 @@ export class AiConfigController {
           }
         } catch { /* 路由失败不影响生成：用调用方原本的 system */ }
       }
-      let systemText = systemSkillContent
+      systemText = systemSkillContent
         ? `${systemSkillContent}\n\n【基础要求】${body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。'}\n\n【本次任务】严格按上述技能设定的角色与输出结构完成回答；用户消息是本次具体需求。`
         : (body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。');
       // 所有 AI 对话统一注入当天日期：大模型内置的「当前时间」常停在训练时（如 2024），
@@ -267,6 +271,7 @@ export class AiConfigController {
           }
           throw netErr;
         }
+        chatTrace.push(`${model} / 流式${degraded ? '兼容模式' : ''}：HTTP ${res.status}`);
         if (res.ok || res.status < 500 || res.status > 504) break;
         errText = await readAiText(res).catch(() => '');
         if (attempt === 0) await new Promise((r) => setTimeout(r, 500));
@@ -316,7 +321,10 @@ export class AiConfigController {
       await this.audit.log('AI 内容生成', 'social', { userId: user.id, ip: req.ip });
       return { ok: true, content: parsed.content, model, degraded, format: parsed.format, skill: routedSkill };
     } catch (e: any) {
-      if (isAiTimeout(e)) throw new BadRequestException(`生成失败：${AI_TIMEOUT_HINT}`);
+      if (isAiTimeout(e)) throw new BadRequestException(`生成失败：${AI_TIMEOUT_HINT}\n\n${aiTimeoutDiagnosis({
+        model, images: images.length, historyRounds: messages.length - 1, systemChars: systemText.length,
+        waitedSeconds: Math.round((Date.now() - chatStartedAt) / 1000), trace: chatTrace,
+      })}`);
       throw new BadRequestException(`生成失败：${e?.message || e}`);
     } finally {
       soft.clear();

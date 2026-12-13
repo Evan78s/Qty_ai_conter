@@ -17,7 +17,7 @@ import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, keyConsoleUrl } from '../../common/openai-url';
-import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, isNoRouteModelError, AI_TIMEOUT_HINT } from '../../common/openai-response';
+import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, isNoRouteModelError, AI_TIMEOUT_HINT, aiTimeoutDiagnosis } from '../../common/openai-response';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
 
@@ -202,8 +202,13 @@ export class ReconcileController {
     const canFallbackModel = !!sceneModel && sceneModel !== globalModel;
     let modelFellBack = false;
     const hasImages = images.length > 0;
-    // 软超时 < Nginx 默认超时：网关还没掐断，后端先给出人话提示
+    // 软超时 < Nginx 默认超时：网关还没掐断，后端先给出人话提示。
+    // 注意：这个 signal 贯穿下面整个重试链，240 秒是「本次对账总预算」而非单次请求预算，
+    // 网络抖动/无路由回退/带图空正文兜底等重试都会消耗它，因此超时必须把轨迹一并回传，
+    // 否则用户只看到通用话术，无法知道卡在第几步。
     const soft = aiSoftTimeout();
+    const startedAt = Date.now();
+    const trace: string[] = [];
     try {
       // 与 AI 助手一致：网络抖动 / 5xx 自动重试一次，响应兼容 JSON / SSE / 纯文本。
       // 有图片时重试仍保留图片、不降级——多模态网关普遍要求标准 system role，降级会丢图。
@@ -215,7 +220,6 @@ export class ReconcileController {
       let netRetried = false;
       let useStream = true;
       let triedNonStream = false;
-      const trace: string[] = [];
       const maxAttempts = 5;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const degrade = attempt === maxAttempts - 1 && !hasImages && !modelFellBack && useStream;
@@ -323,7 +327,10 @@ export class ReconcileController {
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
       return { ok: true, content, model, ledgerFields };
     } catch (e: any) {
-      if (isAiTimeout(e)) throw new BadRequestException(`AI 处理失败：${AI_TIMEOUT_HINT}`);
+      if (isAiTimeout(e)) throw new BadRequestException(`AI 处理失败：${AI_TIMEOUT_HINT}\n\n${aiTimeoutDiagnosis({
+        model, images: images.length, historyRounds: history.length, systemChars: system.length,
+        waitedSeconds: Math.round((Date.now() - startedAt) / 1000), trace,
+      })}`);
       throw new BadRequestException(`AI 处理失败：${e?.message || e}`);
     } finally {
       soft.clear();
