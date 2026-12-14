@@ -9,8 +9,12 @@ export const ROLES = {
 export type RoleCode = typeof ROLES[keyof typeof ROLES];
 
 export const PERM = { VIEW: 1, EDIT: 2, APPROVE: 4, EXPORT: 8 } as const;
-// 模块 key 与前端导航一致；price 为「门店档案 → 项目价目表编辑」独立授权位（管理员默认拥有）
-export const MODULES = ['overview', 'store', 'reconcile', 'ads', 'service', 'social', 'price', 'system'] as const;
+// 模块 key 与前端导航一致；price 为「门店档案 → 项目价目表编辑」独立授权位（管理员默认拥有）。
+// service_* 五个细定位：AI 客服接待管理各页签的字段级编辑授权，全部按角色授予、超管默认拥有。
+export const MODULES = [
+  'overview', 'store', 'reconcile', 'ads', 'service', 'social', 'price', 'system',
+  'service_status', 'service_kb', 'service_kbflag', 'service_deal', 'service_push',
+] as const;
 
 export const COOKIE_REFRESH = 'yyh_refresh';
 export const ACCESS_TTL_MS = 15 * 60 * 1000;

@@ -25,6 +25,7 @@
         <div class="mini-note" style="padding:10px 12px">
           <div>「自媒体 / Skill 安装」的 <b>E 编辑</b> 位同时控制：生成素材、安装/修改/卸载<b>自己</b>的 Skill。只有<b>公司总管理员</b>能设定全局默认 Skill 与增删改全局 Skill；没开 E 位的角色只能查看 Skill 列表。归属校验在服务端二次执行，不依赖界面隐藏按钮。</div>
           <div style="margin-top:6px">「项目价目表编辑」的 <b>E 编辑</b> 位控制门店档案里项目价目表的<b>新增 / 编辑 / 删除</b>，编辑弹窗会列出飞书表里的全部可写字段。<b>公司总管理员默认拥有</b>，店长 / 员工 / 只读审计默认关闭，需要总管理员在这一行勾选 E 位授权；服务端对写入与删除接口同样校验，不依赖界面隐藏按钮。</div>
+          <div style="margin-top:6px">「客服 · …」五行的 <b>E 编辑</b> 位按角色控制 AI 客服接待管理各页签的写入：接待状态、FAQ 知识库、是否入知识库、预约表编辑与新增、飞书推送配置。<b>公司总管理员默认拥有</b>，其它角色需总管理员逐行勾 E 位授权；每行只开放对应字段，服务端按字段白名单二次校验。授权后该角色用户需重新登录（或刷新 access 令牌）才生效。</div>
         </div>
       </div></div></el-tab-pane>
       <!-- 门店管理 -->
@@ -81,6 +82,9 @@ const moduleDefs = [
   { key: 'overview', label: '总览驾驶舱' }, { key: 'store', label: '店铺看板' },
   { key: 'reconcile', label: '每日对账' }, { key: 'ads', label: '投流看板' },
   { key: 'service', label: 'AI 客服' }, { key: 'social', label: '自媒体 / Skill 安装' }, { key: 'price', label: '项目价目表编辑' }, { key: 'system', label: '系统设置' },
+  { key: 'service_status', label: '客服 · 接待状态编辑' }, { key: 'service_kb', label: '客服 · FAQ 知识库编辑' },
+  { key: 'service_kbflag', label: '客服 · 是否入知识库编辑' }, { key: 'service_deal', label: '客服 · 预约表编辑与新增' },
+  { key: 'service_push', label: '客服 · 飞书推送配置' },
 ];
 const permDefs = [
   { bit: 1, label: 'V' }, { bit: 2, label: 'E' }, { bit: 4, label: 'A' }, { bit: 8, label: 'X' },

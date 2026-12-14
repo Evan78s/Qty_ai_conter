@@ -72,6 +72,12 @@ function demoResponse(path: string, method: string): any {
     return { skills: demoSkills, canManageGlobal: true, defaultId: 'skl_demo_1' };
   }
   if (path.includes('/biz/')) return isGet ? [] : { ok: true, id: 'demo' };
+  if (path.startsWith('/service-remote')) {
+    if (path.includes('/table-fields')) return { ok: true, tableId: '', fields: [] };
+    if (path.includes('/kpis')) return { ok: true, pendingCount: 0, dealTotal: 0, repliesCount: 0, kbCount: 0, monthLabel: '', offline: false };
+    if (path.includes('/meta')) return { ok: true, tables: {}, serviceFields: {}, serviceColumns: {} };
+    return { ok: true, rows: [], columns: [], config: { order: [], visible: [], link: [] }, total: 0, hasMore: false, offline: false };
+  }
   if (path.includes('/ai-assistant/conversations')) {
     if (isGet && /\/messages$/.test(path)) return [];
     if (isGet) return [];
@@ -312,4 +318,17 @@ export const api = {
   reconcileRollup: (body: any) => raw('/reconcile/rollup', { method: 'POST', body: JSON.stringify(body) }),
   // 看板核对：确定性差异事实（日表全量 + ISO 周/自然月），AI 只负责转述不算数
   reconcileCheck: (body: { storeId?: string; month?: string }) => raw('/reconcile/check', { method: 'POST', body: JSON.stringify(body) }),
+  // AI 客服接待管理：飞书直读（三张表 + 语义字段/列配置由后台绑定）
+  serviceTableFields: (storeId = 'all', view = 'replies') => raw(`/service-remote/table-fields?storeId=${encodeURIComponent(storeId)}&view=${encodeURIComponent(view)}`),
+  serviceMeta: (storeId = 'all') => raw(`/service-remote/meta?storeId=${encodeURIComponent(storeId)}`),
+  serviceKpis: (p: { storeId?: string; month?: string; from?: string; to?: string } = {}) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(p)) if (v) q.set(k, v);
+    return raw(`/service-remote/kpis?${q.toString()}`);
+  },
+  serviceView: (view: string, p: { storeId?: string; cursor?: number; limit?: number; month?: string; from?: string; to?: string } = {}) => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(p)) if (v !== undefined && v !== '') q.set(k, String(v));
+    return raw(`/service-remote/data/${encodeURIComponent(view)}?${q.toString()}`);
+  },
 };

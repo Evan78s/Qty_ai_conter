@@ -298,6 +298,43 @@
             <div v-if="!priceOrder.length" class="mini-note">暂无字段：新建绑定请先填 app_token 保存一次，再回来点「重新拉取字段」；已绑定门店请检查「门店档案 · 价目表」子表是否选对。</div>
           </div>
         </el-form-item>
+        <el-form-item label="AI 客服接待 · 语义字段（按飞书真实列名）">
+          <div class="price-order-box">
+            <div class="mini-note">
+              筛选、排序、跳转、金额与 KPI 依赖的列，下拉全部来自飞书真实字段；分店列名不同时改这里即可，不用改代码。
+              <el-button size="small" text type="primary" :loading="serviceFieldsLoading" @click="loadServiceFields(true)">拉取字段</el-button>
+            </div>
+            <div v-if="serviceFieldsError" class="mini-note" style="color:#B4472E">{{ serviceFieldsError }}</div>
+            <div v-for="f in serviceFieldDefs" :key="f.key" class="subtable-row">
+              <div class="subtable-label"><b>{{ f.label }}</b><span>{{ f.desc }}</span></div>
+              <el-select v-model="serviceFields[f.key]" style="width:100%" clearable filterable allow-create default-first-option placeholder="选择或输入真实列名">
+                <el-option v-for="c in serviceAllFields" :key="c" :label="c" :value="c" />
+              </el-select>
+            </div>
+            <div class="subtable-row">
+              <div class="subtable-label"><b>待人工处理值</b><span>状态列里表示「待人工处理」的选项文字</span></div>
+              <el-input v-model="serviceFields.pendingValue" placeholder="待人工处理" />
+            </div>
+          </div>
+        </el-form-item>
+        <el-form-item label="AI 客服接待 · 列顺序与可选列（管理员定，全端生效）">
+          <div class="price-order-box">
+            <div class="mini-note">管理员决定各表可勾选的列、默认显示哪些、哪些渲染成可点击链接，并用 ↑ ↓ 排顺序；用户只能在页面上勾选显隐，不能改这张清单。切到别的表分别配置。</div>
+            <el-radio-group v-model="serviceColView" size="small" style="margin:6px 0 10px">
+              <el-radio-button v-for="v in serviceColViews" :key="v.key" :value="v.key">{{ v.label }}</el-radio-button>
+            </el-radio-group>
+            <div v-for="(c,i) in serviceColOrder" :key="c" class="price-order-row">
+              <span class="po-idx">{{ i + 1 }}</span>
+              <div class="po-name"><b>{{ c }}</b></div>
+              <el-checkbox v-model="serviceColFlags.optional[c]" size="small">可选</el-checkbox>
+              <el-checkbox v-model="serviceColFlags.visible[c]" size="small" :disabled="!serviceColFlags.optional[c]">默认</el-checkbox>
+              <el-checkbox v-model="serviceColFlags.link[c]" size="small" :disabled="!serviceColFlags.optional[c]">链接</el-checkbox>
+              <el-button size="small" text :disabled="i === 0" @click="moveServiceCol(i,-1)">↑</el-button>
+              <el-button size="small" text :disabled="i >= serviceColOrder.length - 1" @click="moveServiceCol(i,1)">↓</el-button>
+            </div>
+            <div v-if="!serviceColOrder.length" class="mini-note">暂无字段：请先选好子表并保存绑定，再点上方「拉取字段」。</div>
+          </div>
+        </el-form-item>
       </el-form>
       <template #footer><el-button @click="bindDialog = false">取消</el-button><el-button type="primary" :loading="saving" @click="saveBinding">保存绑定</el-button></template>
     </el-dialog>
@@ -310,7 +347,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted, watch } from 'vue';
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
@@ -340,9 +377,10 @@ const subModules = [
   { key: 'ledger', label: '每日对账录入', desc: '台账读取与写回', placeholder: '默认自动匹配「门店每日台账」' },
   { key: 'price', label: '门店档案 · 价目表', desc: '项目价目与售价', placeholder: '默认自动匹配「项目价目表」' },
   { key: 'dsp', label: '投流洞察', desc: '境外投流数据', placeholder: '选择子表或输入 table_id' },
-  { key: 'kb', label: '客服知识库', desc: 'AI 客服问答知识', placeholder: '选择子表或输入 table_id' },
-  { key: 'replies', label: 'AI回复', desc: 'AI 生成的回复记录', placeholder: '选择子表或输入 table_id' },
-  { key: 'queue', label: '待人工接待', desc: '转人工的接待队列', placeholder: '选择子表或输入 table_id' },
+  { key: 'kb', label: 'FAQ 知识库', desc: 'AI 客服问答知识（AI 客服接待 → 知识库）', placeholder: '选择子表或输入 table_id' },
+  { key: 'replies', label: 'AI回复记录', desc: 'AI 回复记录 + 待人工接待共用此表', placeholder: '选择子表或输入 table_id' },
+  { key: 'queue', label: '待人工接待（不用绑）', desc: '自动读「AI回复记录」表按接待状态筛选', placeholder: '留空即可，不单独绑表' },
+  { key: 'appointments', label: '预约表', desc: 'AI 客服接待 → 成交记录，按月展示', placeholder: '选择子表或输入 table_id' },
   { key: 'social', label: '自媒体', desc: '自媒体内容', placeholder: '选择子表或输入 table_id' },
   { key: 'materials', label: '素材', desc: '图片/视频素材', placeholder: '选择子表或输入 table_id' },
   { key: 'push', label: '推送配置', desc: '推送相关配置', placeholder: '选择子表或输入 table_id' },
@@ -428,6 +466,85 @@ function resetPriceState() {
   priceOrder.value = []; priceFields.value = []; priceLabels.value = {};
   priceIdField.value = ''; priceColumnsError.value = '';
 }
+
+/* AI 客服接待：语义字段 + 各表可选列 / 默认可见 / 链接列 / 顺序。存 tableIds.serviceFields / serviceColumns */
+const serviceFieldDefs = [
+  { key: 'status', label: '接待状态列', desc: '「待人工接待」按此列筛选' },
+  { key: 'chatUrl', label: 'WA Chat URL 列', desc: '渲染成可点击跳转' },
+  { key: 'kbFlag', label: '是否入知识库列', desc: 'AI 回复记录里唯一可编辑列' },
+  { key: 'date', label: '日期列', desc: '排序、分页与成交记录按月过滤' },
+  { key: 'amount', label: '金额列', desc: '成交总额与 KPI 合计' },
+];
+const serviceColViews = [
+  { key: 'replies', label: 'AI回复记录' }, { key: 'kb', label: 'FAQ 知识库' }, { key: 'appointments', label: '预约表' },
+];
+const serviceFields = reactive<any>({ status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额' });
+const serviceCols = reactive<any>({ replies: { order: [], visible: [], link: [] }, kb: { order: [], visible: [], link: [] }, appointments: { order: [], visible: [], link: [] } });
+const serviceTableFields = ref<Record<string, string[]>>({});
+const serviceFieldsLoading = ref(false); const serviceFieldsError = ref('');
+const serviceColView = ref('replies');
+const serviceColFlags = reactive<any>({ optional: {}, visible: {}, link: {} });
+const serviceAllFields = computed(() => [...new Set(Object.values(serviceTableFields.value).flat())]);
+const serviceColOrder = computed<string[]>(() => serviceCols[serviceColView.value]?.order || []);
+
+function syncServiceFlags() {
+  const c = serviceCols[serviceColView.value] || { order: [], visible: [], link: [] };
+  for (const k of ['optional', 'visible', 'link'] as const) serviceColFlags[k] = {};
+  for (const n of serviceAllFields.value) {
+    serviceColFlags.optional[n] = (c.order || []).includes(n);
+    serviceColFlags.visible[n] = (c.visible || []).includes(n);
+    serviceColFlags.link[n] = (c.link || []).includes(n);
+  }
+}
+/** 把当前表的勾选状态落回 serviceCols，避免切换表时勾选丢失。 */
+function commitServiceFlags(view: string) {
+  const c = serviceCols[view];
+  if (!c) return;
+  const order = (c.order as string[]).filter((n) => serviceColFlags.optional[n]);
+  c.visible = order.filter((n) => serviceColFlags.visible[n]);
+  c.link = order.filter((n) => serviceColFlags.link[n]);
+  c.order = order;
+}
+watch(serviceColView, (_nv, ov) => { if (ov) commitServiceFlags(ov); syncServiceFlags(); });
+function resetServiceState(tableIds?: any) {
+  const sf = tableIds?.serviceFields || {};
+  Object.assign(serviceFields, { status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额' }, sf);
+  for (const v of serviceColViews) {
+    const c = tableIds?.serviceColumns?.[v.key];
+    serviceCols[v.key] = { order: Array.isArray(c?.order) ? [...c.order] : [], visible: Array.isArray(c?.visible) ? [...c.visible] : [], link: Array.isArray(c?.link) ? [...c.link] : [] };
+  }
+  serviceTableFields.value = {}; serviceFieldsError.value = '';
+  syncServiceFlags();
+}
+async function loadServiceFields(force = false) {
+  if (!bindForm.storeId || serviceFieldsLoading.value || (Object.keys(serviceTableFields.value).length && !force)) return;
+  serviceFieldsLoading.value = true; serviceFieldsError.value = '';
+  try {
+    const out: Record<string, string[]> = {};
+    for (const v of serviceColViews) {
+      const d: any = await api.serviceTableFields(bindForm.storeId, v.key);
+      out[v.key] = (d?.fields || []).map((f: any) => String(f.name)).filter(Boolean);
+      // 飞书新增列自动补进该表可选列池末尾，管理员可再决定要不要勾「可选」
+      const c = serviceCols[v.key];
+      c.order = [...new Set([...c.order, ...out[v.key]])];
+    }
+    serviceTableFields.value = out;
+    syncServiceFlags();
+  } catch (e: any) { serviceFieldsError.value = e?.message || '拉取字段失败'; }
+  finally { serviceFieldsLoading.value = false; }
+}
+function moveServiceCol(i: number, dir: number) {
+  const j = i + dir;
+  if (j < 0 || j >= serviceColOrder.value.length) return;
+  const arr = [...serviceColOrder.value];
+  [arr[i], arr[j]] = [arr[j], arr[i]];
+  serviceCols[serviceColView.value].order = arr;
+}
+function saveServiceConfigIntoBinding() {
+  commitServiceFlags(serviceColView.value);
+  bindForm.tableIds.serviceFields = { ...serviceFields };
+  bindForm.tableIds.serviceColumns = JSON.parse(JSON.stringify(serviceCols));
+}
 async function loadPriceColumns(force = false) {
   if (!bindForm.storeId || priceColumnsLoading.value || (priceOrder.value.length && !force)) return;
   priceColumnsLoading.value = true; priceColumnsError.value = '';
@@ -461,8 +578,10 @@ function onStoreChange() {
   // 换门店后旧子表列表作废，避免下拉里残留上一家门店的子表
   ledgerTables.value = [];
   resetPriceState();
+  resetServiceState();
   loadLedgerTables();
   loadPriceColumns();
+  loadServiceFields();
 }
 async function loadLedgerTables(force = false) {
   if (!bindForm.storeId || loadingLedger.value || (ledgerTables.value.length && !force)) return;
@@ -483,13 +602,15 @@ function openBinding(row?: any) {
   else Object.assign(bindForm, { id: '', storeId: '', appToken: '', baseUrl: '', credentialId: '', tableIds: {} });
   ledgerTables.value = [];
   resetPriceState();
+  resetServiceState(row?.tableIds);
   bindDialog.value = true;
   // 已保存的绑定可直接拉取子表；新建绑定需先填 app_token 并保存后再回来选
-  if (bindForm.id && bindForm.storeId) { loadLedgerTables(); loadPriceColumns(); }
+  if (bindForm.id && bindForm.storeId) { loadLedgerTables(); loadPriceColumns(); loadServiceFields(); }
 }
 async function saveBinding() {
   // 有字段才写，避免新建绑定时用空数组覆盖已有配置
   if (priceOrder.value.length) bindForm.tableIds.priceColumnOrder = [...priceOrder.value];
+  saveServiceConfigIntoBinding();
   saving.value = true;
   try { await api.saveBinding(bindForm); ElMessage.success('绑定已保存'); bindDialog.value = false; await load(); }
   catch (e: any) { ElMessage.error(e.message || '保存失败'); }

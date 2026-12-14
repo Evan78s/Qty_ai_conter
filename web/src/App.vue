@@ -169,12 +169,13 @@ const noticeVisible = computed(() =>
 async function loadNotices() {
   noticeLoading.value = true;
   try {
-    const [q, mat, posts] = await Promise.all([
-      app.can('service', 1) ? api.bizList('service_queue', app.currentStore) : Promise.resolve([]),
+    const [kpi, mat, posts] = await Promise.all([
+      // 待办铃铛与「AI 客服接待」页同源：读飞书 AI回复记录表按接待状态确定性计数
+      app.can('service', 1) ? api.serviceKpis({ storeId: app.currentStore || 'all' }).catch(() => null) : Promise.resolve(null),
       app.can('social', 1) ? api.bizList('material', app.currentStore) : Promise.resolve([]),
       app.can('social', 1) ? api.bizList('social_post', app.currentStore) : Promise.resolve([]),
     ]);
-    const queueCount = (Array.isArray(q) ? q : []).filter((x: any) => x.status !== 'done').length;
+    const queueCount = Number(kpi?.pendingCount || 0);
     const list: Notice[] = [];
     if (queueCount > 0) list.push({ title: 'AI 客服', desc: `${queueCount} 条客户消息等待人工回复`, tag: 'r', path: '/service' });
     if (app.can('reconcile', 1)) list.push({ title: '每日对账', desc: '去录入/核对当日台账', tag: 'y', path: '/reconcile' });

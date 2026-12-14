@@ -12,7 +12,7 @@ import { FeishuService } from '../../common/feishu.service';
 import { getDbConfig, isInstalled } from '../../runtime-config';
 
 /** 子表默认键（前端展示/建模板用） */
-export const BIZ_TABLES = ['performance', 'dsp', 'kb', 'replies', 'queue', 'social', 'materials', 'push'] as const;
+export const BIZ_TABLES = ['performance', 'dsp', 'kb', 'replies', 'queue', 'appointments', 'social', 'materials', 'push'] as const;
 
 @Injectable()
 export class SettingsService {
@@ -104,6 +104,26 @@ export class SettingsService {
       ids.priceColumnOrder = Array.isArray(ids.priceColumnOrder)
         ? [...new Set(ids.priceColumnOrder.map((x: any) => String(x).trim()).filter(Boolean))]
         : [];
+    }
+    // AI 客服接待：语义字段只留非空字符串；列配置只留字符串数组，避免脏数据进 JSON
+    if (ids.serviceFields !== undefined) {
+      const sf: Record<string, string> = {};
+      const allowed = ['status', 'pendingValue', 'chatUrl', 'kbFlag', 'date', 'amount'];
+      for (const k of allowed) {
+        const v = ids.serviceFields?.[k];
+        if (typeof v === 'string' && v.trim()) sf[k] = v.trim().slice(0, 64);
+      }
+      ids.serviceFields = sf;
+    }
+    if (ids.serviceColumns !== undefined) {
+      const out: Record<string, any> = {};
+      for (const k of ['replies', 'kb', 'appointments']) {
+        const c = ids.serviceColumns?.[k];
+        if (!c || typeof c !== 'object') continue;
+        const clean = (a: any) => Array.isArray(a) ? [...new Set(a.map((x: any) => String(x).trim()).filter(Boolean))] : [];
+        out[k] = { order: clean(c.order), visible: clean(c.visible), link: clean(c.link) };
+      }
+      ids.serviceColumns = out;
     }
     const data = {
       storeId: body.storeId,

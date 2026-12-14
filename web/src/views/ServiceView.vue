@@ -1,239 +1,201 @@
 <template>
   <div>
-    <div class="page-head"><div><div class="page-title">AI 客服接待管理</div><div class="page-desc">知识库维护 · 人工接待协同 · 飞书群每日推送（数据保存本机，配飞书后可同步）</div></div><el-button type="primary" @click="openKb('')"><el-icon><Plus /></el-icon>新增知识条目</el-button></div>
-    <div class="grid g4">
-      <div v-for="k in kpis" :key="k.lb" class="card kpi"><div class="top"><span class="lb">{{k.lb}}</span><span class="ic">🤖</span></div><div class="val num">{{k.v}}</div><div class="ft"><span class="chip flat">{{k.ch}}</span>当前统计</div></div>
+    <div class="page-head">
+      <div>
+        <div class="page-title">AI 客服接待管理</div>
+        <div class="page-desc">飞书直读 · FAQ 知识库 / AI回复记录 / 预约表 · 表格、字段与权限由管理员在后台绑定</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <el-tag v-if="offline" type="warning" size="small">离线快照</el-tag>
+        <el-button size="small" @click="colDialog = true">列设置</el-button>
+        <el-button size="small" type="primary" :loading="loading" @click="reload">刷新</el-button>
+      </div>
     </div>
-    <div style="margin-top:16px"><el-tabs v-model="tab">
-      <!-- 待人工接待 -->
-      <el-tab-pane label="待人工接待" name="queue">
-        <div class="card"><div class="card-h"><h3>待人工接待队列</h3><el-button size="small" @click="openQueue">+ 添加接待</el-button></div><div class="card-b" style="padding:0">
-          <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['客户','问题摘要','来源','状态','操作']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
-            <tr v-for="q in queue" :key="q.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{q.payload?.name}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);max-width:260px">{{q.payload?.question}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag gray">{{q.payload?.source}}</span></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag" :class="q.status==='done'?'g':'r'">{{q.status==='done'?'已处理':'待接待'}}</span></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-button v-if="q.status!=='done'" type="primary" size="small" @click="reply(q)">回复</el-button><el-button size="small" text type="danger" @click="delItem('service_queue',q)">删除</el-button></td></tr>
-          </tbody></table>
-          <div v-if="!queue.length" style="padding:24px;text-align:center;color:var(--ink2)">暂无待接待客户，点「添加接待」录入。</div>
-        </div></div>
-      </el-tab-pane>
-      <!-- 知识库 -->
-      <el-tab-pane label="知识库" name="kb">
-        <div class="card"><div class="card-h"><h3>知识库（保存本机，可同步飞书）</h3><el-button size="small" @click="syncFeishu">同步飞书</el-button></div><div class="card-b" style="padding:0">
-          <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['标准问法','答案摘要','标签','命中次数','状态','操作']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
-            <tr v-for="k in kb" :key="k.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{k.title}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);color:var(--ink2);max-width:260px">{{k.payload?.answer}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag g">{{k.payload?.tag}}</span></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{k.payload?.hits||0}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag" :class="k.status==='active'?'g':'gray'">{{k.status==='active'?'启用':'停用'}}</span></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-button size="small" text @click="openKb(k)">编辑</el-button><el-button size="small" text type="danger" @click="delItem('kb',k)">删除</el-button></td></tr>
-          </tbody></table>
-          <div v-if="!kb.length" style="padding:24px;text-align:center;color:var(--ink2)">暂无知识条目，点右上角「新增知识条目」添加。</div>
-        </div></div>
-      </el-tab-pane>
-      <!-- 回复记录 -->
-      <el-tab-pane label="AI 回复记录" name="replies">
-        <div class="card"><div class="card-h"><h3>回复记录</h3></div><div class="card-b" style="padding:0">
-          <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['时间','客户','客户问题','回复内容','结果']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
-            <tr v-for="r in replies" :key="r.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{fmtTime(r.createdAt)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{r.payload?.name}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{r.payload?.question}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{r.payload?.reply}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag g">已处理</span></td></tr>
-          </tbody></table>
-          <div v-if="!replies.length" style="padding:24px;text-align:center;color:var(--ink2)">暂无回复记录。</div>
-        </div></div>
-      </el-tab-pane>
-      <!-- 成交记录 -->
-      <el-tab-pane label="成交记录" name="deals">
-        <div class="mini-note" style="margin-bottom:10px">录入每一笔真实成交，投流看板的 <b>ROAS 会自动用这里的成交额计算</b>（当日成交额 ÷ 当日花费），比「转化 × 客单价」的估算更准确。不录入时看板才回退到估算口径。</div>
-        <div class="card"><div class="card-h"><h3>成交记录</h3><el-button size="small" type="primary" @click="openDeal"><el-icon><Plus /></el-icon>新增成交</el-button></div><div class="card-b" style="padding:0">
-          <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['成交日期','客户','项目/套餐','金额','来源','门店','备注','操作']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
-            <tr v-for="d in deals" :key="d.id"><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{d.payload?.date}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{d.payload?.customer}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{d.payload?.item}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);color:var(--up);font-weight:600">¥{{fmtNum(d.payload?.amount)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag gray">{{d.payload?.source||'—'}}</span></td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{storeName(d.storeId)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);color:var(--ink2);max-width:180px">{{d.payload?.note||''}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-button size="small" text @click="openDeal(d)">编辑</el-button><el-button size="small" text type="danger" @click="delItem('service_deal',d)">删除</el-button></td></tr>
-          </tbody></table>
-          <div v-if="!deals.length" style="padding:24px;text-align:center;color:var(--ink2)">暂无成交记录，点「新增成交」录入第一笔。</div>
-        </div>
-        <div style="padding:12px 16px;border-top:1px solid var(--line2);display:flex;gap:24px;font-size:13px;color:var(--ink2)">
-          <span>累计成交 <b style="color:var(--ink);font-size:16px">{{deals.length}}</b> 笔</span>
-          <span>成交总额 <b style="color:var(--up);font-size:16px">¥{{fmtNum(dealTotal)}}</b></span>
-          <span>平均客单价 <b style="color:var(--ink);font-size:16px">¥{{fmtNum(deals.length?dealTotal/deals.length:0)}}</b></span>
-        </div></div>
-      </el-tab-pane>
-      <!-- 推送配置 -->
-      <el-tab-pane label="飞书推送配置" name="push">
-        <div class="grid g2"><div class="card"><div class="card-h"><h3>每日定时推送</h3><span class="tag" :class="pushCfg.enabled?'g':'gray'">{{pushCfg.enabled?'已启用':'已停用'}}</span></div><div class="card-b">
-          <el-form label-position="top">
-            <el-form-item label="推送时间"><el-time-picker v-model="pushTime" format="HH:mm" style="width:100%"/></el-form-item>
-            <el-form-item label="推送内容"><el-select v-model="pushCfg.content" style="width:100%"><el-option label="待人工接待信息汇总" value="待人工接待信息汇总"/><el-option label="客服接待日报" value="客服接待日报"/></el-select></el-form-item>
-            <el-form-item label="飞书群机器人 Webhook"><el-input v-model="pushCfg.webhook" type="password" show-password placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..."/></el-form-item>
-            <el-form-item label="目标飞书群"><el-input v-model="pushCfg.group" placeholder="如：客服接待群"/></el-form-item>
-            <el-form-item label="启用"><el-switch v-model="pushCfg.enabled" /></el-form-item>
-          </el-form>
-          <el-button type="primary" :loading="savingPush" @click="savePush">保存配置</el-button>
-        </div></div>
-        <div class="card"><div class="card-h"><h3>推送预览</h3><el-button size="small" @click="sendTest">发送测试</el-button></div><div class="card-b">
-          <div style="border:1px solid var(--line);border-radius:10px;overflow:hidden"><div style="background:var(--green);color:#fff;padding:10px 14px;font-weight:600;font-size:13px">🤖 {{pushCfg.content}} · {{today}}</div><div style="padding:14px;font-size:12.5px;line-height:1.9;background:#FAFBF9">待人工接待 <b style="color:var(--up)">{{ pendingCount }}</b> 条：<br><span v-for="q in pending" :key="q.id" style="padding-left:12px;color:var(--ink2)">· {{q.payload?.name}}：{{q.payload?.question}}<br></span><span v-if="!pending.length" style="padding-left:12px;color:var(--ink2)">暂无待接待</span></div></div>
-        </div></div></div>
-      </el-tab-pane>
-    </el-tabs></div>
+    <div class="mini-note" style="margin-bottom:12px">当前为<b>只读阶段</b>：四个页签与看板直接读飞书，数字全部由系统算；编辑与新增将在阶段 2 按角色授权位开放。字段显示可用「列设置」勾选，勾选结果只存在本机。</div>
 
-    <!-- 知识库弹窗 -->
-    <el-dialog v-model="kbDialog" :title="editingKb?'编辑知识条目':'新增知识条目'" width="500px">
-      <el-form label-position="top"><el-form-item label="标准问法"><el-input v-model="kbForm.question" placeholder="客户最常问的问题"/></el-form-item><el-form-item label="答案"><el-input v-model="kbForm.answer" type="textarea" :rows="4" placeholder="标准答案内容"/></el-form-item><el-form-item label="标签"><el-select v-model="kbForm.tag" style="width:100%"><el-option label="门店信息" value="门店信息"/><el-option label="价格套餐" value="价格套餐"/><el-option label="预约服务" value="预约服务"/></el-select></el-form-item></el-form>
-      <template #footer><el-button @click="kbDialog=false">取消</el-button><el-button type="primary" :loading="saving" @click="submitKb">保存</el-button></template>
-    </el-dialog>
-    <!-- 添加接待弹窗 -->
-    <el-dialog v-model="queueDialog" title="添加待接待客户" width="460px">
-      <el-form label-position="top"><el-form-item label="客户称呼"><el-input v-model="queueForm.name"/></el-form-item><el-form-item label="问题摘要"><el-input v-model="queueForm.question" type="textarea" :rows="3"/></el-form-item><el-form-item label="来源"><el-select v-model="queueForm.source" style="width:100%"><el-option label="小红书私信" value="小红书私信"/><el-option label="微信公众号" value="微信公众号"/><el-option label="Messenger" value="Messenger"/><el-option label="到店咨询" value="到店咨询"/></el-select></el-form-item></el-form>
-      <template #footer><el-button @click="queueDialog=false">取消</el-button><el-button type="primary" @click="submitQueue">添加</el-button></template>
-    </el-dialog>
-    <!-- 回复弹窗 -->
-    <el-dialog v-model="replyDialog" :title="'回复客户 · '+replyName" width="500px">
-      <el-form label-position="top"><el-form-item label="客户问题"><el-input type="textarea" :rows="2" :model-value="replyQuestion" readonly/></el-form-item><el-form-item label="输入回复"><el-input v-model="replyText" type="textarea" :rows="4" placeholder="输入人工回复内容…"/></el-form-item></el-form>
-      <template #footer><el-button @click="replyDialog=false">取消</el-button><el-button type="primary" :loading="saving" @click="submitReply">发送并保存</el-button></template>
-    </el-dialog>
-    <!-- 成交记录弹窗 -->
-    <el-dialog v-model="dealDialog" :title="editingDeal?'编辑成交记录':'新增成交记录'" width="520px">
-      <el-form label-position="top">
-        <div class="grid g2">
-          <el-form-item label="成交日期"><el-date-picker v-model="dealForm.date" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="选择成交日期"/></el-form-item>
-          <el-form-item label="成交金额（¥）"><el-input-number v-model="dealForm.amount" :min="0" :precision="2" :step="100" style="width:100%"/></el-form-item>
+    <div class="grid g4">
+      <div v-for="k in kpiCards" :key="k.lb" class="card kpi"><div class="top"><span class="lb">{{ k.lb }}</span><span class="ic">🤖</span></div><div class="val num">{{ k.v }}</div><div class="ft"><span class="chip flat">{{ k.ch }}</span>当前统计</div></div>
+    </div>
+
+    <div style="margin-top:16px">
+      <el-tabs v-model="tab">
+        <el-tab-pane label="待人工接待" name="queue" />
+        <el-tab-pane label="知识库 FAQ" name="kb" />
+        <el-tab-pane label="AI 回复记录" name="replies" />
+        <el-tab-pane label="成交记录" name="deals" />
+        <el-tab-pane label="飞书推送配置" name="push" />
+      </el-tabs>
+
+      <div v-if="tab === 'push'" class="card" style="margin-top:14px"><div class="card-b">
+        <div style="font-weight:600;margin-bottom:8px">飞书推送配置</div>
+        <div class="mini-note">推送链路将在阶段 3 接入：管理员可在「模式 A 表驱动」与「模式 B 群卡片」之间切换，用户按「客服 · 飞书推送配置」授权位分权。B 模式只读取客服接待群里机器人推送的卡片，与 A 共用同一张卡片模板和预览条目结构。</div>
+      </div></div>
+
+      <template v-else>
+        <div v-if="tab === 'deals'" class="card" style="margin-top:14px;padding:12px 16px">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <span style="font-size:13px;color:var(--ink2)">展示区间</span>
+            <el-radio-group v-model="period" size="small" @change="onPeriodChange">
+              <el-radio-button value="this">本月</el-radio-button>
+              <el-radio-button value="last">上月</el-radio-button>
+              <el-radio-button value="next">下月</el-radio-button>
+              <el-radio-button value="custom">指定时间段</el-radio-button>
+            </el-radio-group>
+            <template v-if="period === 'custom'">
+              <el-date-picker v-model="customFrom" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" size="small" style="width:150px" />
+              <span>—</span>
+              <el-date-picker v-model="customTo" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" size="small" style="width:150px" />
+              <el-button size="small" type="primary" @click="reload">应用</el-button>
+            </template>
+            <span v-if="range" style="font-size:12px;color:var(--ink3)">{{ range.start }} ~ {{ range.end }}</span>
+          </div>
         </div>
-        <div class="grid g2">
-          <el-form-item label="客户称呼"><el-input v-model="dealForm.customer" placeholder="如：王女士"/></el-form-item>
-          <el-form-item label="项目/套餐"><el-input v-model="dealForm.item" placeholder="如：肩颈调理10次卡"/></el-form-item>
+
+        <div class="card" style="margin-top:14px">
+          <div class="card-h"><h3>{{ titleOf[tab] }}</h3><div style="display:flex;gap:8px;align-items:center"><span class="mini-note" style="margin:0">共 {{ total }} 条 · 已加载 {{ rows.length }} 条</span><el-button size="small" @click="colDialog = true">列设置</el-button></div></div>
+          <div v-if="errorMsg" class="mini-note" style="color:#B4472E;margin:12px 16px">{{ errorMsg }}</div>
+          <div class="card-b" style="padding:0;overflow-x:auto">
+            <table class="sv-table"><thead><tr><th v-for="c in selectedCols" :key="c">{{ c }}</th></tr></thead><tbody>
+              <tr v-for="r in rows" :key="r.id">
+                <td v-for="c in selectedCols" :key="c">
+                  <a v-if="isLink(c) && cellOf(r, c) && safeUrl(cellOf(r, c))" :href="safeUrl(cellOf(r, c))" target="_blank" rel="noopener noreferrer" class="sv-link">{{ cellOf(r, c) }} ↗</a>
+                  <div v-else class="wrap-text" :title="cellOf(r, c) || ''">{{ displayOf(r, c) }}</div>
+                </td>
+              </tr>
+            </tbody></table>
+            <div v-if="!rows.length && !loading" style="padding:24px;text-align:center;color:var(--ink2)">{{ errorMsg ? '数据读取失败' : '本区间暂无记录' }}</div>
+            <div v-if="loading && !rows.length" style="padding:24px;text-align:center;color:var(--ink2)">读取飞书数据中…</div>
+          </div>
+          <div style="padding:12px 16px;border-top:1px solid var(--line2);display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--ink2)">
+            <span>按业务日期倒序 · 每次加载 20 条</span>
+            <el-button v-if="hasMore" size="small" :loading="loading" @click="loadMore">查看更多（剩余 {{ total - rows.length }} 条）</el-button>
+            <span v-else-if="rows.length">已全部加载</span>
+          </div>
         </div>
-        <div class="grid g2">
-          <el-form-item label="来源"><el-select v-model="dealForm.source" style="width:100%"><el-option label="Meta 广告" value="Meta 广告"/><el-option label="小红书私信" value="小红书私信"/><el-option label="微信公众号" value="微信公众号"/><el-option label="Messenger" value="Messenger"/><el-option label="到店咨询" value="到店咨询"/><el-option label="老客转介" value="老客转介"/></el-select></el-form-item>
-          <el-form-item label="归属门店"><el-select v-model="dealForm.storeId" style="width:100%" clearable placeholder="公司级（不指定）"><el-option v-for="s in storeList" :key="s.id" :label="s.name" :value="s.id"/></el-select></el-form-item>
-        </div>
-        <el-form-item label="备注"><el-input v-model="dealForm.note" type="textarea" :rows="2" placeholder="可选，补充说明"/></el-form-item>
-      </el-form>
-      <template #footer><el-button @click="dealDialog=false">取消</el-button><el-button type="primary" :loading="saving" @click="submitDeal">保存</el-button></template>
+      </template>
+    </div>
+
+    <el-dialog v-model="colDialog" title="列设置" width="460px">
+      <div class="mini-note" style="margin-bottom:10px">可选列由管理员在「系统设置 → 门店表格绑定」配置；这里只控制本人在本机显示哪些列，最多 12 列。</div>
+      <div v-for="c in columnPool" :key="c" style="display:flex;align-items:center;justify-content:space-between;padding:5px 0;border-bottom:1px solid var(--line2)">
+        <span style="font-size:13px">{{ c }}</span>
+        <el-checkbox :model-value="selectedCols.includes(c)" @change="(v: any) => toggleCol(c, !!v)" />
+      </div>
+      <div v-if="!columnPool.length" class="mini-note">暂无可选列：请管理员先在后台绑定表并配置列。</div>
+      <template #footer><el-button size="small" @click="resetCols">恢复默认</el-button><el-button size="small" type="primary" @click="colDialog = false">完成</el-button></template>
     </el-dialog>
   </div>
 </template>
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { ref, computed, watch, onMounted } from 'vue';
+import { ElMessage } from 'element-plus';
 import { api } from '../api';
+import { useAppStore } from '../stores/app';
+import { formatYuan } from '../composables';
 
+const app = useAppStore();
 const tab = ref('queue');
-const kb = ref<any[]>([]); const queue = ref<any[]>([]); const replies = ref<any[]>([]); const deals = ref<any[]>([]);
-const storeList = ref<any[]>([]);
-const kbDialog = ref(false); const queueDialog = ref(false); const replyDialog = ref(false); const dealDialog = ref(false);
-const editingKb = ref(''); const editingDeal = ref(''); const saving = ref(false); const savingPush = ref(false);
-const kbForm = ref<any>({ question: '', answer: '', tag: '门店信息' });
-const queueForm = ref<any>({ name: '', question: '', source: '小红书私信' });
-const dealForm = ref<any>({ date: new Date().toISOString().slice(0, 10), amount: 0, customer: '', item: '', source: 'Meta 广告', storeId: '', note: '' });
-const replyName = ref(''); const replyQuestion = ref(''); const replyText = ref(''); const replyTarget = ref<any>(null);
-const pushTime = ref<Date>(new Date());
-const pushCfg = ref<any>({ content: '待人工接待信息汇总', webhook: '', group: '', enabled: true });
-const today = new Date().toLocaleDateString('zh-CN');
+/** 页签 → 后端视图；queue 与 replies 共用同一张飞书表。 */
+const VIEW_OF: Record<string, string> = { queue: 'queue', kb: 'kb', replies: 'replies', deals: 'appointments' };
+const titleOf: Record<string, string> = { queue: '待人工接待队列', kb: 'FAQ 知识库', replies: 'AI 回复记录', deals: '成交记录（预约表）' };
+const storeId = computed(() => app.currentStore && app.currentStore !== 'all' ? app.currentStore : 'all');
 
-const dealTotal = computed(() => deals.value.reduce((s, d) => s + (Number(d.payload?.amount) || 0), 0));
-function fmtNum(n: any) { const v = Number(n) || 0; return v >= 10000 ? (v / 10000).toFixed(1) + '万' : String(v); }
-function storeName(id: string) { return id ? (storeList.value.find((s) => s.id === id)?.name || id) : '公司级'; }
+const rows = ref<any[]>([]);
+const total = ref(0); const cursor = ref(0); const hasMore = ref(false);
+const columns = ref<{ name: string; type: number }[]>([]);
+const config = ref<{ order: string[]; visible: string[]; link: string[] }>({ order: [], visible: [], link: [] });
+const semantic = ref<any>({});
+const range = ref<{ start: string; end: string; label: string } | null>(null);
+const loading = ref(false); const errorMsg = ref(''); const offline = ref(false);
+const kpis = ref<any>({ pendingCount: 0, dealTotal: 0, repliesCount: 0, kbCount: 0, monthLabel: '', offline: false });
 
-const pending = computed(() => queue.value.filter((q) => q.status !== 'done'));
-const pendingCount = computed(() => pending.value.length);
-const kpis = computed(() => [
-  { lb: '待人工接待', v: String(pending.value.length), ch: '实时' },
-  { lb: '成交总额', v: '¥' + fmtNum(dealTotal.value), ch: deals.value.length + ' 笔' },
-  { lb: '回复记录', v: String(replies.value.length), ch: '条' },
-  { lb: '知识条目', v: String(kb.value.length), ch: '条' },
+const period = ref('this'); const customFrom = ref(''); const customTo = ref('');
+const colDialog = ref(false); const selectedCols = ref<string[]>([]);
+const columnPool = computed(() => config.value.order);
+const prefKey = computed(() => `service:${tab.value}:cols`);
+
+const kpiCards = computed(() => [
+  { lb: '待人工接待', v: String(kpis.value.pendingCount), ch: '实时' },
+  { lb: '成交总额', v: '¥' + formatYuan(kpis.value.dealTotal), ch: kpis.value.monthLabel || '当月' },
+  { lb: '回复记录', v: String(kpis.value.repliesCount), ch: '条' },
+  { lb: '知识条目', v: String(kpis.value.kbCount), ch: '条' },
 ]);
 
-async function load() {
-  try {
-    const [k, q, r, p, d, stores] = await Promise.all([
-      api.bizList('kb'), api.bizList('service_queue'), api.bizList('service_reply'), api.bizList('push_config'),
-      api.bizList('service_deal'), api.settingStores().catch(() => []),
-    ]);
-    kb.value = k; queue.value = q; replies.value = r; deals.value = d; storeList.value = stores || [];
-    if (p.length && p[0].payload) {
-      Object.assign(pushCfg.value, p[0].payload);
-      if (p[0].payload.time) {
-        const [hh, mm] = p[0].payload.time.split(':').map(Number);
-        pushTime.value = new Date(2026, 0, 1, hh || 9, mm || 0);
-      }
-    }
-  } catch (e: any) { ElMessage.error(e.message || '加载失败'); }
+function cellOf(r: any, c: string): string {
+  const f = (r?.payload?.fields || []).find((x: any) => String(x.label).trim() === c);
+  return f ? String(f.value ?? '') : '';
 }
-onMounted(load);
+function displayOf(r: any, c: string): string {
+  const v = cellOf(r, c);
+  if (!v) return '—';
+  if (c === semantic.value.amount && /^[\d,，.¥\s]+$/.test(v)) return '¥' + formatYuan(Number(v.replace(/[,，¥\s]/g, '')));
+  return v;
+}
+function isLink(c: string): boolean { return config.value.link.includes(c) || c === semantic.value.chatUrl; }
+function safeUrl(v: string): string {
+  const s = String(v || '').trim();
+  return /^https?:\/\//i.test(s) ? s : '';
+}
+function savePref() { try { localStorage.setItem(prefKey.value, JSON.stringify(selectedCols.value)); } catch { /* 隐私模式忽略 */ } }
+function applyDefaultCols() {
+  let saved: string[] | null = null;
+  try { const s = localStorage.getItem(prefKey.value); if (s) saved = JSON.parse(s); } catch { /* 忽略坏数据 */ }
+  const pool = columnPool.value;
+  if (Array.isArray(saved)) selectedCols.value = saved.filter((c) => pool.includes(c));
+  else selectedCols.value = (config.value.visible.length ? config.value.visible : pool.slice(0, 9)).filter((c) => pool.includes(c));
+}
+function toggleCol(c: string, on: boolean) {
+  if (on) {
+    if (selectedCols.value.length >= 12) return ElMessage.warning('最多显示 12 列，请先取消一列');
+    selectedCols.value = columnPool.value.filter((x) => selectedCols.value.includes(x) || x === c);
+  } else selectedCols.value = selectedCols.value.filter((x) => x !== c);
+  savePref();
+}
+function resetCols() {
+  try { localStorage.removeItem(prefKey.value); } catch { /* 忽略 */ }
+  applyDefaultCols();
+}
 
-function openKb(k: any) {
-  editingKb.value = k?.id || '';
-  kbForm.value = k ? { question: k.title, answer: k.payload?.answer || '', tag: k.payload?.tag || '门店信息' } : { question: '', answer: '', tag: '门店信息' };
-  kbDialog.value = true;
+function periodParams() {
+  const p: any = { storeId: storeId.value };
+  if (period.value === 'custom') { if (customFrom.value) p.from = customFrom.value; if (customTo.value) p.to = customTo.value; }
+  else p.month = period.value;
+  return p;
 }
-async function submitKb() {
-  if (!kbForm.value.question || !kbForm.value.answer) return ElMessage.warning('请填写问法和答案');
-  saving.value = true;
+async function loadView(reset = true) {
+  if (tab.value === 'push') return;
+  if (reset) { rows.value = []; cursor.value = 0; hasMore.value = false; errorMsg.value = ''; }
+  loading.value = true;
   try {
-    const body = { storeId: '', title: kbForm.value.question, payload: { answer: kbForm.value.answer, tag: kbForm.value.tag, hits: kbForm.value.hits || 0 } };
-    if (editingKb.value) await api.bizUpdate('kb', editingKb.value, body);
-    else await api.bizCreate('kb', body);
-    kbDialog.value = false; ElMessage.success('知识条目已保存'); await load();
-  } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
-  finally { saving.value = false; }
+    const d: any = await api.serviceView(VIEW_OF[tab.value], { ...periodParams(), cursor: cursor.value, limit: 20 });
+    rows.value = reset ? (d?.rows || []) : [...rows.value, ...(d?.rows || [])];
+    total.value = Number(d?.total || 0);
+    hasMore.value = !!d?.hasMore;
+    cursor.value = rows.value.length;
+    columns.value = d?.columns || [];
+    config.value = d?.config || { order: [], visible: [], link: [] };
+    semantic.value = d?.fields || {};
+    range.value = d?.range || null;
+    offline.value = !!d?.offline;
+    applyDefaultCols();
+  } catch (e: any) { errorMsg.value = e?.message || '读取飞书数据失败'; }
+  finally { loading.value = false; }
 }
-function openQueue() { queueForm.value = { name: '', question: '', source: '小红书私信' }; queueDialog.value = true; }
-async function submitQueue() {
-  if (!queueForm.value.name || !queueForm.value.question) return ElMessage.warning('请填写客户和问题');
-  try {
-    await api.bizCreate('service_queue', { storeId: '', title: queueForm.value.name, payload: { ...queueForm.value }, status: 'active' });
-    queueDialog.value = false; ElMessage.success('已添加到待接待队列'); await load();
-  } catch (e: any) { ElMessage.error(e.message || '添加失败'); }
+async function loadMore() { if (!hasMore.value || loading.value) return; await loadView(false); }
+async function loadKpis() {
+  try { kpis.value = await api.serviceKpis(periodParams()); }
+  catch { /* KPI 失败不影响页签 */ }
 }
-function reply(q: any) { replyTarget.value = q; replyName.value = q.payload?.name; replyQuestion.value = q.payload?.question || ''; replyText.value = ''; replyDialog.value = true; }
-async function submitReply() {
-  if (!replyText.value.trim()) return ElMessage.warning('请输入回复内容');
-  saving.value = true;
-  try {
-    await api.bizCreate('service_reply', { storeId: '', title: replyName.value, payload: { name: replyName.value, question: replyQuestion.value, reply: replyText.value } });
-    if (replyTarget.value) await api.bizUpdate('service_queue', replyTarget.value.id, { status: 'done' });
-    replyDialog.value = false; ElMessage.success('回复已保存'); await load();
-  } catch (e: any) { ElMessage.error(e.message || '发送失败'); }
-  finally { saving.value = false; }
-}
-function openDeal(d?: any) {
-  editingDeal.value = d?.id || '';
-  dealForm.value = d
-    ? { date: d.payload?.date || '', amount: Number(d.payload?.amount) || 0, customer: d.payload?.customer || '', item: d.payload?.item || '', source: d.payload?.source || 'Meta 广告', storeId: d.storeId || '', note: d.payload?.note || '' }
-    : { date: new Date().toISOString().slice(0, 10), amount: 0, customer: '', item: '', source: 'Meta 广告', storeId: '', note: '' };
-  dealDialog.value = true;
-}
-async function submitDeal() {
-  const f = dealForm.value;
-  if (!f.date) return ElMessage.warning('请选择成交日期');
-  if (!(Number(f.amount) > 0)) return ElMessage.warning('请填写成交金额');
-  saving.value = true;
-  try {
-    const body = { storeId: f.storeId || '', title: `${f.customer || '客户'} · ${f.item || '成交'}`, payload: { ...f } };
-    if (editingDeal.value) await api.bizUpdate('service_deal', editingDeal.value, body);
-    else await api.bizCreate('service_deal', body);
-    dealDialog.value = false; ElMessage.success('成交记录已保存，投流看板 ROAS 将自动更新'); await load();
-  } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
-  finally { saving.value = false; }
-}
-async function delItem(type: string, item: any) {
-  try { await ElMessageBox.confirm('确定删除这条记录吗？', '删除', { type: 'warning' }); } catch { return; }
-  try { await api.bizDelete(type, item.id); ElMessage.success('已删除'); await load(); }
-  catch (e: any) { ElMessage.error(e.message || '删除失败'); }
-}
-async function syncFeishu() {
-  try {
-    const cap = await api.capabilities();
-    if (!cap.capabilities?.feishu?.enabled) return ElMessage.warning('尚未配置飞书凭证/门店表格，请先到「系统设置 → 飞书授权/门店表格绑定」配置后再同步');
-    ElMessage.info('飞书已配置，同步功能将在业务接口接入后自动生效');
-  } catch (e: any) { ElMessage.error(e.message || '检查配置失败'); }
-}
-async function savePush() {
-  savingPush.value = true;
-  try {
-    const time = `${String(pushTime.value.getHours()).padStart(2, '0')}:${String(pushTime.value.getMinutes()).padStart(2, '0')}`;
-    const body = { storeId: '', title: '飞书推送配置', payload: { ...pushCfg.value, time } };
-    const existing = await api.bizList('push_config');
-    if (existing.length) await api.bizUpdate('push_config', existing[0].id, body);
-    else await api.bizCreate('push_config', body);
-    ElMessage.success('推送配置已保存'); await load();
-  } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
-  finally { savingPush.value = false; }
-}
-async function sendTest() {
-  try {
-    if (!pushCfg.value.webhook) return ElMessage.warning('请先填写飞书群机器人 Webhook 并保存');
-    ElMessage.info('测试推送将在飞书机器人接口接入后发送');
-  } catch (e: any) { ElMessage.error(e.message || '发送失败'); }
-}
-function fmtTime(ts: number) { return ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '—'; }
+function reload() { loadView(true); loadKpis(); }
+function onPeriodChange() { if (tab.value === 'deals') reload(); }
+watch(tab, () => { if (tab.value !== 'push') { applyDefaultCols(); loadView(true); } });
+watch(() => app.currentStore, () => { if (tab.value !== 'push') reload(); });
+onMounted(reload);
 </script>
+<style scoped>
+.sv-table { width:100%; border-collapse:collapse; font-size:13px; }
+.sv-table th { text-align:left; padding:11px 12px; background:#FAFBF9; white-space:nowrap; }
+.sv-table td { padding:10px 12px; border-bottom:1px solid var(--line2); vertical-align:top; }
+.sv-table .wrap-text { max-width:clamp(140px,18vw,240px); display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4; overflow:hidden; white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; }
+.sv-link { display:inline-block; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--green); text-decoration:underline; }
+</style>
