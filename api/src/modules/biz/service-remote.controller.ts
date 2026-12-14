@@ -38,6 +38,10 @@ const DEFAULT_SERVICE_FIELDS = {
 };
 type ServiceFields = typeof DEFAULT_SERVICE_FIELDS;
 
+/** 日期列的常见别名：语义字段没配或配错时按这些名字兜底，避免把时间戳当文本显示。 */
+const DATE_ALIASES = ['提交日期', '提交时间', '提交時間', '日期', '创建日期', '创建时间', '創建日期', '創建時間',
+  '咨询日期', '咨询时间', '諮詢日期', '接待日期', '预约日期', '預約日期', 'date', 'Date'];
+
 /** 各视图的编辑授权位（与 constants.MODULES / 权限矩阵一致）。 */
 const EDIT_MODULE: Record<ViewName, string> = {
   queue: 'service_status', replies: 'service_kbflag', kb: 'service_kb', appointments: 'service_deal',
@@ -45,13 +49,14 @@ const EDIT_MODULE: Record<ViewName, string> = {
 
 /**
  * 写入规则：静态路由 + 静态 @RequirePerm，避免用动态路径参数绕过 RolesGuard。
- * mode=single 只允许改语义字段一列；mode=all 允许该表全部可写列。
+ * 具体能改哪些列不再写死，统一由管理员在「AI 客服接待 · 列顺序与可选列」里勾「可编辑」，
+ * 服务端再按勾选结果做字段白名单二次裁剪。
  */
 const WRITE_RULES = {
-  status: { module: 'service_status', view: 'queue', label: '待人工接待 · 接待状态', mode: 'single', allowCreate: false },
-  kbflag: { module: 'service_kbflag', view: 'replies', label: 'AI 回复记录 · 是否入知识库', mode: 'single', allowCreate: false },
-  kb: { module: 'service_kb', view: 'kb', label: 'FAQ 知识库', mode: 'all', allowCreate: false },
-  appointment: { module: 'service_deal', view: 'appointments', label: '预约表 / 成交记录', mode: 'all', allowCreate: true },
+  status: { module: 'service_status', view: 'queue', label: '待人工接待', allowCreate: false },
+  kbflag: { module: 'service_kbflag', view: 'replies', label: 'AI 回复记录', allowCreate: false },
+  kb: { module: 'service_kb', view: 'kb', label: 'FAQ 知识库', allowCreate: false },
+  appointment: { module: 'service_deal', view: 'appointments', label: '预约表 / 成交记录', allowCreate: true },
 } as const;
 type WriteKind = keyof typeof WRITE_RULES;
 
@@ -100,9 +105,14 @@ export class ServiceRemoteController {
     return this.feishu.resolveTable(binding, v.key, v.label, [...v.keywords]);
   }
 
-  /** 视图的列配置：queue 沿用 replies 的列；未配置的字段补齐到末尾，飞书新增列不会丢。 */
+  /**
+   * 视图的列配置：queue 与 replies 同表但展示诉求不同，管理员可各配一份；
+   * queue 没单独配过就沿用 replies（旧绑定只有 replies 配置也能正常显示）。
+   * 未配置的字段补齐到末尾，飞书新增列不会丢。
+   */
   private colConfig(view: ViewName, cfg: { fields: ServiceFields; columns: Record<string, any> }, types: Record<string, number>) {
-    const key = view === 'queue' ? 'replies' : view;
+    const own = cfg.columns?.[view];
+    const key = view === 'queue' && !(Array.isArray(own?.order) && own.order.length) ? 'replies' : view;
     const raw = cfg.columns?.[key] || {};
     const names = Object.keys(types);
     const pick = (v: any) => Array.isArray(v) ? v.map(String).filter((n) => names.includes(n)) : [];
@@ -114,15 +124,30 @@ export class ServiceRemoteController {
     return { order, visible: pick(raw.visible).filter((n) => order.includes(n)), link: link.filter((n) => order.includes(n)) };
   }
 
+  /** 语义字段配错/没配时的兜底：按列名关键词找一个可写列，找不到返回 ''。 */
+  private guessCol(types: Record<string, number>, re: RegExp): string {
+    return Object.keys(types).find((n) => re.test(n)
+      && this.feishu.isWritableFieldType(types[n]) && Number(types[n]) !== 11) || '';
+  }
+
   /**
    * 该视图允许编辑的列名（服务端字段白名单，前端隐藏按钮不算数）：
-   * queue 仅「接待状态」、replies 仅「是否入知识库」，kb/appointments 为该表全部可写列。
-   * 顺序跟随管理员配的列池，未配置的列补到末尾，保证弹窗字段顺序与页面一致。
+   * 以管理员在绑定弹窗里勾的「可编辑」为准（serviceColumns[key].edit）。
+   * 老绑定没有 edit 键时回退旧默认：queue=接待状态+是否入知识库，replies=是否入知识库，
+   * kb/appointments=该表全部可写列。传了空数组表示管理员明确关掉了该视图的编辑。
    */
   private editableFields(view: ViewName, cfg: { fields: ServiceFields; columns: Record<string, any> }, types: Record<string, number>): string[] {
     const writable = Object.keys(types).filter((n) => this.feishu.isWritableFieldType(types[n]) && Number(types[n]) !== 11);
-    if (view === 'queue') return writable.includes(cfg.fields.status) ? [cfg.fields.status] : [];
-    if (view === 'replies') return writable.includes(cfg.fields.kbFlag) ? [cfg.fields.kbFlag] : [];
+    const configured = cfg.columns?.[view]?.edit;
+    if (Array.isArray(configured)) return configured.map(String).filter((n) => writable.includes(n));
+    // —— 以下为兼容旧绑定：管理员还没打开过「可编辑」勾选面板时的默认值 ——
+    // 语义字段列名对不上时按关键词兜底，避免「是否入知识库」写成别名后编辑位直接消失
+    const kbCol = writable.includes(cfg.fields.kbFlag) ? cfg.fields.kbFlag : this.guessCol(types, /知[识識][库庫]|kb/i);
+    if (view === 'queue') {
+      const statusCol = writable.includes(cfg.fields.status) ? cfg.fields.status : this.guessCol(types, /接待[状狀][态態]|[状狀][态態]|status/i);
+      return [...new Set([statusCol, kbCol].filter(Boolean))];
+    }
+    if (view === 'replies') return kbCol ? [kbCol] : [];
     const order = this.colConfig(view, cfg, types).order;
     return [...order.filter((n) => writable.includes(n)), ...writable.filter((n) => !order.includes(n))];
   }
@@ -153,10 +178,36 @@ export class ServiceRemoteController {
     return '';
   }
 
-  private toRow(rec: any, cfg: { fields: ServiceFields }): Row {
+  /** 找出这张表真正的日期列：语义字段优先，其次按常见列名，最后取第一个日期类型列。 */
+  private dateField(cfg: { fields: ServiceFields }, types: Record<string, number>, sample?: Record<string, any>): string {
+    const names = Object.keys(types || {});
+    const has = (n: string) => !!n && names.includes(n);
+    if (has(cfg.fields.date)) return cfg.fields.date;
+    for (const n of DATE_ALIASES) if (has(n) && Number(types[n]) === 5) return n;
+    for (const n of DATE_ALIASES) if (has(n) && sample && sample[n] !== undefined) return n;
+    // 兜底：任意一个日期类型列名字里带「日期/时间」，避免「提交日期」这类列名被漏掉
+    const typed = names.filter((n) => Number(types[n]) === 5);
+    const guessed = typed.find((n) => /日期|时间|時間|date/i.test(n));
+    return guessed || '';
+  }
+
+  /**
+   * 记录 → 行。日期列在这里就格式化成 YYYY-MM-DD：
+   * 飞书返回的是毫秒时间戳，直接 flat() 会在页面上显示成一串数字，编辑弹窗的日期控件也回填不了。
+   * 除了正牌日期类型（type=5），列名带「日期/时间/date」且值本身就是时间戳的文本列也一起格式化，
+   * 兼容把日期建成文本列的老表；纯数字的时长类列不会误转。
+   */
+  private toRow(rec: any, cfg: { fields: ServiceFields }, types: Record<string, number>): Row {
     const f = rec?.fields || {};
-    const fields = Object.entries(f).map(([label, value]) => ({ label, value: this.flat(value) }));
-    const raw = f[cfg.fields.date] ?? f['日期'] ?? f['date'] ?? f['创建时间'] ?? rec?.created_time;
+    const looksTs = (v: any) => (typeof v === 'number' && v > 1e9 && v < 1e13)
+      || (typeof v === 'string' && /^\d{10,13}$/.test(v.trim()));
+    const fields = Object.entries(f).map(([label, value]) => {
+      const isDate = Number(types[label]) === 5 || (/日期|时间|時間|date/i.test(label) && looksTs(value));
+      const text = isDate ? (this.toDate(value) || this.flat(value)) : this.flat(value);
+      return { label, value: text };
+    });
+    const dateCol = this.dateField(cfg, types, f);
+    const raw = (dateCol ? f[dateCol] : undefined) ?? rec?.created_time;
     const date = this.toDate(raw);
     return {
       id: String(rec?.record_id || ''), date, createdAt: Number(rec?.created_time || rec?.last_modified_time || 0),
@@ -216,14 +267,20 @@ export class ServiceRemoteController {
   private async readRows(binding: any, view: ViewName, sid: string, cfg: { fields: ServiceFields; columns: Record<string, any> }) {
     const tableId = await this.tableId(binding, view);
     try {
-      const records = await this.feishu.listRecords(binding, tableId, 100);
-      const rows = records.map((r) => this.toRow(r, cfg));
+      // 字段元数据要和记录一起拿：日期列要按类型格式化、单选/多选要把飞书选项带给前端
+      const [records, meta] = await Promise.all([
+        this.feishu.listRecords(binding, tableId, 100),
+        this.feishu.listFieldMeta(binding, tableId),
+      ]);
+      const types: Record<string, number> = {};
+      for (const [name, m] of Object.entries(meta)) types[name] = m.type;
+      const rows = records.map((r) => this.toRow(r, cfg, types));
       this.saveSnapshot(binding, view, sid, rows, tableId).catch(() => {});
-      return { rows, types: await this.feishu.listFieldTypes(binding, tableId), tableId, offline: false };
+      return { rows, types, meta, tableId, offline: false };
     } catch (e: any) {
       const snap = await this.loadSnapshot(view, sid);
       if (!snap) throw e;
-      return { rows: snap, types: {} as Record<string, number>, tableId, offline: true };
+      return { rows: snap, types: {} as Record<string, number>, meta: {} as Record<string, any>, tableId, offline: true };
     }
   }
 
@@ -245,7 +302,7 @@ export class ServiceRemoteController {
     const v = view as ViewName;
     const { binding, sid } = await this.binding(storeId);
     const cfg = this.config(binding);
-    const { rows, types, tableId, offline } = await this.readRows(binding, v, sid, cfg);
+    const { rows, types, meta, tableId, offline } = await this.readRows(binding, v, sid, cfg);
     // 离线快照没有字段类型元数据，从快照行反推列名，保证降级时列仍可显示
     const effectiveTypes = Object.keys(types).length ? types
       : Object.fromEntries((rows[0]?.payload?.fields || []).map((f) => [f.label, 1]));
@@ -270,7 +327,9 @@ export class ServiceRemoteController {
     const page = filtered.slice(c, c + l);
     return {
       ok: true, view: v, source: v === 'queue' ? 'replies' : VIEWS[v].key, tableId,
-      rows: page, columns: Object.keys(effectiveTypes).map((name) => ({ name, type: effectiveTypes[name] })),
+      rows: page,
+      // options 供编辑弹窗做下拉；单选/多选只能从飞书真实选项里选，手打会写不进去
+      columns: Object.keys(effectiveTypes).map((name) => ({ name, type: effectiveTypes[name], options: meta?.[name]?.options || [] })),
       config: colCfg, fields: cfg.fields,
       // 编辑权限位与可编辑列由服务端下发，前端只负责按 app.can() 决定按钮显隐
       editModule: EDIT_MODULE[v], editable: offline ? [] : this.editableFields(v, cfg, effectiveTypes),
@@ -314,14 +373,24 @@ export class ServiceRemoteController {
     return out;
   }
 
-  /** 后台绑定弹窗下拉用：按视图返回该子表的真实字段名与飞书类型。 */
+  /**
+   * 后台绑定弹窗下拉用：返回该子表的真实字段名、飞书类型与选项，
+   * 以及该视图「当前生效的可编辑列」，供管理员第一次打开勾选面板时回显默认值。
+   */
   @Get('table-fields')
   async tableFields(@Query('storeId') storeId?: string, @Query('view') view?: string) {
     const v = (view && Object.prototype.hasOwnProperty.call(VIEWS, view) ? view : 'replies') as ViewName;
     const { binding } = await this.binding(storeId);
+    const cfg = this.config(binding);
     const tableId = await this.tableId(binding, v);
-    const types = await this.feishu.listFieldTypes(binding, tableId);
-    return { ok: true, view: v, tableId, fields: Object.keys(types).map((name) => ({ name, type: types[name] })) };
+    const meta = await this.feishu.listFieldMeta(binding, tableId);
+    const types: Record<string, number> = {};
+    for (const [name, m] of Object.entries(meta)) types[name] = m.type;
+    return {
+      ok: true, view: v, tableId,
+      fields: Object.keys(meta).map((name) => ({ name, type: meta[name].type, options: meta[name].options })),
+      editable: this.editableFields(v, cfg, types),
+    };
   }
 
   /** 后台绑定弹窗回显当前配置。 */
@@ -370,14 +439,14 @@ export class ServiceRemoteController {
     return { ok: true, source: 'feishu', updated: Object.keys(fields).length, skipped, cleared, recordId };
   }
 
-  /** 待人工接待：只改「接待状态」一列。 */
+  /** 待人工接待：可改管理员勾选的列（默认接待状态 + 是否入知识库）。 */
   @RequirePerm('service_status', PERM.EDIT)
   @Post('write/status')
   async writeStatus(@Req() req: Request, @Body() body: { storeId?: string; recordId?: string; fields?: Record<string, any> }) {
     return this.write('status', req, body);
   }
 
-  /** AI 回复记录：只改「是否入知识库」一列。 */
+  /** AI 回复记录：可改管理员勾选的列（默认是否入知识库）。 */
   @RequirePerm('service_kbflag', PERM.EDIT)
   @Post('write/kbflag')
   async writeKbFlag(@Req() req: Request, @Body() body: { storeId?: string; recordId?: string; fields?: Record<string, any> }) {

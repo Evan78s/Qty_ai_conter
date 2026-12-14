@@ -319,20 +319,21 @@
         </el-form-item>
         <el-form-item label="AI 客服接待 · 列顺序与可选列（管理员定，全端生效）">
           <div class="price-order-box">
-            <div class="mini-note">管理员决定各表可勾选的列、默认显示哪些、哪些渲染成可点击链接，并用 ↑ ↓ 排顺序；用户只能在页面上勾选显隐，不能改这张清单。切到别的表分别配置。</div>
+            <div class="mini-note">管理员决定各表可勾选的列、默认显示哪些、哪些渲染成可点击链接、<b>哪些允许编辑</b>，并用 ↑ ↓ 排顺序；用户只能在页面上勾选显隐，不能改这张清单。「待人工接待」与「AI回复记录」是同一张飞书表的两个视图，列与可编辑字段分开配。切到别的表分别配置。</div>
             <el-radio-group v-model="serviceColView" size="small" style="margin:6px 0 10px">
               <el-radio-button v-for="v in serviceColViews" :key="v.key" :value="v.key">{{ v.label }}</el-radio-button>
             </el-radio-group>
-            <div v-for="(c,i) in serviceColOrder" :key="c" class="price-order-row">
+            <div v-for="(c,i) in servicePanel[serviceColView]" :key="c" class="price-order-row">
               <span class="po-idx">{{ i + 1 }}</span>
               <div class="po-name"><b>{{ c }}</b></div>
               <el-checkbox v-model="serviceColFlags.optional[c]" size="small">可选</el-checkbox>
               <el-checkbox v-model="serviceColFlags.visible[c]" size="small" :disabled="!serviceColFlags.optional[c]">默认</el-checkbox>
               <el-checkbox v-model="serviceColFlags.link[c]" size="small" :disabled="!serviceColFlags.optional[c]">链接</el-checkbox>
+              <el-checkbox v-model="serviceColFlags.edit[c]" size="small" :disabled="!serviceColFlags.optional[c]">可编辑</el-checkbox>
               <el-button size="small" text :disabled="i === 0" @click="moveServiceCol(i,-1)">↑</el-button>
-              <el-button size="small" text :disabled="i >= serviceColOrder.length - 1" @click="moveServiceCol(i,1)">↓</el-button>
+              <el-button size="small" text :disabled="i >= servicePanel[serviceColView].length - 1" @click="moveServiceCol(i,1)">↓</el-button>
             </div>
-            <div v-if="!serviceColOrder.length" class="mini-note">暂无字段：请先选好子表并保存绑定，再点上方「拉取字段」。</div>
+            <div v-if="!servicePanel[serviceColView].length" class="mini-note">暂无字段：请先选好子表并保存绑定，再点上方「拉取字段」。</div>
           </div>
         </el-form-item>
       </el-form>
@@ -467,43 +468,51 @@ function resetPriceState() {
   priceIdField.value = ''; priceColumnsError.value = '';
 }
 
-/* AI 客服接待：语义字段 + 各表可选列 / 默认可见 / 链接列 / 顺序。存 tableIds.serviceFields / serviceColumns */
+/* AI 客服接待：语义字段 + 各表可选列 / 默认可见 / 链接列 / 可编辑列 / 顺序。
+   存 tableIds.serviceFields / serviceColumns；queue 与 replies 同表但分开配。 */
 const serviceFieldDefs = [
   { key: 'status', label: '接待状态列', desc: '「待人工接待」按此列筛选' },
   { key: 'chatUrl', label: 'WA Chat URL 列', desc: '渲染成可点击跳转' },
-  { key: 'kbFlag', label: '是否入知识库列', desc: 'AI 回复记录里唯一可编辑列' },
-  { key: 'date', label: '日期列', desc: '排序、分页与成交记录按月过滤' },
+  { key: 'kbFlag', label: '是否入知识库列', desc: '待人工接待 / AI 回复记录里想改就勾「可编辑」' },
+  { key: 'date', label: '日期列', desc: '排序、分页与成交记录按月过滤（如「提交日期」）' },
   { key: 'amount', label: '金额列', desc: '成交总额与 KPI 合计' },
 ];
 const serviceColViews = [
-  { key: 'replies', label: 'AI回复记录' }, { key: 'kb', label: 'FAQ 知识库' }, { key: 'appointments', label: '预约表' },
+  { key: 'queue', label: '待人工接待' }, { key: 'replies', label: 'AI回复记录' },
+  { key: 'kb', label: 'FAQ 知识库' }, { key: 'appointments', label: '预约表 / 成交记录' },
 ];
 const serviceFields = reactive<any>({ status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额' });
-const serviceCols = reactive<any>({ replies: { order: [], visible: [], link: [] }, kb: { order: [], visible: [], link: [] }, appointments: { order: [], visible: [], link: [] } });
+const serviceCols = reactive<any>({
+  queue: { order: [], visible: [], link: [] }, replies: { order: [], visible: [], link: [] },
+  kb: { order: [], visible: [], link: [] }, appointments: { order: [], visible: [], link: [] },
+});
+/** 面板里展示的完整字段列表（含未勾「可选」的列），顺序即保存后的列顺序。 */
+const servicePanel = reactive<Record<string, string[]>>({ queue: [], replies: [], kb: [], appointments: [] });
 const serviceTableFields = ref<Record<string, string[]>>({});
 const serviceFieldsLoading = ref(false); const serviceFieldsError = ref('');
 const serviceColView = ref('replies');
-const serviceColFlags = reactive<any>({ optional: {}, visible: {}, link: {} });
+const serviceColFlags = reactive<any>({ optional: {}, visible: {}, link: {}, edit: {} });
 const serviceAllFields = computed(() => [...new Set(Object.values(serviceTableFields.value).flat())]);
-const serviceColOrder = computed<string[]>(() => serviceCols[serviceColView.value]?.order || []);
 
 function syncServiceFlags() {
   const c = serviceCols[serviceColView.value] || { order: [], visible: [], link: [] };
-  for (const k of ['optional', 'visible', 'link'] as const) serviceColFlags[k] = {};
-  for (const n of serviceAllFields.value) {
+  for (const k of ['optional', 'visible', 'link', 'edit'] as const) serviceColFlags[k] = {};
+  for (const n of servicePanel[serviceColView.value] || []) {
     serviceColFlags.optional[n] = (c.order || []).includes(n);
     serviceColFlags.visible[n] = (c.visible || []).includes(n);
     serviceColFlags.link[n] = (c.link || []).includes(n);
+    serviceColFlags.edit[n] = (c.edit || []).includes(n);
   }
 }
-/** 把当前表的勾选状态落回 serviceCols，避免切换表时勾选丢失。 */
+/** 把当前表的勾选状态落回 serviceCols；edit 只在拿到过后端默认值时才回写。 */
 function commitServiceFlags(view: string) {
   const c = serviceCols[view];
   if (!c) return;
-  const order = (c.order as string[]).filter((n) => serviceColFlags.optional[n]);
+  const order = (servicePanel[view] || []).filter((n) => serviceColFlags.optional[n]);
   c.visible = order.filter((n) => serviceColFlags.visible[n]);
   c.link = order.filter((n) => serviceColFlags.link[n]);
   c.order = order;
+  if (Array.isArray(c.edit)) c.edit = order.filter((n) => serviceColFlags.edit[n]);
 }
 watch(serviceColView, (_nv, ov) => { if (ov) commitServiceFlags(ov); syncServiceFlags(); });
 function resetServiceState(tableIds?: any) {
@@ -511,7 +520,14 @@ function resetServiceState(tableIds?: any) {
   Object.assign(serviceFields, { status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额' }, sf);
   for (const v of serviceColViews) {
     const c = tableIds?.serviceColumns?.[v.key];
-    serviceCols[v.key] = { order: Array.isArray(c?.order) ? [...c.order] : [], visible: Array.isArray(c?.visible) ? [...c.visible] : [], link: Array.isArray(c?.link) ? [...c.link] : [] };
+    serviceCols[v.key] = {
+      order: Array.isArray(c?.order) ? [...c.order] : [],
+      visible: Array.isArray(c?.visible) ? [...c.visible] : [],
+      link: Array.isArray(c?.link) ? [...c.link] : [],
+      // 老绑定没有 edit：保持 undefined，等后端下发默认可编辑列后再落值
+      edit: Array.isArray(c?.edit) ? [...c.edit] : undefined,
+    };
+    servicePanel[v.key] = [...(serviceCols[v.key].order || [])];
   }
   serviceTableFields.value = {}; serviceFieldsError.value = '';
   syncServiceFlags();
@@ -524,9 +540,13 @@ async function loadServiceFields(force = false) {
     for (const v of serviceColViews) {
       const d: any = await api.serviceTableFields(bindForm.storeId, v.key);
       out[v.key] = (d?.fields || []).map((f: any) => String(f.name)).filter(Boolean);
-      // 飞书新增列自动补进该表可选列池末尾，管理员可再决定要不要勾「可选」
-      const c = serviceCols[v.key];
-      c.order = [...new Set([...c.order, ...out[v.key]])];
+      // 飞书新增列补进面板末尾：已保存的列顺序不动，未勾「可选」的仍在面板里可勾
+      const panel = servicePanel[v.key] || [];
+      servicePanel[v.key] = [...panel, ...out[v.key].filter((n) => !panel.includes(n))];
+      // 第一次打开：用服务端「当前生效的可编辑列」做默认勾选，保存时再按管理员勾选覆盖
+      if (!Array.isArray(serviceCols[v.key]?.edit)) {
+        serviceCols[v.key].edit = Array.isArray(d?.editable) ? [...d.editable] : [];
+      }
     }
     serviceTableFields.value = out;
     syncServiceFlags();
@@ -534,11 +554,12 @@ async function loadServiceFields(force = false) {
   finally { serviceFieldsLoading.value = false; }
 }
 function moveServiceCol(i: number, dir: number) {
+  const arr = [...(servicePanel[serviceColView.value] || [])];
   const j = i + dir;
-  if (j < 0 || j >= serviceColOrder.value.length) return;
-  const arr = [...serviceColOrder.value];
+  if (j < 0 || j >= arr.length) return;
   [arr[i], arr[j]] = [arr[j], arr[i]];
-  serviceCols[serviceColView.value].order = arr;
+  servicePanel[serviceColView.value] = arr;
+  commitServiceFlags(serviceColView.value);
 }
 function saveServiceConfigIntoBinding() {
   commitServiceFlags(serviceColView.value);

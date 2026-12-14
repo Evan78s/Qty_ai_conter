@@ -98,6 +98,26 @@ export class FeishuService {
   }
 
   /**
+   * 字段元数据：类型 + 单选/多选（type=3/4）的可选项。
+   * 编辑弹窗必须从飞书真实选项里选，手打一个不存在的选项会触发单选转换失败。
+   */
+  async listFieldMeta(binding: any, tableId: string): Promise<Record<string, { type: number; options: string[] }>> {
+    const app = encodeURIComponent(binding.appToken);
+    const tbl = encodeURIComponent(tableId);
+    const data = await this.api(binding, `apps/${app}/tables/${tbl}/fields?page_size=100`);
+    const out: Record<string, { type: number; options: string[] }> = {};
+    for (const f of (data.items || [])) {
+      const name = String(f.field_name);
+      const raw = f?.property?.options;
+      const options = Array.isArray(raw)
+        ? raw.map((o: any) => String(o?.name ?? o?.text ?? o?.value ?? '')).map((s: string) => s.trim()).filter(Boolean)
+        : [];
+      out[name] = { type: Number(f.type), options: [...new Set(options)] };
+    }
+    return out;
+  }
+
+  /**
    * 对账「原始工单图」附件列识别：只认 type=17（附件），按真实列名优先、别名兜底。
    * 找不到就返回 ''（不写），绝不把图片写进普通文本列导致 AttachFieldConvFail(1254069)。
    */

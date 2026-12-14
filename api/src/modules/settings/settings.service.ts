@@ -117,11 +117,15 @@ export class SettingsService {
     }
     if (ids.serviceColumns !== undefined) {
       const out: Record<string, any> = {};
-      for (const k of ['replies', 'kb', 'appointments']) {
+      for (const k of ['queue', 'replies', 'kb', 'appointments']) {
         const c = ids.serviceColumns?.[k];
         if (!c || typeof c !== 'object') continue;
         const clean = (a: any) => Array.isArray(a) ? [...new Set(a.map((x: any) => String(x).trim()).filter(Boolean))] : [];
-        out[k] = { order: clean(c.order), visible: clean(c.visible), link: clean(c.link) };
+        const item: any = { order: clean(c.order), visible: clean(c.visible), link: clean(c.link) };
+        // edit 只在管理员确实提交过（哪怕空数组 = 明确关掉编辑）时落库；
+        // 老绑定没有这个键，服务端继续按旧默认，不会被一次保存清空。
+        if (Array.isArray(c.edit)) item.edit = clean(c.edit);
+        out[k] = item;
       }
       ids.serviceColumns = out;
     }

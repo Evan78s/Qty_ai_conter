@@ -11,7 +11,7 @@
         <el-button size="small" type="primary" :loading="loading" @click="reload">刷新</el-button>
       </div>
     </div>
-    <div class="mini-note" style="margin-bottom:12px">四个页签与看板直接读飞书，数字全部由系统算；<b>编辑 / 新增按角色授权位开放</b>（超管默认拥有，其它角色由超管在权限矩阵勾 E 位），可改哪些字段由后台绑定配置决定。字段显示可用「列设置」勾选，勾选结果只存在本机。</div>
+    <div class="mini-note" style="margin-bottom:12px">四个页签与看板直接读飞书，数字全部由系统算；<b>编辑 / 新增按角色授权位开放</b>（超管默认拥有，其它角色由超管在权限矩阵勾 E 位），具体能改哪些字段由管理员在「系统设置 → 门店表格绑定 → AI 客服接待 · 列顺序与可选列」勾「可编辑」决定。字段显示可用「列设置」勾选，勾选结果只存在本机。</div>
 
     <div class="grid g4">
       <div v-for="k in kpiCards" :key="k.lb" class="card kpi"><div class="top"><span class="lb">{{ k.lb }}</span><span class="ic">🤖</span></div><div class="val num">{{ k.v }}</div><div class="ft"><span class="chip flat">{{ k.ch }}</span>当前统计</div></div>
@@ -77,13 +77,23 @@
     </div>
 
     <el-dialog v-model="editDialog" :title="editingId ? '编辑记录' : '新增预约'" width="560px">
-      <div class="mini-note" style="margin-bottom:10px">可编辑字段：<b>{{ editable.join('、') || '（无）' }}</b>。留空 = 清空该列，0 是有效值；多选请用「、」分隔。飞书系统列（自动编号 / 附件 / 人员 / 公式等）不可编辑。</div>
+      <div class="mini-note" style="margin-bottom:10px">可编辑字段：<b>{{ editable.join('、') || '（无）' }}</b>。这些字段由管理员在「系统设置 → 门店表格绑定 → AI 客服接待 · 列顺序与可选列」勾「可编辑」决定。留空 = 清空该列，0 是有效值；单选 / 多选只能从飞书已有选项里选。飞书系统列（自动编号 / 附件 / 人员 / 公式等）不可编辑。</div>
       <el-form label-position="top">
         <el-form-item v-for="c in editable" :key="c" :label="`${c} · ${typeLabel(typeOf(c))}`">
-          <el-date-picker v-if="typeOf(c) === 5" v-model="editForm[c]" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="YYYY-MM-DD" />
+          <el-date-picker v-if="typeOf(c) === 5" v-model="editForm[c]" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="选择日期" />
           <el-switch v-else-if="typeOf(c) === 7" v-model="editForm[c]" />
+          <el-select v-else-if="typeOf(c) === 4" v-model="editForm[c]" multiple filterable clearable collapse-tags collapse-tags-tooltip
+            :allow-create="!hasFeishuOptions(c)" default-first-option style="width:100%"
+            :placeholder="hasFeishuOptions(c) ? '从飞书选项中选择（可多选）' : '未取到飞书选项，输入后回车添加'">
+            <el-option v-for="o in optionsOf(c)" :key="o" :label="o" :value="o" />
+          </el-select>
+          <el-select v-else-if="typeOf(c) === 3" v-model="editForm[c]" filterable clearable
+            :allow-create="!hasFeishuOptions(c)" default-first-option style="width:100%"
+            :placeholder="hasFeishuOptions(c) ? '从飞书选项中选择' : '未取到飞书选项，请填与飞书一致的选项文字'">
+            <el-option v-for="o in optionsOf(c)" :key="o" :label="o" :value="o" />
+          </el-select>
           <el-input v-else-if="isLongField(c)" v-model="editForm[c]" type="textarea" :rows="3" placeholder="留空清空" />
-          <el-input v-else v-model="editForm[c]" :inputmode="typeOf(c) === 2 ? 'decimal' : 'text'" :placeholder="typeOf(c) === 2 ? '填数字，留空清空' : (typeOf(c) === 4 ? '多项用「、」分隔，留空清空' : '留空清空')" />
+          <el-input v-else v-model="editForm[c]" :inputmode="typeOf(c) === 2 ? 'decimal' : 'text'" :placeholder="typeOf(c) === 2 ? '填数字，留空清空' : '留空清空'" />
         </el-form-item>
       </el-form>
       <template #footer><el-button size="small" @click="editDialog = false">取消</el-button><el-button size="small" type="primary" :loading="saving" @click="submitEdit">保存到飞书</el-button></template>
@@ -118,7 +128,7 @@ const storeId = computed(() => app.currentStore && app.currentStore !== 'all' ? 
 
 const rows = ref<any[]>([]);
 const total = ref(0); const cursor = ref(0); const hasMore = ref(false);
-const columns = ref<{ name: string; type: number }[]>([]);
+const columns = ref<{ name: string; type: number; options: string[] }[]>([]);
 const config = ref<{ order: string[]; visible: string[]; link: string[] }>({ order: [], visible: [], link: [] });
 const semantic = ref<any>({});
 const range = ref<{ start: string; end: string; label: string } | null>(null);
@@ -158,8 +168,21 @@ function safeUrl(v: string): string {
 function typeOf(c: string): number { return Number(columns.value.find((x) => x.name === c)?.type ?? 1); }
 function typeLabel(t: number): string { return ({ 2: '数字', 3: '单选', 4: '多选', 5: '日期', 7: '复选' } as Record<number, string>)[t] || '文本'; }
 function isLongField(c: string): boolean { return /流程|功效|介绍|描述|说明|备注|内容|答案|回复|description|effect|remark|content|answer/i.test(c); }
-/** 数字/日期/多选统一按字符串交给后端规整（后端保证数字类型、日期时间戳、多选数组）；复选框转布尔。 */
-function initValue(v: string, t: number): any { return t === 7 ? (v === '是' || v === 'true' || v === '1') : v; }
+/** 单选 / 多选的候选项一律取飞书字段配置；当前值若已不在选项里也补进来，避免回填成空白。 */
+function hasFeishuOptions(c: string): boolean { return (columns.value.find((x) => x.name === c)?.options || []).length > 0; }
+function optionsOf(c: string): string[] {
+  const list = [...(columns.value.find((x) => x.name === c)?.options || [])];
+  const cur = editForm.value[c];
+  const add = (v: any) => { const s = String(v ?? '').trim(); if (s && !list.includes(s)) list.push(s); };
+  if (Array.isArray(cur)) cur.forEach(add); else add(cur);
+  return list;
+}
+/** 数字按字符串交给后端规整；日期是 YYYY-MM-DD；多选交给 el-select 拿数组；复选框转布尔。 */
+function initValue(v: string, t: number): any {
+  if (t === 7) return v === '是' || v === 'true' || v === '1';
+  if (t === 4) return v ? String(v).split(/[、,，]/).map((s) => s.trim()).filter(Boolean) : [];
+  return v;
+}
 function openEdit(r: any) {
   editingId.value = String(r?.id || '');
   const f: Record<string, any> = {};
@@ -171,13 +194,22 @@ function openCreate() {
   const f: Record<string, any> = {};
   // 新增预约默认落在北京时间今天，否则不落在任何月区间、保存后会「看不见」
   const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
-  for (const c of editable.value) f[c] = typeOf(c) === 5 ? today : (typeOf(c) === 7 ? false : '');
+  for (const c of editable.value) {
+    const t = typeOf(c);
+    f[c] = t === 5 ? today : (t === 7 ? false : (t === 4 ? [] : ''));
+  }
   editForm.value = f; editDialog.value = true;
 }
 async function submitEdit() {
-  if (!editable.value.length) return ElMessage.warning('当前视图没有可编辑字段');
+  if (!editable.value.length) return ElMessage.warning('当前视图没有可编辑字段：请管理员在后台绑定里勾「可编辑」');
   const fields: Record<string, any> = {};
-  for (const c of editable.value) fields[c] = editForm.value[c];
+  for (const c of editable.value) {
+    const v = editForm.value[c];
+    const t = typeOf(c);
+    if (t === 4) fields[c] = Array.isArray(v) ? v : String(v ?? '').split(/[、,，]/).map((s) => s.trim()).filter(Boolean);
+    else if (t === 7) fields[c] = !!v;
+    else fields[c] = v ?? '';
+  }
   saving.value = true;
   try {
     const d: any = await api.serviceWrite(WRITE_KIND[tab.value], {
