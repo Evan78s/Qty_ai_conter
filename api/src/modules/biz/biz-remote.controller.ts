@@ -9,6 +9,7 @@ import { FeishuService } from '../../common/feishu.service';
 import { AuditService } from '../../common/audit.service';
 import { PERM } from '../../common/constants';
 import { RequirePerm } from '../../common/decorators/require-perm.decorator';
+import { normalizeFeishuFields } from '../../common/feishu-fields';
 
 /**
  * 业务模块的飞书直读：店铺业绩 / 门店档案 / 价目表各读自己配置的子表。
@@ -281,34 +282,9 @@ export class BizRemoteController {
    * 返回 skipped/cleared 供前端提示，绝不静默丢数据。
    */
   private normalizePriceFields(raw: Record<string, any>, types: Record<string, number>) {
-    const fields: Record<string, any> = {};
-    const skipped: string[] = [];
-    const cleared: string[] = [];
-    for (const [k, v] of Object.entries(raw || {})) {
-      const t = types[k];
-      if (t === undefined) { skipped.push(`${k}（表里已无此列）`); continue; }
-      if (!this.feishu.isWritableFieldType(t) || Number(t) === 11) { skipped.push(`${k}（系统/人员列不可编辑）`); continue; }
-      const empty = v === undefined || v === null || (typeof v === 'string' && v.trim() === '');
-      if (empty) { fields[k] = null; cleared.push(k); continue; }
-      if (Number(t) === 2) { // 数字列：必须传数字类型，传 "62" 会报错
-        const n = Number(v);
-        if (!Number.isFinite(n)) { skipped.push(`${k}（不是有效数字）`); continue; }
-        fields[k] = n;
-      } else if (Number(t) === 5) { // 日期列：飞书只收时间戳，写字符串会报 DatetimeFieldConvFail(1254064)
-        const ts = this.feishu.dateToTimestamp(String(v));
-        if (!Number.isFinite(ts)) { skipped.push(`${k}（日期请用 YYYY-MM-DD）`); continue; }
-        fields[k] = ts;
-      } else if (Number(t) === 7) { // 复选框
-        fields[k] = typeof v === 'boolean' ? v : (v === 'true' || v === '是' || v === 1 || v === '1');
-      } else if (Number(t) === 4) { // 多选：文本按「、/,」拆成数组
-        fields[k] = Array.isArray(v) ? v.map(String) : String(v).split(/[、,，]/).map((x) => x.trim()).filter(Boolean);
-      } else if (typeof v === 'object') {
-        fields[k] = String((v as any).text ?? (v as any).value ?? JSON.stringify(v));
-      } else {
-        fields[k] = String(v);
-      }
-    }
-    return { fields, skipped, cleared };
+    // v2.8.54 起泛化到 common/feishu-fields.ts，价目表与 AI 客服接待写入共用同一套类型规整；
+    // 不传 allowed 白名单，保持 v2.8.52 的全字段行为不变。
+    return normalizeFeishuFields(this.feishu, raw, types);
   }
 
   /**

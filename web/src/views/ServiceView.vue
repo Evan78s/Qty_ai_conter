@@ -11,7 +11,7 @@
         <el-button size="small" type="primary" :loading="loading" @click="reload">刷新</el-button>
       </div>
     </div>
-    <div class="mini-note" style="margin-bottom:12px">当前为<b>只读阶段</b>：四个页签与看板直接读飞书，数字全部由系统算；编辑与新增将在阶段 2 按角色授权位开放。字段显示可用「列设置」勾选，勾选结果只存在本机。</div>
+    <div class="mini-note" style="margin-bottom:12px">四个页签与看板直接读飞书，数字全部由系统算；<b>编辑 / 新增按角色授权位开放</b>（超管默认拥有，其它角色由超管在权限矩阵勾 E 位），可改哪些字段由后台绑定配置决定。字段显示可用「列设置」勾选，勾选结果只存在本机。</div>
 
     <div class="grid g4">
       <div v-for="k in kpiCards" :key="k.lb" class="card kpi"><div class="top"><span class="lb">{{ k.lb }}</span><span class="ic">🤖</span></div><div class="val num">{{ k.v }}</div><div class="ft"><span class="chip flat">{{ k.ch }}</span>当前统计</div></div>
@@ -52,15 +52,16 @@
         </div>
 
         <div class="card" style="margin-top:14px">
-          <div class="card-h"><h3>{{ titleOf[tab] }}</h3><div style="display:flex;gap:8px;align-items:center"><span class="mini-note" style="margin:0">共 {{ total }} 条 · 已加载 {{ rows.length }} 条</span><el-button size="small" @click="colDialog = true">列设置</el-button></div></div>
+          <div class="card-h"><h3>{{ titleOf[tab] }}</h3><div style="display:flex;gap:8px;align-items:center"><span class="mini-note" style="margin:0">共 {{ total }} 条 · 已加载 {{ rows.length }} 条</span><el-button v-if="canEdit && canCreate" size="small" type="primary" @click="openCreate">新增预约</el-button><el-button size="small" @click="colDialog = true">列设置</el-button></div></div>
           <div v-if="errorMsg" class="mini-note" style="color:#B4472E;margin:12px 16px">{{ errorMsg }}</div>
           <div class="card-b" style="padding:0;overflow-x:auto">
-            <table class="sv-table"><thead><tr><th v-for="c in selectedCols" :key="c">{{ c }}</th></tr></thead><tbody>
+            <table class="sv-table"><thead><tr><th v-for="c in selectedCols" :key="c">{{ c }}</th><th v-if="canEdit">操作</th></tr></thead><tbody>
               <tr v-for="r in rows" :key="r.id">
                 <td v-for="c in selectedCols" :key="c">
                   <a v-if="isLink(c) && cellOf(r, c) && safeUrl(cellOf(r, c))" :href="safeUrl(cellOf(r, c))" target="_blank" rel="noopener noreferrer" class="sv-link">{{ cellOf(r, c) }} ↗</a>
                   <div v-else class="wrap-text" :title="cellOf(r, c) || ''">{{ displayOf(r, c) }}</div>
                 </td>
+                <td v-if="canEdit"><el-button size="small" text type="primary" @click="openEdit(r)">编辑</el-button></td>
               </tr>
             </tbody></table>
             <div v-if="!rows.length && !loading" style="padding:24px;text-align:center;color:var(--ink2)">{{ errorMsg ? '数据读取失败' : '本区间暂无记录' }}</div>
@@ -74,6 +75,19 @@
         </div>
       </template>
     </div>
+
+    <el-dialog v-model="editDialog" :title="editingId ? '编辑记录' : '新增预约'" width="560px">
+      <div class="mini-note" style="margin-bottom:10px">可编辑字段：<b>{{ editable.join('、') || '（无）' }}</b>。留空 = 清空该列，0 是有效值；多选请用「、」分隔。飞书系统列（自动编号 / 附件 / 人员 / 公式等）不可编辑。</div>
+      <el-form label-position="top">
+        <el-form-item v-for="c in editable" :key="c" :label="`${c} · ${typeLabel(typeOf(c))}`">
+          <el-date-picker v-if="typeOf(c) === 5" v-model="editForm[c]" type="date" value-format="YYYY-MM-DD" style="width:100%" placeholder="YYYY-MM-DD" />
+          <el-switch v-else-if="typeOf(c) === 7" v-model="editForm[c]" />
+          <el-input v-else-if="isLongField(c)" v-model="editForm[c]" type="textarea" :rows="3" placeholder="留空清空" />
+          <el-input v-else v-model="editForm[c]" :inputmode="typeOf(c) === 2 ? 'decimal' : 'text'" :placeholder="typeOf(c) === 2 ? '填数字，留空清空' : (typeOf(c) === 4 ? '多项用「、」分隔，留空清空' : '留空清空')" />
+        </el-form-item>
+      </el-form>
+      <template #footer><el-button size="small" @click="editDialog = false">取消</el-button><el-button size="small" type="primary" :loading="saving" @click="submitEdit">保存到飞书</el-button></template>
+    </el-dialog>
 
     <el-dialog v-model="colDialog" title="列设置" width="460px">
       <div class="mini-note" style="margin-bottom:10px">可选列由管理员在「系统设置 → 门店表格绑定」配置；这里只控制本人在本机显示哪些列，最多 12 列。</div>
@@ -97,6 +111,8 @@ const app = useAppStore();
 const tab = ref('queue');
 /** 页签 → 后端视图；queue 与 replies 共用同一张飞书表。 */
 const VIEW_OF: Record<string, string> = { queue: 'queue', kb: 'kb', replies: 'replies', deals: 'appointments' };
+/** 页签 → 后端静态写入路由；权限位由服务端下发 editModule，前端只按 app.can() 决定显隐。 */
+const WRITE_KIND: Record<string, 'status' | 'kbflag' | 'kb' | 'appointment'> = { queue: 'status', kb: 'kb', replies: 'kbflag', deals: 'appointment' };
 const titleOf: Record<string, string> = { queue: '待人工接待队列', kb: 'FAQ 知识库', replies: 'AI 回复记录', deals: '成交记录（预约表）' };
 const storeId = computed(() => app.currentStore && app.currentStore !== 'all' ? app.currentStore : 'all');
 
@@ -107,10 +123,13 @@ const config = ref<{ order: string[]; visible: string[]; link: string[] }>({ ord
 const semantic = ref<any>({});
 const range = ref<{ start: string; end: string; label: string } | null>(null);
 const loading = ref(false); const errorMsg = ref(''); const offline = ref(false);
+const editModule = ref(''); const editable = ref<string[]>([]); const canCreate = ref(false);
+const canEdit = computed(() => !!editModule.value && !!editable.value.length && app.can(editModule.value, 2));
 const kpis = ref<any>({ pendingCount: 0, dealTotal: 0, repliesCount: 0, kbCount: 0, monthLabel: '', offline: false });
 
 const period = ref('this'); const customFrom = ref(''); const customTo = ref('');
 const colDialog = ref(false); const selectedCols = ref<string[]>([]);
+const editDialog = ref(false); const editingId = ref(''); const editForm = ref<Record<string, any>>({}); const saving = ref(false);
 const columnPool = computed(() => config.value.order);
 const prefKey = computed(() => `service:${tab.value}:cols`);
 
@@ -135,6 +154,43 @@ function isLink(c: string): boolean { return config.value.link.includes(c) || c 
 function safeUrl(v: string): string {
   const s = String(v || '').trim();
   return /^https?:\/\//i.test(s) ? s : '';
+}
+function typeOf(c: string): number { return Number(columns.value.find((x) => x.name === c)?.type ?? 1); }
+function typeLabel(t: number): string { return ({ 2: '数字', 3: '单选', 4: '多选', 5: '日期', 7: '复选' } as Record<number, string>)[t] || '文本'; }
+function isLongField(c: string): boolean { return /流程|功效|介绍|描述|说明|备注|内容|答案|回复|description|effect|remark|content|answer/i.test(c); }
+/** 数字/日期/多选统一按字符串交给后端规整（后端保证数字类型、日期时间戳、多选数组）；复选框转布尔。 */
+function initValue(v: string, t: number): any { return t === 7 ? (v === '是' || v === 'true' || v === '1') : v; }
+function openEdit(r: any) {
+  editingId.value = String(r?.id || '');
+  const f: Record<string, any> = {};
+  for (const c of editable.value) f[c] = initValue(cellOf(r, c), typeOf(c));
+  editForm.value = f; editDialog.value = true;
+}
+function openCreate() {
+  editingId.value = '';
+  const f: Record<string, any> = {};
+  // 新增预约默认落在北京时间今天，否则不落在任何月区间、保存后会「看不见」
+  const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  for (const c of editable.value) f[c] = typeOf(c) === 5 ? today : (typeOf(c) === 7 ? false : '');
+  editForm.value = f; editDialog.value = true;
+}
+async function submitEdit() {
+  if (!editable.value.length) return ElMessage.warning('当前视图没有可编辑字段');
+  const fields: Record<string, any> = {};
+  for (const c of editable.value) fields[c] = editForm.value[c];
+  saving.value = true;
+  try {
+    const d: any = await api.serviceWrite(WRITE_KIND[tab.value], {
+      storeId: storeId.value, recordId: editingId.value || undefined, fields,
+    });
+    const bits = [`覆盖 ${Number(d?.updated || 0)} 列`];
+    if (d?.cleared?.length) bits.push(`清空 ${d.cleared.length} 列`);
+    if (d?.skipped?.length) bits.push(`跳过 ${d.skipped.length} 列`);
+    ElMessage.success(`${editingId.value ? '已保存' : '已新增预约'}：${bits.join(' / ')}`);
+    editDialog.value = false;
+    reload(); // 保存后刷新当前视图与 KPI，queue 状态改了那行自然消失
+  } catch (e: any) { ElMessage.error(e?.message || '保存失败'); }
+  finally { saving.value = false; }
 }
 function savePref() { try { localStorage.setItem(prefKey.value, JSON.stringify(selectedCols.value)); } catch { /* 隐私模式忽略 */ } }
 function applyDefaultCols() {
@@ -175,6 +231,9 @@ async function loadView(reset = true) {
     columns.value = d?.columns || [];
     config.value = d?.config || { order: [], visible: [], link: [] };
     semantic.value = d?.fields || {};
+    editModule.value = String(d?.editModule || '');
+    editable.value = Array.isArray(d?.editable) ? d.editable : [];
+    canCreate.value = !!d?.canCreate;
     range.value = d?.range || null;
     offline.value = !!d?.offline;
     applyDefaultCols();
@@ -188,7 +247,12 @@ async function loadKpis() {
 }
 function reload() { loadView(true); loadKpis(); }
 function onPeriodChange() { if (tab.value === 'deals') reload(); }
-watch(tab, () => { if (tab.value !== 'push') { applyDefaultCols(); loadView(true); } });
+watch(tab, () => {
+  if (tab.value === 'push') return;
+  // 切页签先清掉上一页签的编辑权限与字段，避免按钮短暂串台
+  editModule.value = ''; editable.value = []; canCreate.value = false;
+  applyDefaultCols(); loadView(true);
+});
 watch(() => app.currentStore, () => { if (tab.value !== 'push') reload(); });
 onMounted(reload);
 </script>

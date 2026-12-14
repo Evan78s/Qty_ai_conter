@@ -73,6 +73,7 @@ function demoResponse(path: string, method: string): any {
   }
   if (path.includes('/biz/')) return isGet ? [] : { ok: true, id: 'demo' };
   if (path.startsWith('/service-remote')) {
+    if (!isGet) return { ok: true, updated: 0, skipped: [], cleared: [], recordId: '' };
     if (path.includes('/table-fields')) return { ok: true, tableId: '', fields: [] };
     if (path.includes('/kpis')) return { ok: true, pendingCount: 0, dealTotal: 0, repliesCount: 0, kbCount: 0, monthLabel: '', offline: false };
     if (path.includes('/meta')) return { ok: true, tables: {}, serviceFields: {}, serviceColumns: {} };
@@ -331,4 +332,7 @@ export const api = {
     for (const [k, v] of Object.entries(p)) if (v !== undefined && v !== '') q.set(k, String(v));
     return raw(`/service-remote/data/${encodeURIComponent(view)}?${q.toString()}`);
   },
+  // 阶段 2 字段级授权写入：kind 对应后端静态路由，权限位由 RolesGuard 判定
+  serviceWrite: (kind: 'status' | 'kbflag' | 'kb' | 'appointment', body: { storeId?: string; recordId?: string; fields?: Record<string, any> }) =>
+    raw(`/service-remote/write/${kind}`, { method: 'POST', body: JSON.stringify(body) }),
 };

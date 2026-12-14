@@ -1,13 +1,18 @@
-import { Controller, Get, Param, Query, Req, UseGuards, BadRequestException } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, Query, Req, UseGuards, BadRequestException } from '@nestjs/common';
 import { Request } from 'express';
 import { eq } from 'drizzle-orm';
 import { db, schema } from '../../db';
 import { newId } from '../../db/schema';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { FeishuService } from '../../common/feishu.service';
+import { AuditService } from '../../common/audit.service';
+import { AuthUser } from '../../common/context';
+import { PERM } from '../../common/constants';
+import { RequirePerm } from '../../common/decorators/require-perm.decorator';
+import { normalizeFeishuFields } from '../../common/feishu-fields';
 
 /**
- * AI 客服接待管理的飞书直读层（阶段 1：只读）。
+ * AI 客服接待管理的飞书读写层（阶段 1 直读 + 阶段 2 字段级授权写入）。
  *
  * 设计要点：
  * - 三张飞书子表：replies(AI回复记录) / kb(FAQ) / appointments(预约表)。
@@ -33,6 +38,23 @@ const DEFAULT_SERVICE_FIELDS = {
 };
 type ServiceFields = typeof DEFAULT_SERVICE_FIELDS;
 
+/** 各视图的编辑授权位（与 constants.MODULES / 权限矩阵一致）。 */
+const EDIT_MODULE: Record<ViewName, string> = {
+  queue: 'service_status', replies: 'service_kbflag', kb: 'service_kb', appointments: 'service_deal',
+};
+
+/**
+ * 写入规则：静态路由 + 静态 @RequirePerm，避免用动态路径参数绕过 RolesGuard。
+ * mode=single 只允许改语义字段一列；mode=all 允许该表全部可写列。
+ */
+const WRITE_RULES = {
+  status: { module: 'service_status', view: 'queue', label: '待人工接待 · 接待状态', mode: 'single', allowCreate: false },
+  kbflag: { module: 'service_kbflag', view: 'replies', label: 'AI 回复记录 · 是否入知识库', mode: 'single', allowCreate: false },
+  kb: { module: 'service_kb', view: 'kb', label: 'FAQ 知识库', mode: 'all', allowCreate: false },
+  appointment: { module: 'service_deal', view: 'appointments', label: '预约表 / 成交记录', mode: 'all', allowCreate: true },
+} as const;
+type WriteKind = keyof typeof WRITE_RULES;
+
 interface Row {
   id: string;
   date: string;
@@ -44,7 +66,7 @@ interface Row {
 @Controller('api/service-remote')
 @UseGuards(AuthGuard)
 export class ServiceRemoteController {
-  constructor(private readonly feishu: FeishuService) {}
+  constructor(private readonly feishu: FeishuService, private readonly audit: AuditService) {}
 
   private async binding(storeId?: string) {
     const sid = !storeId || storeId === 'all' ? '' : String(storeId);
@@ -90,6 +112,19 @@ export class ServiceRemoteController {
     const order = configured.length ? configured : names;
     const link = [...new Set([...pick(raw.link), ...(order.includes(cfg.fields.chatUrl) ? [cfg.fields.chatUrl] : [])])];
     return { order, visible: pick(raw.visible).filter((n) => order.includes(n)), link: link.filter((n) => order.includes(n)) };
+  }
+
+  /**
+   * 该视图允许编辑的列名（服务端字段白名单，前端隐藏按钮不算数）：
+   * queue 仅「接待状态」、replies 仅「是否入知识库」，kb/appointments 为该表全部可写列。
+   * 顺序跟随管理员配的列池，未配置的列补到末尾，保证弹窗字段顺序与页面一致。
+   */
+  private editableFields(view: ViewName, cfg: { fields: ServiceFields; columns: Record<string, any> }, types: Record<string, number>): string[] {
+    const writable = Object.keys(types).filter((n) => this.feishu.isWritableFieldType(types[n]) && Number(types[n]) !== 11);
+    if (view === 'queue') return writable.includes(cfg.fields.status) ? [cfg.fields.status] : [];
+    if (view === 'replies') return writable.includes(cfg.fields.kbFlag) ? [cfg.fields.kbFlag] : [];
+    const order = this.colConfig(view, cfg, types).order;
+    return [...order.filter((n) => writable.includes(n)), ...writable.filter((n) => !order.includes(n))];
   }
 
   /** 飞书单元格可能是富文本数组/多选数组/对象，统一成可显示的字符串。 */
@@ -237,6 +272,9 @@ export class ServiceRemoteController {
       ok: true, view: v, source: v === 'queue' ? 'replies' : VIEWS[v].key, tableId,
       rows: page, columns: Object.keys(effectiveTypes).map((name) => ({ name, type: effectiveTypes[name] })),
       config: colCfg, fields: cfg.fields,
+      // 编辑权限位与可编辑列由服务端下发，前端只负责按 app.can() 决定按钮显隐
+      editModule: EDIT_MODULE[v], editable: offline ? [] : this.editableFields(v, cfg, effectiveTypes),
+      canCreate: v === 'appointments' && !offline,
       total: filtered.length, cursor: c, limit: l, hasMore: c + page.length < filtered.length,
       range, offline,
     };
@@ -296,5 +334,67 @@ export class ServiceRemoteController {
       try { tables[k] = await this.tableId(binding, k as ViewName); } catch { tables[k] = ''; }
     }
     return { ok: true, tables, serviceFields: cfg.fields, serviceColumns: cfg.columns };
+  }
+
+  /**
+   * 阶段 2 写入：管理员按角色授予对应 EDIT 位后，用户可在本页直接改飞书表并保存。
+   * 权限位由各静态路由的 @RequirePerm 交给 RolesGuard 统一判定（超管放行、其余按位），
+   * 这里再按 editableFields() 做一次字段白名单裁剪，前端隐藏按钮不算数。
+   * 有 recordId = 整行覆盖式更新；无 recordId 仅 appointment 允许新增预约。
+   */
+  private async write(kind: WriteKind, req: Request, body: { storeId?: string; recordId?: string; fields?: Record<string, any> }) {
+    const rule = WRITE_RULES[kind];
+    const user = (req as any).authUser as AuthUser;
+    const { binding, sid } = await this.binding(body.storeId);
+    const cfg = this.config(binding);
+    const tableId = await this.tableId(binding, rule.view);
+    const types = await this.feishu.listFieldTypes(binding, tableId);
+    const allowed = this.editableFields(rule.view as ViewName, cfg, types);
+    if (!allowed.length) {
+      throw new BadRequestException(`「${rule.label}」没有可编辑字段：请管理员先在「系统设置 → 门店表格绑定」绑定子表并配置语义字段`);
+    }
+    if (!body.fields || typeof body.fields !== 'object' || Array.isArray(body.fields)) {
+      throw new BadRequestException('没有提交要保存的字段');
+    }
+    const { fields, skipped, cleared } = normalizeFeishuFields(this.feishu, body.fields, types, allowed);
+    if (!Object.keys(fields).length) {
+      throw new BadRequestException(`没有可写入的字段（可编辑列：${allowed.join('、')}；跳过：${skipped.join('、') || '无'}）`);
+    }
+    const recordId = String(body.recordId || '').trim();
+    if (recordId) await this.feishu.updateRecord(binding, tableId, recordId, fields, true);
+    else if (rule.allowCreate) await this.feishu.createRecord(binding, tableId, fields, true);
+    else throw new BadRequestException(`「${rule.label}」不支持新增记录`);
+    await this.audit.log(`${recordId ? '编辑' : '新增'}${rule.label}`, rule.module, {
+      userId: user.id, ip: req.ip, storeId: sid || null, targetId: recordId || undefined,
+    });
+    return { ok: true, source: 'feishu', updated: Object.keys(fields).length, skipped, cleared, recordId };
+  }
+
+  /** 待人工接待：只改「接待状态」一列。 */
+  @RequirePerm('service_status', PERM.EDIT)
+  @Post('write/status')
+  async writeStatus(@Req() req: Request, @Body() body: { storeId?: string; recordId?: string; fields?: Record<string, any> }) {
+    return this.write('status', req, body);
+  }
+
+  /** AI 回复记录：只改「是否入知识库」一列。 */
+  @RequirePerm('service_kbflag', PERM.EDIT)
+  @Post('write/kbflag')
+  async writeKbFlag(@Req() req: Request, @Body() body: { storeId?: string; recordId?: string; fields?: Record<string, any> }) {
+    return this.write('kbflag', req, body);
+  }
+
+  /** FAQ 知识库：编辑表内容（全部可写列）。 */
+  @RequirePerm('service_kb', PERM.EDIT)
+  @Post('write/kb')
+  async writeKb(@Req() req: Request, @Body() body: { storeId?: string; recordId?: string; fields?: Record<string, any> }) {
+    return this.write('kb', req, body);
+  }
+
+  /** 成交记录（预约表）：编辑所有字段 + 新增预约写入表格。 */
+  @RequirePerm('service_deal', PERM.EDIT)
+  @Post('write/appointment')
+  async writeAppointment(@Req() req: Request, @Body() body: { storeId?: string; recordId?: string; fields?: Record<string, any> }) {
+    return this.write('appointment', req, body);
   }
 }
