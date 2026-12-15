@@ -23,7 +23,7 @@
         <el-tab-pane label="知识库 FAQ" name="kb" />
         <el-tab-pane label="AI 回复记录" name="replies" />
         <el-tab-pane label="成交记录" name="deals" />
-        <el-tab-pane label="飞书推送配置" name="push" />
+        <el-tab-pane v-if="app.isSuper || DEMO" label="飞书推送配置" name="push" />
       </el-tabs>
 
       <template v-if="tab === 'push'">
@@ -31,60 +31,32 @@
           <div class="card-h">
             <h3>飞书推送配置</h3>
             <div style="display:flex;gap:8px;align-items:center">
-              <el-tag size="small" :type="pushCfg.mode === 'A' ? 'primary' : 'success'">模式 {{ pushCfg.mode === 'A' ? 'A · 表驱动' : 'B · 群卡片' }}</el-tag>
+              <el-tag size="small" type="primary">模式 A · 表驱动 + Webhook</el-tag>
               <el-button v-if="chatOpenUrl" size="small" @click="openChat">在飞书打开群 ↗</el-button>
             </div>
           </div>
           <div class="card-b">
-            <div class="mini-note" style="margin-bottom:10px">飞书不提供把真实群聊窗口嵌进第三方页面的能力，<b>加群链接也不是读群凭证</b>。模式 B 用<b>应用机器人 + 群 chat_id</b> 读取群里<b>机器人发的交互卡片</b>：本系统模板卡片会解析出待接待条目，其它机器人卡片显示标题与内容摘要；统一在<b>仿群聊的卡片窗口</b>里展示（上下滚动、滚到底自动加载、点开看完整内容与原始 JSON）。点右上角「在飞书打开群」一键跳回真实群。模式 A 由系统生成同款卡片经群机器人 Webhook 发送。保存 / 发送需「客服 · 飞书推送配置」E 位，查看需 V 位。</div>
+            <div class="mini-note" style="margin-bottom:10px">系统读取「待人工接待」队列（与页签同源），生成固定模板卡片，经<b>群机器人 Webhook</b> 推送到飞书群。本页含 Webhook 地址与加签密钥，<b>仅公司总管理员可见、可配置</b>，不按角色授权。群链接只用于「在飞书打开群」跳转，不是读群凭证。</div>
             <el-form label-position="top" style="max-width:640px">
-              <el-form-item label="推送模式">
-                <el-radio-group v-model="pushForm.mode" :disabled="!canPushEdit">
-                  <el-radio-button value="A">模式 A · 表驱动 + Webhook</el-radio-button>
-                  <el-radio-button value="B">模式 B · 群卡片窗口（只读）</el-radio-button>
-                </el-radio-group>
+              <el-form-item label="群机器人 Webhook 地址">
+                <el-input v-model="pushForm.webhookUrl" :disabled="!canPushEdit" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
               </el-form-item>
-              <template v-if="pushForm.mode === 'A'">
-                <el-form-item label="群机器人 Webhook 地址">
-                  <el-input v-model="pushForm.webhookUrl" :disabled="!canPushEdit" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
-                </el-form-item>
-                <el-form-item :label="`加签密钥（${pushCfg.hasSecret ? '已设置，留空沿用' : '未设置，可选'}）`">
-                  <el-input v-model="pushForm.webhookSecret" :disabled="!canPushEdit" type="password" show-password placeholder="群机器人「加签」里的密钥；没开加签留空" />
-                  <div v-if="pushCfg.hasSecret && canPushEdit" class="mini-note" style="margin-top:4px">
-                    <el-checkbox v-model="pushForm.clearSecret" size="small">清空已保存的加签密钥</el-checkbox>
-                  </div>
-                </el-form-item>
-                <el-form-item label="卡片最多展示条数（1~10）">
-                  <el-input-number v-model="pushForm.maxItems" :min="1" :max="10" :disabled="!canPushEdit" size="small" />
-                </el-form-item>
-              </template>
-              <template v-else>
-                <el-form-item label="客服接待群（应用机器人已在的群）">
-                  <div style="display:flex;gap:8px;width:100%">
-                    <el-select v-model="pushForm.chatId" filterable clearable :disabled="!canPushEdit" style="flex:1"
-                      placeholder="从机器人所在的群里选，选中自动填 chat_id" @change="onChatSelect">
-                      <el-option v-for="c in pushChats" :key="c.chatId" :label="c.name" :value="c.chatId">
-                        <span>{{ c.name }}</span>
-                        <span style="float:right;color:var(--ink3);font-size:11px">{{ c.chatId }}</span>
-                      </el-option>
-                    </el-select>
-                    <el-button size="small" :loading="pushChatsLoading" @click="loadPushChats(true)">拉取群列表</el-button>
-                  </div>
-                  <div class="mini-note" style="margin-top:4px">下拉来自应用机器人<b>已经在的群</b>（飞书没有把加群链接换成 chat_id 的接口）。没列出时：先在飞书群里把应用机器人加为成员，并给应用开通 <code>im:chat:readonly</code> / <code>im:message.group_msg</code>（敏感）/ <code>im:message:readonly</code> 后发布版本。</div>
-                  <div v-if="pushChatsError" class="mini-note" style="color:#B4472E;margin-top:4px">{{ pushChatsError }}</div>
-                </el-form-item>
-                <el-form-item label="chat_id（手填兜底）">
-                  <el-input v-model="pushForm.chatId" :disabled="!canPushEdit" placeholder="oc_…" />
-                </el-form-item>
-                <el-form-item label="群链接（点「在飞书打开群」时跳转）">
-                  <el-input v-model="pushForm.chatLink" :disabled="!canPushEdit" placeholder="https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=…" />
-                  <div class="mini-note" style="margin-top:4px">已预填你提供的加群链接。它<b>只用于跳转打开飞书群</b>，不能用来读群消息；读群靠上面的 chat_id + 应用机器人权限。只接受 applink.feishu.cn / open.feishu.cn 域名。</div>
-                </el-form-item>
-              </template>
+              <el-form-item :label="`加签密钥（${pushCfg.hasSecret ? '已设置，留空沿用' : '未设置，可选'}）`">
+                <el-input v-model="pushForm.webhookSecret" :disabled="!canPushEdit" type="password" show-password placeholder="群机器人「加签」里的密钥；没开加签留空" />
+                <div v-if="pushCfg.hasSecret && canPushEdit" class="mini-note" style="margin-top:4px">
+                  <el-checkbox v-model="pushForm.clearSecret" size="small">清空已保存的加签密钥</el-checkbox>
+                </div>
+              </el-form-item>
+              <el-form-item label="卡片最多展示条数（1~10）">
+                <el-input-number v-model="pushForm.maxItems" :min="1" :max="10" :disabled="!canPushEdit" size="small" />
+              </el-form-item>
+              <el-form-item label="群链接（可选，点「在飞书打开群」时跳转）">
+                <el-input v-model="pushForm.chatLink" :disabled="!canPushEdit" placeholder="https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=…" />
+                <div class="mini-note" style="margin-top:4px">已预填你提供的加群链接，<b>只用于跳转打开飞书群</b>；只接受 applink.feishu.cn / open.feishu.cn 官方域名。</div>
+              </el-form-item>
               <div v-if="canPushEdit">
                 <el-button size="small" type="primary" :loading="pushSaving" @click="savePush">保存配置</el-button>
               </div>
-              <div v-else class="mini-note" style="margin-top:4px">当前账号没有「客服 · 飞书推送配置」的 E 位，只能查看配置与预览；需要修改请让管理员在权限矩阵授权。</div>
             </el-form>
             <div v-if="pushError" class="mini-note" style="color:#B4472E;margin-top:8px">{{ pushError }}</div>
           </div>
@@ -92,80 +64,38 @@
 
         <div class="card" style="margin-top:14px">
           <div class="card-h">
-            <h3>群卡片窗口 · {{ pushGroup.chatName || '飞书客服接待群' }}</h3>
+            <h3>推送预览</h3>
             <div style="display:flex;gap:8px;align-items:center">
-              <el-tag size="small" type="info">{{ pushPreviewMode === 'A' ? '本地预览卡片' : '群内机器人卡片' }}</el-tag>
-              <span class="mini-note" style="margin:0">已加载 {{ pushMessages.length }} 张</span>
+              <el-tag size="small" type="info">本地预览 · 未发送</el-tag>
+              <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条待人工接待 · 卡片最多 {{ pushCfg.maxItems }} 条</span>
               <el-button size="small" :loading="pushLoading" @click="loadPreview(true)">刷新预览</el-button>
-              <el-button v-if="canPushEdit && pushCfg.mode === 'A'" size="small" type="primary" :loading="pushSending" @click="sendPush">发送卡片到群</el-button>
+              <el-button v-if="canPushEdit" size="small" type="primary" :loading="pushSending" @click="sendPush">发送卡片到群</el-button>
             </div>
           </div>
-          <div class="chat-window" @scroll="onChatScroll">
-            <div class="chat-tip">按时间倒序 · 往下滚动自动加载更早卡片 · 点开卡片看全部条目</div>
-            <div v-for="(m, mi) in pushMessages" :key="m.messageId + '-' + mi" class="chat-row">
-              <div class="chat-avatar" :class="{ local: m.local }">{{ m.local ? '台' : '机' }}</div>
-              <div class="chat-main">
-                <div class="chat-meta">
-                  <b>{{ m.sender }}</b><span>{{ m.time || '—' }}</span>
-                  <el-tag v-if="m.local" size="small" type="info">本地预览 · 未发送</el-tag>
-                </div>
-                <div class="chat-card" :class="['tpl-' + m.template, { foreign: m.foreign }]" @click="openCard(m)">
-                  <div class="cc-head">
-                    <span class="cc-title">{{ m.title }}</span>
-                    <span v-if="m.foreign" class="cc-count">群内卡片</span>
-                    <span v-else class="cc-count">{{ m.items.length }} 条</span>
-                  </div>
-                  <template v-if="m.items.length">
-                    <div v-for="(it, i) in m.items.slice(0, 3)" :key="i" class="cc-line">
-                      <b>{{ i + 1 }}. {{ it.customer || '未知客户' }}</b>
-                      <span class="cc-time">{{ it.time || '—' }}</span>
-                      <em class="cc-status">{{ it.status || '—' }}</em>
-                    </div>
-                    <div class="cc-summary">摘要：{{ firstSummary(m) }}</div>
-                    <div v-if="m.items.length > 3" class="cc-more">还有 {{ m.items.length - 3 }} 条 · 点击查看全部</div>
-                  </template>
-                  <div v-else-if="m.foreign" class="cc-summary">{{ m.previewText || '卡片内容请点击查看' }}</div>
-                  <div v-else class="cc-empty">当前没有待人工接待的记录。</div>
-                  <div class="cc-foot">{{ m.foreign ? '群内机器人卡片' : '鵲太醫 AI 运营工作台' }} · 点击查看完整卡片 ↗</div>
-                </div>
-              </div>
-            </div>
-            <div v-if="!pushMessages.length && !pushLoading" class="chat-empty">{{ pushError ? '预览读取失败，请检查上面的配置' : '群里暂时没有本系统推送的卡片' }}</div>
-            <div v-if="pushLoading" class="chat-empty">读取中…</div>
-            <div v-if="pushHasMore" class="chat-more">
-              <el-button size="small" :loading="pushLoading" @click="loadPreview(false)">加载更早卡片</el-button>
-            </div>
+          <div class="card-b" style="padding:0;overflow-x:auto">
+            <table class="sv-table">
+              <thead><tr><th>时间</th><th>客户</th><th>摘要</th><th>状态</th><th>来源</th></tr></thead>
+              <tbody>
+                <tr v-for="(it, i) in pushItems" :key="i">
+                  <td>{{ it.time || '—' }}</td>
+                  <td>{{ it.customer || '—' }}</td>
+                  <td><div class="wrap-text" :title="it.summary || ''">{{ it.summary || '—' }}</div></td>
+                  <td>{{ it.status || '—' }}</td>
+                  <td>{{ it.source || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="!pushItems.length && !pushLoading" style="padding:24px;text-align:center;color:var(--ink2)">{{ pushError ? '预览读取失败，请检查上面的配置' : '当前没有待人工接待的记录' }}</div>
+            <div v-if="pushLoading && !pushItems.length" style="padding:24px;text-align:center;color:var(--ink2)">读取中…</div>
           </div>
-        </div>
-
-        <el-drawer v-model="cardDrawer" :title="activeCard?.title || '卡片详情'" size="440px">
-          <div v-if="activeCard" class="drawer-body">
-            <div class="mini-note" style="margin-bottom:12px">
-              发送者：{{ activeCard.sender }} · {{ activeCard.time || '—' }}<br />
-              消息 ID：<code>{{ activeCard.messageId }}</code>{{ activeCard.local ? ' · 本地预览（尚未发到飞书群）' : '' }}
-            </div>
-            <div v-for="(it, i) in activeCard.items" :key="i" class="detail-item">
-              <div class="di-head"><b>{{ i + 1 }}. {{ it.customer || '未知客户' }}</b><span>{{ it.time || '—' }}</span></div>
-              <div class="di-row"><span>摘要</span>{{ it.summary || '—' }}</div>
-              <div class="di-row"><span>状态</span>{{ it.status || '—' }}</div>
-              <div class="di-row"><span>来源</span>{{ it.source || '—' }}</div>
-            </div>
-            <div v-if="activeCard.foreign" class="detail-item">
-              <div class="di-head"><b>群内机器人卡片</b><span>非本系统模板</span></div>
-              <div class="di-row"><span>内容</span>{{ activeCard.previewText || '（无可提取文本，请看下方原始 JSON）' }}</div>
-            </div>
-            <div v-else-if="!activeCard.items.length" class="mini-note">这张卡片没有待接待条目。</div>
-            <el-collapse style="margin-top:14px">
-              <el-collapse-item title="查看卡片原始数据（JSON）" name="raw">
-                <pre class="raw-json">{{ JSON.stringify(activeCard.card, null, 2) }}</pre>
+          <div style="padding:10px 16px;border-top:1px solid var(--line2)">
+            <el-collapse>
+              <el-collapse-item title="查看将要发送的卡片原始数据（JSON）" name="raw">
+                <pre class="raw-json">{{ JSON.stringify(pushCard, null, 2) }}</pre>
               </el-collapse-item>
             </el-collapse>
-            <div style="margin-top:14px;display:flex;gap:8px">
-              <el-button v-if="chatOpenUrl" size="small" @click="openChat">在飞书打开群 ↗</el-button>
-              <el-button size="small" @click="cardDrawer = false">关闭</el-button>
-            </div>
           </div>
-        </el-drawer>
+        </div>
       </template>
 
       <template v-else>
@@ -250,7 +180,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
-import { api } from '../api';
+import { api, DEMO } from '../api';
 import { useAppStore } from '../stores/app';
 import { formatYuan } from '../composables';
 
@@ -417,34 +347,28 @@ async function loadKpis() {
 function reload() { loadView(true); loadKpis(); }
 function onPeriodChange() { if (tab.value === 'deals') reload(); }
 
-/* ---------- 飞书推送配置（阶段 3）：模式 A 表驱动 / 模式 B 群机器人卡片窗口 ---------- */
+/* ---------- 飞书推送（仅模式 A · 表驱动；配置页仅公司总管理员可见） ---------- */
 /** 用户提供的加群邀请链接：只用于「在飞书打开群」跳转，不是读群凭证（link_token 换不出 chat_id）。 */
 const DEFAULT_CHAT_LINK = 'https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=1c3qde63-39df-4e15-88cd-be359417e20f';
 const CHAT_LINK_RE = /^https:\/\/(applink\.feishu\.cn|open\.feishu\.cn)\//i;
-const pushCfg = ref<any>({ mode: 'A', webhookUrl: '', hasSecret: false, chatId: '', chatName: '', chatLink: DEFAULT_CHAT_LINK, maxItems: 5 });
-const pushForm = ref<any>({ mode: 'A', webhookUrl: '', webhookSecret: '', clearSecret: false, chatId: '', chatName: '', chatLink: DEFAULT_CHAT_LINK, maxItems: 5 });
-const pushMessages = ref<any[]>([]); const pushHasMore = ref(false); const pushCursor = ref('');
-const pushGroup = ref<any>({ chatId: '', chatName: '飞书客服接待群', chatLink: '', botName: '应用机器人' });
-const pushChats = ref<any[]>([]); const pushChatsLoading = ref(false); const pushChatsError = ref('');
+const pushCfg = ref<any>({ webhookUrl: '', hasSecret: false, chatLink: DEFAULT_CHAT_LINK, maxItems: 5 });
+const pushForm = ref<any>({ webhookUrl: '', webhookSecret: '', clearSecret: false, chatLink: DEFAULT_CHAT_LINK, maxItems: 5 });
+const pushItems = ref<any[]>([]); const pushTotal = ref(0); const pushCard = ref<any>(null);
 const pushLoading = ref(false); const pushSaving = ref(false); const pushSending = ref(false); const pushError = ref('');
-const pushPreviewMode = ref<'A' | 'B'>('A');
-const cardDrawer = ref(false); const activeCard = ref<any>(null);
-const canPushEdit = computed(() => app.can('service_push', 2));
+/** 页签已按超管隐藏；DEMO 本地预览放行，服务端另有 SuperOnlyGuard 兜底。 */
+const canPushEdit = computed(() => app.isSuper || DEMO);
 const chatOpenUrl = computed(() => {
   const s = String(pushForm.value.chatLink || pushCfg.value.chatLink || '').trim();
   return CHAT_LINK_RE.test(s) ? s : '';
 });
-let scrollLock = false;
 
 function fillPushConfig(c: any) {
   pushCfg.value = {
-    mode: c?.mode === 'B' ? 'B' : 'A', webhookUrl: c?.webhookUrl || '',
-    hasSecret: !!c?.hasSecret, chatId: c?.chatId || '', chatName: c?.chatName || '',
+    webhookUrl: c?.webhookUrl || '', hasSecret: !!c?.hasSecret,
     chatLink: c?.chatLink || DEFAULT_CHAT_LINK, maxItems: Number(c?.maxItems) || 5,
   };
   pushForm.value = {
-    mode: pushCfg.value.mode, webhookUrl: pushCfg.value.webhookUrl, webhookSecret: '',
-    clearSecret: false, chatId: pushCfg.value.chatId, chatName: pushCfg.value.chatName,
+    webhookUrl: pushCfg.value.webhookUrl, webhookSecret: '', clearSecret: false,
     chatLink: pushCfg.value.chatLink, maxItems: pushCfg.value.maxItems,
   };
 }
@@ -455,46 +379,15 @@ async function loadPushConfig() {
     fillPushConfig(d?.config || {});
   } catch (e: any) { pushError.value = e?.message || '读取推送配置失败'; }
 }
-/** 应用机器人所在群：下拉选群自动填 chat_id / 群名，不用手抄。 */
-async function loadPushChats(force = false) {
-  if (pushChatsLoading.value || (pushChats.value.length && !force)) return;
-  pushChatsLoading.value = true; pushChatsError.value = '';
-  try {
-    const d: any = await api.servicePushChats();
-    pushChats.value = Array.isArray(d?.chats) ? d.chats : [];
-    if (d?.botName) pushGroup.value.botName = d.botName;
-    if (d?.ok === false) pushChatsError.value = d?.error || '读取群列表失败';
-    else if (!pushChats.value.length) pushChatsError.value = '机器人还没有加入任何群：请先在飞书群里把应用机器人加为成员，并确认 im:chat:readonly 权限已开通并发布版本。';
-  } catch (e: any) { pushChatsError.value = e?.message || '读取群列表失败'; }
-  finally { pushChatsLoading.value = false; }
-}
-function onChatSelect(id: string) {
-  const hit = pushChats.value.find((c) => c.chatId === id);
-  if (!hit) return;
-  pushForm.value.chatName = hit.name;
-  // 群列表自带的分享链接只在用户没填群链接时补上，避免覆盖用户提供的加群链接
-  if (!pushForm.value.chatLink && hit.shareLink && CHAT_LINK_RE.test(hit.shareLink)) pushForm.value.chatLink = hit.shareLink;
-}
 function openChat() {
   if (chatOpenUrl.value) window.open(chatOpenUrl.value, '_blank', 'noopener,noreferrer');
-}
-function openCard(m: any) { activeCard.value = m; cardDrawer.value = true; }
-function firstSummary(m: any): string { return m?.items?.[0]?.summary || '—'; }
-/** 滚到底自动加载更早的卡片（模仿群聊里往上翻消息的手感）。 */
-function onChatScroll(e: Event) {
-  const el = e.target as HTMLElement;
-  if (!el || !pushHasMore.value || pushLoading.value || scrollLock) return;
-  if (el.scrollTop + el.clientHeight < el.scrollHeight - 48) return;
-  scrollLock = true;
-  loadPreview(false).finally(() => { setTimeout(() => { scrollLock = false; }, 300); });
 }
 async function savePush() {
   pushSaving.value = true; pushError.value = '';
   try {
     const d: any = await api.servicePushSave({
-      mode: pushForm.value.mode, webhookUrl: pushForm.value.webhookUrl, webhookSecret: pushForm.value.webhookSecret,
-      clearSecret: !!pushForm.value.clearSecret, chatId: pushForm.value.chatId,
-      chatName: pushForm.value.chatName, chatLink: pushForm.value.chatLink, maxItems: pushForm.value.maxItems,
+      webhookUrl: pushForm.value.webhookUrl, webhookSecret: pushForm.value.webhookSecret,
+      clearSecret: !!pushForm.value.clearSecret, chatLink: pushForm.value.chatLink, maxItems: pushForm.value.maxItems,
     });
     fillPushConfig(d?.config || {});
     ElMessage.success('推送配置已保存');
@@ -502,42 +395,30 @@ async function savePush() {
   } catch (e: any) { pushError.value = e?.message || '保存失败'; ElMessage.error(pushError.value); }
   finally { pushSaving.value = false; }
 }
-async function loadPreview(reset = true) {
-  if (reset) { pushMessages.value = []; pushCursor.value = ''; pushHasMore.value = false; pushError.value = ''; }
-  pushLoading.value = true;
+async function loadPreview(_reset = true) {
+  pushError.value = ''; pushLoading.value = true;
   try {
-    const d: any = await api.servicePushPreview({
-      storeId: storeId.value, mode: pushForm.value.mode, cursor: pushCursor.value || undefined, limit: 20,
-    });
-    pushPreviewMode.value = d?.mode === 'B' ? 'B' : 'A';
-    // 兼容旧版只回 items 的响应：包成一张卡片，不至于页面空白
-    const list: any[] = Array.isArray(d?.messages) ? d.messages
-      : (Array.isArray(d?.items) && d.items.length ? [{
-          messageId: 'legacy', title: 'AI 客服待接待提醒', template: 'blue', time: '',
-          sender: '应用机器人', senderType: 'app', items: d.items, card: null,
-        }] : []);
-    pushMessages.value = reset ? list : [...pushMessages.value, ...list];
-    pushHasMore.value = !!d?.hasMore;
-    pushCursor.value = String(d?.nextCursor || '');
-    if (d?.group) pushGroup.value = d.group;
+    const d: any = await api.servicePushPreview({ storeId: storeId.value });
+    pushItems.value = Array.isArray(d?.items) ? d.items : [];
+    pushTotal.value = Number(d?.total ?? pushItems.value.length);
+    pushCard.value = d?.card ?? null;
   } catch (e: any) {
     pushError.value = e?.message || '预览读取失败';
-    if (reset) { pushMessages.value = []; pushHasMore.value = false; }
+    pushItems.value = []; pushCard.value = null;
   } finally { pushLoading.value = false; }
 }
 async function sendPush() {
   pushSending.value = true; pushError.value = '';
   try {
-    const d: any = await api.servicePushSend({ storeId: storeId.value, mode: 'A' });
-    ElMessage.success(`已推送卡片到飞书群（${Number(d?.sent || 0)} 条待接待）；切到模式 B 可在卡片窗口里看到它`);
+    const d: any = await api.servicePushSend({ storeId: storeId.value });
+    ElMessage.success(`已推送卡片到飞书群（${Number(d?.sent || 0)} 条待接待）`);
     loadPreview(true);
   } catch (e: any) { pushError.value = e?.message || '发送失败'; ElMessage.error(pushError.value); }
   finally { pushSending.value = false; }
 }
-watch(() => pushForm.value.mode, (m, old) => { if (old && tab.value === 'push') loadPreview(true); });
 
 watch(tab, () => {
-  if (tab.value === 'push') { loadPushConfig(); loadPushChats(); loadPreview(true); return; }
+  if (tab.value === 'push') { loadPushConfig(); loadPreview(true); return; }
   // 切页签先清掉上一页签的编辑权限与字段，避免按钮短暂串台
   editModule.value = ''; editable.value = []; canCreate.value = false;
   applyDefaultCols(); loadView(true);
@@ -552,36 +433,5 @@ onMounted(reload);
 .sv-table .wrap-text { max-width:clamp(140px,18vw,240px); display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4; overflow:hidden; white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; }
 .sv-link { display:inline-block; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--green); text-decoration:underline; }
 
-/* 仿飞书群聊的卡片窗口：一条消息 = 一张卡片，可上下滚、点开看详情 */
-.chat-window { height:clamp(360px,56vh,600px); overflow-y:auto; padding:14px 18px 18px; background:#F4F6F8; border-top:1px solid var(--line2); }
-.chat-tip { text-align:center; font-size:12px; color:var(--ink3); padding:2px 0 14px; }
-.chat-row { display:flex; gap:10px; margin-bottom:18px; align-items:flex-start; }
-.chat-avatar { flex:none; width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:600; color:#fff; background:linear-gradient(135deg,#3B7DE0,#2456B8); box-shadow:0 1px 3px rgba(0,0,0,.12); }
-.chat-avatar.local { background:linear-gradient(135deg,#4FA88A,#2E7D63); }
-.chat-main { min-width:0; max-width:min(560px,86%); }
-.chat-meta { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--ink3); margin:0 0 5px 2px; }
-.chat-meta b { font-size:12px; color:var(--ink2); font-weight:600; }
-.chat-card { background:#fff; border:1px solid #E4E8EE; border-radius:10px; overflow:hidden; box-shadow:0 2px 8px rgba(28,40,64,.06); cursor:pointer; transition:transform .15s ease, box-shadow .15s ease; }
-.chat-card:hover { transform:translateY(-1px); box-shadow:0 6px 18px rgba(28,40,64,.12); }
-.cc-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 14px; color:#fff; font-weight:600; font-size:14px; background:linear-gradient(90deg,#3370D0,#2C5FB4); }
-.chat-card.tpl-green .cc-head { background:linear-gradient(90deg,#3E9E7E,#2E7D63); }
-.chat-card.foreign .cc-head { background:linear-gradient(90deg,#7A8699,#5C687A); }
-.cc-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.cc-count { flex:none; font-size:12px; background:rgba(255,255,255,.22); padding:2px 9px; border-radius:10px; }
-.cc-line { display:flex; gap:8px; align-items:center; padding:8px 14px; border-bottom:1px solid #F0F2F5; font-size:13px; }
-.cc-line b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
-.cc-time { flex:none; font-size:12px; color:var(--ink3); }
-.cc-status { flex:none; font-style:normal; font-size:12px; color:#B4472E; background:#FDF1EC; padding:2px 8px; border-radius:10px; }
-.cc-summary { padding:9px 14px; font-size:12px; color:var(--ink2); white-space:pre-wrap; word-break:break-word; }
-.cc-more, .cc-empty { padding:8px 14px; font-size:12px; color:var(--ink3); }
-.cc-foot { padding:9px 14px; font-size:11px; color:var(--ink3); border-top:1px solid #EEF1F4; background:#FAFBFC; }
-.chat-empty { text-align:center; padding:30px 0; font-size:13px; color:var(--ink3); }
-.chat-more { text-align:center; padding:8px 0 4px; }
-.drawer-body { padding:0 4px 20px; }
-.detail-item { border:1px solid var(--line2); border-radius:8px; padding:10px 12px; margin-bottom:10px; }
-.di-head { display:flex; justify-content:space-between; gap:8px; font-size:13px; margin-bottom:6px; }
-.di-head span { font-size:12px; color:var(--ink3); }
-.di-row { display:flex; gap:10px; font-size:12px; color:var(--ink2); padding:3px 0; word-break:break-word; }
-.di-row span { flex:none; width:36px; color:var(--ink3); }
 .raw-json { max-height:280px; overflow:auto; background:#F6F8FA; border:1px solid var(--line2); border-radius:6px; padding:10px; font-size:11px; line-height:1.5; white-space:pre-wrap; word-break:break-all; }
 </style>

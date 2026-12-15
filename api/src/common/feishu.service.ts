@@ -462,87 +462,8 @@ export class FeishuService {
     return this.resolveTable(binding, 'store', '门店档案', ['门店档案', '门店资料', '门店信息']);
   }
 
-  /* ---------- IM / 群消息 / 机器人卡片（AI 客服接待 · 飞书推送配置） ---------- */
-
   /**
-   * 通用开放平台请求（非多维表格路径：IM、群消息、机器人信息等）。
-   * 自动带 tenant_access_token；错误码带上权限排查提示。
-   */
-  async openApi(binding: any, path: string, init: RequestInit = {}): Promise<any> {
-    const token = await this.tenantToken(binding);
-    const res = await fetch(`https://open.feishu.cn/open-apis/${path}`, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        ...((init.headers as any) || {}),
-      },
-      signal: AbortSignal.timeout(20000),
-    } as any);
-    const data: any = await res.json().catch(() => ({}));
-    if (data?.code !== 0) {
-      const code = data?.code ?? res.status;
-      let hint = data?.msg || '未知错误';
-      if ([99991672, 99991679].includes(Number(code))) hint += '（请检查应用是否已开通对应权限并发布版本）';
-      if (Number(code) === 230002) hint += '（应用机器人不在该群内，请先把机器人拉进群）';
-      throw new BadRequestException(`飞书接口失败(${code})：${hint}`);
-    }
-    return data.data || {};
-  }
-
-  /** 当前应用机器人的基本信息（拿 open_id 用来判断群里哪条消息是它发的）。 */
-  async botInfo(binding: any): Promise<{ openId: string; name: string }> {
-    const d = await this.openApi(binding, 'bot/v3/info');
-    const bot = d?.bot || d || {};
-    return { openId: String(bot.open_id || ''), name: String(bot.app_name || '') };
-  }
-
-  /**
-   * 列出应用机器人所在的群，用于后台下拉选「客服接待群」，免去手抄 chat_id。
-   * 需要 im:chat:readonly 且机器人已被拉进群；最多翻 5 页（500 个群足够）。
-   * 注意：加群用的 applink / link_token 不是 API 凭证，飞书没有把 link_token 换成 chat_id 的接口，
-   * 所以只能列出机器人已在的群，由管理员点选。
-   */
-  async listChats(binding: any, opts: { pageSize?: number; maxPages?: number } = {}): Promise<any[]> {
-    const size = Math.max(1, Math.min(100, Number(opts.pageSize) || 100));
-    const maxPages = Math.max(1, Math.min(10, Number(opts.maxPages) || 5));
-    const out: any[] = [];
-    let token = '';
-    for (let i = 0; i < maxPages; i++) {
-      const q = new URLSearchParams({ page_size: String(size) });
-      if (token) q.set('page_token', token);
-      const d = await this.openApi(binding, `im/v1/chats?${q.toString()}`);
-      out.push(...(Array.isArray(d.items) ? d.items : []));
-      token = String(d.page_token || '');
-      if (!d.has_more || !token) break;
-    }
-    return out;
-  }
-
-  /**
-   * 读取群历史消息（倒序）。需要应用机器人仍在群内，并开通
-   * im:message / im:message:readonly / im:message.group_msg（敏感）/ im:chat:readonly。
-   * 自定义机器人 webhook 只能发不能读，做不了这件事。
-   */
-  async listChatMessages(
-    binding: any, chatId: string, opts: { pageSize?: number; pageToken?: string } = {},
-  ): Promise<{ items: any[]; hasMore: boolean; pageToken: string }> {
-    const size = Math.max(1, Math.min(50, Number(opts.pageSize) || 20));
-    const q = new URLSearchParams({
-      container_id_type: 'chat', container_id: String(chatId || '').trim(),
-      sort_type: 'ByCreateTimeDesc', page_size: String(size),
-    });
-    if (opts.pageToken) q.set('page_token', String(opts.pageToken));
-    const d = await this.openApi(binding, `im/v1/messages?${q.toString()}`);
-    return {
-      items: Array.isArray(d.items) ? d.items : [],
-      hasMore: !!d.has_more,
-      pageToken: String(d.page_token || ''),
-    };
-  }
-
-  /**
-   * 自定义群机器人 webhook 发送交互卡片（模式 A）。
+   * 自定义群机器人 webhook 发送交互卡片（AI 客服接待 · 飞书推送）。
    * 只允许飞书官方 webhook 域名，避免被当成任意 URL 请求（SSRF）。
    * 开启「加签」时带 timestamp + sign（HMAC-SHA256，key=timestamp+"\n"+secret，内容为空）。
    */

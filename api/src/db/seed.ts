@@ -21,8 +21,9 @@ export async function runSeed(): Promise<void> {
   const tenantId = tenant.id;
 
   const roleDefs: Array<[string, string, Record<string, number>]> = [
-    // price = 项目价目表全字段编辑；service_* = AI 客服接待管理 5 个字段级授权位。
+    // price = 项目价目表全字段编辑；service_* = AI 客服接待管理 4 个字段级授权位。
     // 以上均为超管默认拥有，其它角色默认 0，需超管在权限矩阵勾 E 位授权。
+    // service_push 保留旧键仅兼容老库；飞书推送配置自 v2.8.58 起改由 SuperOnlyGuard 超管专属。
     ['super_admin', '公司总管理员', { overview: 4, store: 4, reconcile: 4, ads: 4, service: 4, social: 4, price: 4, system: 4,
       service_status: 4, service_kb: 4, service_kbflag: 4, service_deal: 4, service_push: 4 }],
     ['store_manager', '分店店长', { overview: 3, store: 3, reconcile: 3, ads: 1, service: 3, social: 3, system: 0 }],

@@ -25,7 +25,7 @@
         <div class="mini-note" style="padding:10px 12px">
           <div>「自媒体 / Skill 安装」的 <b>E 编辑</b> 位同时控制：生成素材、安装/修改/卸载<b>自己</b>的 Skill。只有<b>公司总管理员</b>能设定全局默认 Skill 与增删改全局 Skill；没开 E 位的角色只能查看 Skill 列表。归属校验在服务端二次执行，不依赖界面隐藏按钮。</div>
           <div style="margin-top:6px">「项目价目表编辑」的 <b>E 编辑</b> 位控制门店档案里项目价目表的<b>新增 / 编辑 / 删除</b>，编辑弹窗会列出飞书表里的全部可写字段。<b>公司总管理员默认拥有</b>，店长 / 员工 / 只读审计默认关闭，需要总管理员在这一行勾选 E 位授权；服务端对写入与删除接口同样校验，不依赖界面隐藏按钮。</div>
-          <div style="margin-top:6px">「客服 · …」五行的 <b>E 编辑</b> 位按角色控制 AI 客服接待管理各页签的写入：待人工接待、FAQ 知识库、AI回复记录、预约表（成交记录）编辑与新增、飞书推送配置。<b>公司总管理员默认拥有</b>，其它角色需总管理员逐行勾 E 位授权。<b>具体能改哪些列由管理员在「门店表格绑定 → AI 客服接待 · 列顺序与可选列」勾「可编辑」决定</b>，两处都通过才可写，服务端仍按字段白名单二次校验。授权后该角色用户需重新登录（或刷新 access 令牌）才生效。</div>
+          <div style="margin-top:6px">「客服 · …」四行的 <b>E 编辑</b> 位按角色控制 AI 客服接待管理各页签的写入：待人工接待、FAQ 知识库、AI回复记录、预约表（成交记录）编辑与新增。<b>公司总管理员默认拥有</b>，其它角色需总管理员逐行勾 E 位授权。<b>具体能改哪些列由管理员在「门店表格绑定 → AI 客服接待 · 列顺序与可选列」勾「可编辑」决定</b>，两处都通过才可写，服务端仍按字段白名单二次校验。授权后该角色用户需重新登录（或刷新 access 令牌）才生效。<b>「飞书推送配置」不在此授权</b>：它含 Webhook 地址与加签密钥，v2.8.58 起改为<b>公司总管理员专属</b>，其它角色连页签都看不到。</div>
         </div>
       </div></div></el-tab-pane>
       <!-- 门店管理 -->
@@ -84,7 +84,8 @@ const moduleDefs = [
   { key: 'service', label: 'AI 客服' }, { key: 'social', label: '自媒体 / Skill 安装' }, { key: 'price', label: '项目价目表编辑' }, { key: 'system', label: '系统设置' },
   { key: 'service_status', label: '客服 · 待人工接待编辑' }, { key: 'service_kb', label: '客服 · FAQ 知识库编辑' },
   { key: 'service_kbflag', label: '客服 · AI回复记录编辑' }, { key: 'service_deal', label: '客服 · 预约表（成交记录）编辑与新增' },
-  { key: 'service_push', label: '客服 · 飞书推送配置' },
+  // service_push 不再出现在矩阵：飞书推送配置自 v2.8.58 起由 SuperOnlyGuard 收口为超管专属，
+  // 勾了也不生效，反而误导。后端 MODULES/seed/migrate 里的旧键保留只为兼容老库权限 JSON。
 ];
 const permDefs = [
   { bit: 1, label: 'V' }, { bit: 2, label: 'E' }, { bit: 4, label: 'A' }, { bit: 8, label: 'X' },
