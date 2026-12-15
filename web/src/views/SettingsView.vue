@@ -120,6 +120,33 @@
         </div>
       </el-tab-pane>
 
+      <!-- AI 客服接待：默认读取最新条数 -->
+      <el-tab-pane label="客服读取条数" name="serviceview">
+        <div class="panel narrow">
+          <h3>AI 客服接待 · 默认读取最新条数</h3>
+          <p class="hint">「待人工接待 / 知识库 FAQ / AI 回复记录 / 成交记录 / 飞书推送配置」五个页签，都按<b>最新新增在前</b>只读取这里设定的条数。选少一点，传输与渲染的数据少、加载更快；需要更多时点页内「查看更多」继续加载。全端统一生效，<b>仅公司总管理员可修改</b>。</p>
+          <el-form label-position="top" class="brand-form">
+            <el-form-item label="默认读取条数（三个可选项）">
+              <el-radio-group v-model="serviceViewCfg.defaultLimit">
+                <el-radio-button v-for="n in [20, 50, 100]" :key="n" :value="n">{{ n }} 条</el-radio-button>
+              </el-radio-group>
+              <div class="mini-note" style="margin-top:6px">推荐 20 条：表格秒开；选 50 / 100 条适合一次性看更多记录，但首次加载会稍慢。</div>
+            </el-form-item>
+            <el-button type="primary" size="small" :loading="serviceViewSaving" @click="saveServiceView">保存</el-button>
+            <span v-if="serviceViewError" class="mini-note" style="color:#B4472E;margin-left:10px">{{ serviceViewError }}</span>
+          </el-form>
+          <div class="help-box">
+            <b>怎么生效</b>
+            <ol>
+              <li>选一个条数并保存，只存一个数字在系统库里；业务数据仍留在飞书，不落 MySQL。</li>
+              <li>之后四个数据页签与飞书推送配置的预览，都按这个条数读取<b>最新 N 条</b>；刷新页面或切页签即按新条数取数，不用重新部署。</li>
+              <li>「查看更多」每次再按同一条数往后加载，直到全部加载完；飞书推送配置里的「卡片最多展示条数」是发到群里的卡片条数（1~10），与本设置互不冲突。</li>
+              <li>为加快加载，服务端对同一张飞书表的读取做了 20 秒短缓存（保存编辑后立即失效）；飞书表在外部被改动时，最多延迟 20 秒可见。</li>
+            </ol>
+          </div>
+        </div>
+      </el-tab-pane>
+
       <!-- 品牌 -->
       <el-tab-pane label="平台品牌" name="brand">
         <div class="panel narrow">
@@ -459,7 +486,11 @@ async function load() {
 }
 onMounted(load);
 /* 知识库配置单独加载：升级中间态（新前端 + 旧后端）接口 404 不影响其它设置页内容 */
-onMounted(() => { api.aiKnowledgeConfig().then(fillKbConfig).catch(() => {}); api.aiMediaConfig().then(fillAiMediaConfig).catch(() => {}); });
+onMounted(() => {
+  api.aiKnowledgeConfig().then(fillKbConfig).catch(() => {});
+  api.aiMediaConfig().then(fillAiMediaConfig).catch(() => {});
+  api.serviceViewConfig().then(fillServiceViewConfig).catch(() => {});
+});
 
 /* AI 助手 / 自媒体 AI 统一知识库：管理员选门店 + 多选门店飞书子表，存系统库配置。 */
 const kbForm = reactive<any>({ storeId: '', tableIds: [] });
@@ -510,6 +541,23 @@ async function saveAiMedia() {
     ElMessage.success(mediaCfg.watermarkFree ? '已要求上游无水印生成，AI 助手与自媒体 AI 立即生效' : '已改为跟随上游默认水印设置');
   } catch (e: any) { mediaError.value = e?.message || '保存失败'; ElMessage.error(mediaError.value); }
   finally { mediaSaving.value = false; }
+}
+
+/* AI 客服接待：五个页签默认读取「最新 N 条」，管理员三选一（20/50/100），默认 20。 */
+const serviceViewCfg = reactive<any>({ defaultLimit: 20 });
+const serviceViewSaving = ref(false); const serviceViewError = ref('');
+function fillServiceViewConfig(d: any) {
+  const n = Number(d?.config?.defaultLimit);
+  serviceViewCfg.defaultLimit = [20, 50, 100].includes(n) ? n : 20;
+}
+async function saveServiceView() {
+  serviceViewSaving.value = true; serviceViewError.value = '';
+  try {
+    const d: any = await api.saveServiceViewConfig({ defaultLimit: Number(serviceViewCfg.defaultLimit) });
+    fillServiceViewConfig(d);
+    ElMessage.success(`客服各页签已改为默认读取最新 ${serviceViewCfg.defaultLimit} 条，刷新页面即生效`);
+  } catch (e: any) { serviceViewError.value = e?.message || '保存失败'; ElMessage.error(serviceViewError.value); }
+  finally { serviceViewSaving.value = false; }
 }
 
 /* Meta 投流配置 */

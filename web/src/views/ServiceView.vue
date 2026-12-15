@@ -73,7 +73,7 @@
             <h3>群卡片窗口 · {{ pushGroup.chatName || '飞书客服接待群' }}</h3>
             <div style="display:flex;gap:8px;align-items:center">
               <el-tag size="small" type="info">本地预览卡片 · 未发送</el-tag>
-              <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条待人工接待 · 卡片最多 {{ pushCfg.maxItems }} 条 · {{ pushLinkField || 'WA Chat URL' }}（{{ pushLinkCount }} 条有链接）</span>
+              <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条待人工接待 · 预览读取最新 {{ pushPreviewLimit }} 条 · 卡片最多 {{ pushCfg.maxItems }} 条 · {{ pushLinkField || 'WA Chat URL' }}（{{ pushLinkCount }} 条有链接）</span>
               <el-button size="small" :loading="pushLoading" @click="loadPreview(true)">刷新预览</el-button>
               <el-button v-if="canPushEdit" size="small" type="primary" :loading="pushSending" @click="sendPush">发送卡片到群</el-button>
             </div>
@@ -181,7 +181,7 @@
             <div v-if="loading && !rows.length" style="padding:24px;text-align:center;color:var(--ink2)">读取飞书数据中…</div>
           </div>
           <div style="padding:12px 16px;border-top:1px solid var(--line2);display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--ink2)">
-            <span>按业务日期倒序 · 每次加载 20 条</span>
+            <span>按业务日期倒序 · 每次默认读取最新 {{ pageLimit }} 条（管理员可在系统设置里改）</span>
             <el-button v-if="hasMore" size="small" :loading="loading" @click="loadMore">查看更多（剩余 {{ total - rows.length }} 条）</el-button>
             <span v-else-if="rows.length">已全部加载</span>
           </div>
@@ -241,6 +241,8 @@ const storeId = computed(() => app.currentStore && app.currentStore !== 'all' ? 
 
 const rows = ref<any[]>([]);
 const total = ref(0); const cursor = ref(0); const hasMore = ref(false);
+/** 每次读取的最新条数由管理员在「系统设置 → 客服读取条数」统一配置，后端下发，前端不写死。 */
+const pageLimit = ref(20);
 const columns = ref<{ name: string; type: number; options: string[] }[]>([]);
 const config = ref<{ order: string[]; visible: string[]; link: string[] }>({ order: [], visible: [], link: [] });
 const semantic = ref<any>({});
@@ -368,10 +370,12 @@ async function loadView(reset = true) {
   if (reset) { rows.value = []; cursor.value = 0; hasMore.value = false; errorMsg.value = ''; }
   loading.value = true;
   try {
-    const d: any = await api.serviceView(VIEW_OF[tab.value], { ...periodParams(), cursor: cursor.value, limit: 20 });
+    // 不传 limit：由后端读管理员配的默认条数（20/50/100），五个页签统一
+    const d: any = await api.serviceView(VIEW_OF[tab.value], { ...periodParams(), cursor: cursor.value });
     rows.value = reset ? (d?.rows || []) : [...rows.value, ...(d?.rows || [])];
     total.value = Number(d?.total || 0);
     hasMore.value = !!d?.hasMore;
+    pageLimit.value = Number(d?.limit) || 20;
     cursor.value = rows.value.length;
     columns.value = d?.columns || [];
     config.value = d?.config || { order: [], visible: [], link: [] };
@@ -406,7 +410,7 @@ const pushItems = ref<any[]>([]); const pushTotal = ref(0); const pushCard = ref
 const pushMessages = ref<any[]>([]);
 const pushGroup = ref<any>({ chatName: '飞书客服接待群', chatLink: '' });
 const cardDrawer = ref(false); const activeCard = ref<any>(null);
-const pushLinkField = ref(''); const pushLinkCount = ref(0);
+const pushLinkField = ref(''); const pushLinkCount = ref(0); const pushPreviewLimit = ref(20);
 const pushLoading = ref(false); const pushSaving = ref(false); const pushSending = ref(false); const pushError = ref('');
 /** 页签已按超管隐藏；DEMO 本地预览放行，服务端另有 SuperOnlyGuard 兜底。 */
 const canPushEdit = computed(() => app.isSuper || DEMO);
@@ -473,6 +477,7 @@ async function loadPreview(_reset = true) {
     pushGroup.value = d?.group || { chatName: '飞书客服接待群', chatLink: '' };
     pushLinkField.value = String(d?.linkField || '');
     pushLinkCount.value = Number(d?.linkCount || 0);
+    pushPreviewLimit.value = Number(d?.limit) || pushItems.value.length || 20;
   } catch (e: any) {
     pushError.value = e?.message || '预览读取失败';
     pushItems.value = []; pushMessages.value = []; pushCard.value = null;

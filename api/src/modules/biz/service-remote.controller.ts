@@ -72,6 +72,16 @@ interface Row {
   payload: { fields: { label: string; value: string }[]; date: string };
 }
 
+/** readRows 的返回结构；缓存命中与实时读取返回同一形状，避免下游推断退化成 any。 */
+interface ReadResult {
+  rows: Row[];
+  types: Record<string, number>;
+  meta: Record<string, { type: number; options: string[] }>;
+  tableId: string;
+  offline: boolean;
+  cfg: { fields: ServiceFields; columns: Record<string, any> };
+}
+
 /**
  * 飞书推送（只保留模式 A · 表驱动）：读「待人工接待」队列 → 固定模板卡片 →
  * 群机器人 Webhook 发送。模式 B（应用机器人读群历史卡片）已下线：读群需应用机器人
@@ -331,9 +341,23 @@ export class ServiceRemoteController {
     try { return (JSON.parse(rows[0]?.snapshotJson || '{}').rows || []) as Row[]; } catch { return null; }
   }
 
+  /**
+   * 短时内存缓存（20 秒）：同一次进页面里 view + 四个 KPI 会重复读同几张飞书表，
+   * 缓存后每表只拉一次，切页签直接命中，明显加快加载；写入成功后立即失效，
+   * 飞书表在外部改动最多延迟 20 秒可见（点「刷新」不受影响，缓存命中期很短）。
+   * key 含 binding.id + tableId，门店隔离不变；只缓存成功结果，离线快照不缓存。
+   */
+  private static readonly READ_CACHE_MS = 20000;
+  private readCache = new Map<string, { at: number; data: ReadResult }>();
+  private cacheKey(binding: any, tableId: string) { return `${String(binding?.id || '')}:${tableId}`; }
+  private clearReadCache(binding: any, tableId: string) { this.readCache.delete(this.cacheKey(binding, tableId)); }
+
   /** 读某视图的全量原始行；飞书故障时返回最近快照并标 offline。 */
-  private async readRows(binding: any, view: ViewName, sid: string, cfg: { fields: ServiceFields; columns: Record<string, any> }) {
+  private async readRows(binding: any, view: ViewName, sid: string, cfg: { fields: ServiceFields; columns: Record<string, any> }): Promise<ReadResult> {
     const tableId = await this.tableId(binding, view);
+    const ck = this.cacheKey(binding, tableId);
+    const hit = this.readCache.get(ck);
+    if (hit && Date.now() - hit.at < ServiceRemoteController.READ_CACHE_MS) return { ...hit.data };
     try {
       // 字段元数据要和记录一起拿：日期列要按类型格式化、单选/多选要把飞书选项带给前端
       const [records, meta] = await Promise.all([
@@ -344,8 +368,10 @@ export class ServiceRemoteController {
       for (const [name, m] of Object.entries(meta)) types[name] = m.type;
       const eff = this.inferFields(cfg, types, meta);
       const rows = records.map((r) => this.toRow(r, eff, types));
+      const data = { rows, types, meta, tableId, offline: false, cfg: eff };
+      this.readCache.set(ck, { at: Date.now(), data });
       this.saveSnapshot(binding, view, sid, rows, tableId).catch(() => {});
-      return { rows, types, meta, tableId, offline: false, cfg: eff };
+      return { ...data };
     } catch (e: any) {
       const snap = await this.loadSnapshot(view, sid);
       if (!snap) throw e;
@@ -354,8 +380,30 @@ export class ServiceRemoteController {
   }
 
   /**
+   * 管理员在「系统设置 → 客服读取条数」里配的默认读取最新条数；
+   * 五个页签（含飞书推送配置预览）共用，只认 20 / 50 / 100，未配置或读库失败一律 20。
+   */
+  private async viewLimit(): Promise<number> {
+    try {
+      const row = await this.pushRow();
+      let cfg: any = {};
+      try { cfg = JSON.parse(row?.serviceViewConfig || '{}') || {}; } catch { cfg = {}; }
+      const n = Number(cfg.defaultLimit);
+      return [20, 50, 100].includes(n) ? n : 20;
+    } catch { return 20; }
+  }
+
+  /** 请求里显式带了 limit 时尊重（仍钳在 1~100），否则一律用管理员配的默认条数。 */
+  private pageSize(raw: any, fallback: number): number {
+    const n = Number(raw);
+    return raw !== undefined && raw !== null && raw !== '' && isFinite(n) && n > 0
+      ? Math.max(1, Math.min(100, Math.floor(n))) : fallback;
+  }
+
+  /**
    * 视图取数：queue / replies / kb / appointments。
-   * cursor=已加载条数，limit 默认 20（最大 100），点「查看更多」cursor += 20。
+   * cursor=已加载条数；limit 未传时用管理员在「系统设置 → 客服读取条数」配的默认条数
+   * （20/50/100，默认 20），点「查看更多」按同一条数递增。按业务日期倒序取「最新 N 条」。
    */
   @Get('data/:view')
   async view(
@@ -392,7 +440,7 @@ export class ServiceRemoteController {
       (b.date || '').localeCompare(a.date || '') || (b.createdAt - a.createdAt) || b.id.localeCompare(a.id));
 
     const c = Math.max(0, Number(cursor) || 0);
-    const l = Math.max(1, Math.min(100, Number(limit) || 20));
+    const l = this.pageSize(limit, await this.viewLimit());
     const page = filtered.slice(c, c + l);
     return {
       ok: true, view: v, source: v === 'queue' ? 'replies' : VIEWS[v].key, tableId,
@@ -504,6 +552,8 @@ export class ServiceRemoteController {
     if (recordId) await this.feishu.updateRecord(binding, tableId, recordId, fields, true);
     else if (rule.allowCreate) await this.feishu.createRecord(binding, tableId, fields, true);
     else throw new BadRequestException(`「${rule.label}」不支持新增记录`);
+    // 写飞书成功后立刻失效该表缓存，保证保存后刷新看到的是最新数据
+    this.clearReadCache(binding, tableId);
     await this.audit.log(`${recordId ? '编辑' : '新增'}${rule.label}`, rule.module, {
       userId: user.id, ip: req.ip, storeId: sid || null, targetId: recordId || undefined,
     });
@@ -725,7 +775,8 @@ export class ServiceRemoteController {
   @UseGuards(SuperOnlyGuard)
   @Get('push/preview')
   async pushPreview(@Query('storeId') storeId?: string, @Query('limit') limit?: string) {
-    const lim = Math.max(1, Math.min(20, Number(limit) || 20));
+    // 预览默认条数与四个页签共用同一份管理员配置；真正发到群里的卡片条数仍由 maxItems(1~10) 控制
+    const lim = this.pageSize(limit, await this.viewLimit());
     const cfg = await this.loadPushConfig();
     const q = await this.queueForPush(storeId);
     const linkField = this.pushLinkField(q.cfg, q.types, cfg.linkField);
@@ -740,7 +791,7 @@ export class ServiceRemoteController {
     return {
       ok: true, messages: [message], group,
       // 兼容字段：老前端 / 外部调用仍能拿到条目与卡片 JSON
-      items, total: q.rows.length, card, linkField,
+      items, total: q.rows.length, card, linkField, limit: lim,
       linkCount: items.filter((i) => i.url).length, offline: q.offline,
     };
   }

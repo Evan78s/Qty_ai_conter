@@ -339,6 +339,35 @@ export class SettingsService {
     return { ok: true, config: raw };
   }
 
+  /* ---------- AI 客服接待：页签默认读取最新条数（20 / 50 / 100） ----------
+   * 只存一个数字，五个页签（含飞书推送配置的预览）共用；业务数据仍在飞书，不落 MySQL。
+   * 目的：管理员可选少一点，减少每次加载的传输与渲染量，页面更快。
+   */
+  static readonly SERVICE_VIEW_LIMITS = [20, 50, 100];
+
+  async getServiceView() {
+    const row = (await db.select().from(schema.platformSettings).limit(1))[0] as any;
+    let cfg: any = {};
+    try { cfg = JSON.parse(row?.serviceViewConfig || '{}') || {}; } catch { cfg = {}; }
+    const n = Number(cfg.defaultLimit);
+    return { ok: true, config: { defaultLimit: SettingsService.SERVICE_VIEW_LIMITS.includes(n) ? n : 20 } };
+  }
+
+  async saveServiceView(body: { defaultLimit?: any }, user: any, ctx: AuditCtx) {
+    await this.requirePlatform(user);
+    const n = Number(body?.defaultLimit);
+    if (!SettingsService.SERVICE_VIEW_LIMITS.includes(n)) {
+      throw new BadRequestException('默认读取条数只能选 20、50 或 100 条');
+    }
+    const raw = { defaultLimit: n };
+    const patch: any = { serviceViewConfig: JSON.stringify(raw), updatedAt: Date.now() };
+    const row = (await db.select().from(schema.platformSettings).limit(1))[0];
+    if (row) await db.update(schema.platformSettings).set(patch).where(eq(schema.platformSettings.id, row.id));
+    else await db.insert(schema.platformSettings).values({ id: newId('set'), ...patch, createdAt: Date.now() } as any);
+    await this.audit.log('保存 AI 客服接待默认读取条数', 'system', ctx, 'success', String(n));
+    return { ok: true, config: raw };
+  }
+
   /* ---------- 数据库状态 ---------- */
   async dbStatus() {
     const cfg = getDbConfig();

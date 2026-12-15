@@ -125,6 +125,7 @@ export const DDL: string[] = [
     service_push_config TEXT NULL,
     ai_kb_config TEXT NULL,
     ai_media_config TEXT NULL,
+    service_view_config TEXT NULL,
     updated_at BIGINT NOT NULL,
     created_at BIGINT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -282,6 +283,8 @@ const COLUMN_UPGRADES: ColumnUpgrade[] = [
   // v2.8.60：AI 助手回复里生成的图片/视频元数据（历史会话回看仍可预览与下载）
   { table: 'ai_messages', column: 'media', ddl: 'ALTER TABLE ai_messages ADD COLUMN media TEXT NULL AFTER model' },
   { table: 'platform_settings', column: 'ai_media_config', ddl: 'ALTER TABLE platform_settings ADD COLUMN ai_media_config TEXT NULL AFTER ai_kb_config' },
+  // v2.8.63：AI 客服接待各页签默认读取最新条数（20/50/100），管理员在系统设置里选
+  { table: 'platform_settings', column: 'service_view_config', ddl: 'ALTER TABLE platform_settings ADD COLUMN service_view_config TEXT NULL AFTER ai_media_config' },
 ];
 
 const INDEX_UPGRADES: IndexUpgrade[] = [

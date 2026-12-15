@@ -29,7 +29,7 @@ export const DEMO_SETTINGS = {
   database: { installed: true, reachable: true, config: { host: '127.0.0.1', port: 3306, name: 'yangyuanhui', user: 'yyh' }, tableCount: 15, systemTables: 15 },
 };
 
-function demoResponse(path: string, method: string): any {
+function demoResponse(path: string, method: string, body?: any): any {
   const isGet = method === 'GET';
   if (path === '/auth/login') return { accessToken: 'demo-token', user: DEMO_USER, mustChangePassword: false };
   if (path.includes('/auth/forgot/channels')) return { ok: true, email: true, sms: true };
@@ -52,6 +52,11 @@ function demoResponse(path: string, method: string): any {
     ? { ok: true, config: { storeId: '', tableIds: [] }, storeName: '' }
     : { ok: true, config: { storeId: '', tableIds: [] } };
   if (path.includes('/settings/ai-media')) return { ok: true, config: { watermarkFree: true } };
+  if (path.includes('/settings/service-view')) {
+    let n = 20;
+    if (!isGet) { try { n = Number(JSON.parse(String(body || '{}')).defaultLimit) || 20; } catch { /* ignore */ } }
+    return { ok: true, config: { defaultLimit: [20, 50, 100].includes(n) ? n : 20 } };
+  }
   if (path.includes('/biz/capabilities/status')) {
     return { ok: true, capabilities: { feishu: { enabled: true }, ai: { enabled: false }, metaAds: { enabled: false }, googleAds: { enabled: false }, xiaohongshu: { enabled: false } } };
   }
@@ -82,7 +87,7 @@ function demoResponse(path: string, method: string): any {
     if (path.includes('/push/preview')) {
       const demoCard = { config: { wide_screen_mode: true }, header: { template: 'green', title: { tag: 'plain_text', content: 'AI 客服待接待提醒（0 条）' } }, elements: [] };
       const demoMsg = { messageId: 'local-preview', title: 'AI 客服待接待提醒（0 条）', template: 'green', time: '', sender: '鵲太醫 AI 运营工作台', senderType: 'local', local: true, items: [], card: demoCard };
-      return { ok: true, messages: [demoMsg], group: { chatName: '飞书客服接待群', chatLink: '' }, items: [], total: 0, card: demoCard, linkField: '', linkCount: 0, offline: false };
+      return { ok: true, messages: [demoMsg], group: { chatName: '飞书客服接待群', chatLink: '' }, items: [], total: 0, card: demoCard, linkField: '', linkCount: 0, limit: 20, offline: false };
     }
     if (path.includes('/push/send')) return { ok: true, sent: 0, where: 'webhook' };
   }
@@ -91,7 +96,7 @@ function demoResponse(path: string, method: string): any {
     if (path.includes('/table-fields')) return { ok: true, tableId: '', fields: [] };
     if (path.includes('/kpis')) return { ok: true, pendingCount: 0, dealTotal: 0, repliesCount: 0, kbCount: 0, monthLabel: '', offline: false };
     if (path.includes('/meta')) return { ok: true, tables: {}, serviceFields: {}, serviceColumns: {} };
-    return { ok: true, rows: [], columns: [], config: { order: [], visible: [], link: [] }, total: 0, hasMore: false, offline: false };
+    return { ok: true, rows: [], columns: [], config: { order: [], visible: [], link: [] }, total: 0, limit: 20, hasMore: false, offline: false };
   }
   if (path.includes('/ai-assistant/conversations')) {
     if (isGet && /\/messages$/.test(path)) return [];
@@ -167,7 +172,7 @@ async function raw(path: string, options: RequestInit = {}, retry = true): Promi
   const method = (options.method || 'GET').toUpperCase();
   if (DEMO) {
     await new Promise((r) => setTimeout(r, 80)); // 轻微延迟，贴近真实交互
-    return demoResponse(path, method);
+    return demoResponse(path, method, options.body);
   }
   const headers: Record<string, string> = { 'Content-Type': 'application/json', ...(options.headers as any || {}) };
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
@@ -261,6 +266,9 @@ export const api = {
   // AI 生图/生视频：管理员配置是否要求上游无水印（默认开）
   aiMediaConfig: () => raw('/settings/ai-media'),
   saveAiMediaConfig: (body: { watermarkFree: boolean }) => raw('/settings/ai-media', { method: 'POST', body: JSON.stringify(body) }),
+  // AI 客服接待：五个页签默认读取最新条数（20/50/100），管理员统一设置
+  serviceViewConfig: () => raw('/settings/service-view'),
+  saveServiceViewConfig: (body: { defaultLimit: number }) => raw('/settings/service-view', { method: 'POST', body: JSON.stringify(body) }),
   // 系统升级（仅超管可触发）
   upgradeStatus: (force = false) => raw(`/upgrade/status${force ? '?force=1' : ''}`),
   upgradeLog: () => raw('/upgrade/log'),

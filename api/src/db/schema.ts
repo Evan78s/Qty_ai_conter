@@ -157,6 +157,8 @@ export const platformSettings = mysqlTable('platform_settings', {
   aiKbConfig: text('ai_kb_config'),
   // AI 生图/生视频配置 JSON：{ watermarkFree: boolean }，默认 true（要求上游 watermark=false）
   aiMediaConfig: text('ai_media_config'),
+  // AI 客服接待：各页签默认读取「最新 N 条」JSON：{ defaultLimit: 20|50|100 }，管理员在系统设置里选
+  serviceViewConfig: text('service_view_config'),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   createdAt: createdAt(),
 });

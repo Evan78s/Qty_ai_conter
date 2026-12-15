@@ -99,6 +99,16 @@ export class SettingsController {
     return this.settings.saveAiMedia(body, this.user(req), this.ctx(req));
   }
 
+  /* AI 客服接待：五个页签默认读取最新条数（20/50/100），仅超管可改 */
+  @Get('service-view')
+  getServiceView() { return this.settings.getServiceView(); }
+
+  @Post('service-view')
+  @HttpCode(200)
+  saveServiceView(@Req() req: Request, @Body() body: any) {
+    return this.settings.saveServiceView(body, this.user(req), this.ctx(req));
+  }
+
   /* 数据库状态 */
   @Get('database')
   dbStatus() { return this.settings.dbStatus(); }
