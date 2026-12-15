@@ -70,11 +70,24 @@ interface Row {
 
 /** 飞书推送：A 表驱动（webhook 发送）/ B 群机器人卡片（只读群历史）。 */
 type PushMode = 'A' | 'B';
-interface PushConfig { mode: PushMode; webhookUrl: string; webhookSecret: string; chatId: string; maxItems: number }
+interface PushConfig {
+  mode: PushMode; webhookUrl: string; webhookSecret: string;
+  chatId: string; chatName: string; chatLink: string; maxItems: number;
+}
 interface PushItem { time: string; customer: string; summary: string; status: string; source: string; messageId?: string }
+/**
+ * 群窗口里的一条消息 = 一张卡片（卡片内部可含多个待接待条目）。
+ * B 模式从群历史还原；A 模式合成一张「本地预览卡片」，尚未发送。
+ */
+interface PushMessage {
+  messageId: string; title: string; template: string; time: string;
+  sender: string; senderType: 'app' | 'local'; items: PushItem[]; card: any; local?: boolean;
+}
 /** 固定模板标记：群卡片标题与解析都认它，别的机器人卡片不会被误读。 */
 const PUSH_CARD_MARK = 'AI 客服待接待提醒';
 const PUSH_WEBHOOK_RE = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]+$/;
+/** 群链接只允许飞书官方 applink / open 域名，防止把任意外链塞进「在飞书打开群」按钮。 */
+const PUSH_LINK_RE = /^https:\/\/(applink\.feishu\.cn|open\.feishu\.cn)\//i;
 
 @Controller('api/service-remote')
 @UseGuards(AuthGuard)
@@ -497,13 +510,18 @@ export class ServiceRemoteController {
       webhookUrl: String(raw.webhookUrl || '').trim(),
       webhookSecret: String(raw.webhookSecret || ''),
       chatId: String(raw.chatId || '').trim(),
+      chatName: String(raw.chatName || '').trim(),
+      chatLink: String(raw.chatLink || '').trim(),
       maxItems: Math.max(1, Math.min(10, Number(raw.maxItems) || 5)),
     };
   }
 
   /** 给前端的配置：加签密钥只报「有没有设置」，不回原文。 */
   private publicPushConfig(c: PushConfig) {
-    return { mode: c.mode, webhookUrl: c.webhookUrl, hasSecret: !!c.webhookSecret, chatId: c.chatId, maxItems: c.maxItems };
+    return {
+      mode: c.mode, webhookUrl: c.webhookUrl, hasSecret: !!c.webhookSecret,
+      chatId: c.chatId, chatName: c.chatName, chatLink: c.chatLink, maxItems: c.maxItems,
+    };
   }
 
   /** 群消息 / 机器人接口只需要凭证与 appToken，取任一绑定即可（没有绑定也能用平台默认凭证）。 */
@@ -604,31 +622,81 @@ export class ServiceRemoteController {
     return out;
   }
 
-  /** 模式 B：拉客服接待群历史消息 → 只保留应用机器人发的交互卡片 → 解析成预览条目。 */
-  private async groupCards(cfg: PushConfig, cursor: string, limit: number) {
+  /** 群消息时间（毫秒时间戳 → 北京时间 YYYY-MM-DD HH:mm）。 */
+  private msgTime(v: any): string {
+    const n = Number(v);
+    if (!isFinite(n) || n <= 0) return '';
+    const ms = n < 1e11 ? n * 1000 : n;
+    const d = new Date(ms + 8 * 3600 * 1000);
+    return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 16).replace('T', ' ');
+  }
+
+  /**
+   * 模式 B：拉群历史 → 只保留「应用机器人发的、标题带本系统标记的交互卡片」→ 还原成一条条群消息。
+   * 一页里常夹杂大量普通消息，所以自动续页最多 5 次凑够 limit 张卡片；
+   * nextCursor 用最后一页的 page_token，前端「加载更早卡片」从这里继续。
+   */
+  private async groupMessages(cfg: PushConfig, cursor: string, limit: number) {
     const b = await this.credBinding();
-    let botOpenId = '';
-    try { botOpenId = (await this.feishu.botInfo(b)).openId; } catch { /* 取不到就只按 sender_type=app 过滤 */ }
-    const d = await this.feishu.listChatMessages(b, cfg.chatId, { pageSize: 20, pageToken: cursor });
-    const items: PushItem[] = [];
+    let botOpenId = ''; let botName = '应用机器人';
+    try { const info = await this.feishu.botInfo(b); botOpenId = info.openId; botName = info.name || botName; }
+    catch { /* 取不到 open_id 就只按 sender_type=app 过滤 */ }
+    const messages: PushMessage[] = [];
     const seen = new Set<string>();
-    for (const msg of d.items) {
-      if (String(msg?.msg_type || '') !== 'interactive') continue;
-      const sender = msg?.sender || {};
-      if (String(sender.sender_type || '') !== 'app') continue;
-      if (botOpenId && sender.id && String(sender.id) !== botOpenId) continue;
-      const mid = String(msg?.message_id || '');
-      if (!mid || seen.has(mid)) continue;
-      seen.add(mid);
-      let card: any = null;
-      try { card = JSON.parse(String(msg?.body?.content || '{}')); } catch { continue; }
-      for (const it of this.parsePushCard(card)) {
-        items.push({ ...it, messageId: mid });
-        if (items.length >= limit) break;
+    let token = String(cursor || ''); let hasMore = false; let pages = 0;
+    while (messages.length < limit && pages < 5) {
+      const d = await this.feishu.listChatMessages(b, cfg.chatId, { pageSize: 20, pageToken: token });
+      pages++;
+      for (const msg of d.items) {
+        if (String(msg?.msg_type || '') !== 'interactive') continue;
+        const sender = msg?.sender || {};
+        if (String(sender.sender_type || '') !== 'app') continue;
+        if (botOpenId && sender.id && String(sender.id) !== botOpenId) continue;
+        const mid = String(msg?.message_id || '');
+        if (!mid || seen.has(mid)) continue;
+        let card: any = null;
+        try { card = JSON.parse(String(msg?.body?.content || '{}')); } catch { continue; }
+        const title = String(card?.header?.title?.content || '');
+        if (!title.includes(PUSH_CARD_MARK)) continue; // 别家机器人卡片直接跳过
+        seen.add(mid);
+        messages.push({
+          messageId: mid, title, template: String(card?.header?.template || 'blue'),
+          time: this.msgTime(msg?.create_time), sender: botName, senderType: 'app',
+          items: this.parsePushCard(card), card,
+        });
+        if (messages.length >= limit) break;
       }
-      if (items.length >= limit) break;
+      token = d.pageToken; hasMore = !!d.hasMore;
+      if (!hasMore || !token) { hasMore = false; token = ''; break; }
     }
-    return { items, hasMore: d.hasMore, nextCursor: d.pageToken };
+    return { messages, botName, hasMore, nextCursor: token };
+  }
+
+  /**
+   * 列出应用机器人已在的群，供后台下拉直接选「客服接待群」，免去手抄 chat_id。
+   * 加群 applink / link_token 不是 API 凭证，飞书没有把它换成 chat_id 的接口；
+   * 因此只能按机器人实际所在的群给候选。读不到时返回 ok:false + 原因，不让整页报错。
+   */
+  @RequirePerm('service_push', PERM.VIEW)
+  @Get('push/chats')
+  async pushChats() {
+    const b = await this.credBinding();
+    let botName = '应用机器人';
+    try { botName = (await this.feishu.botInfo(b)).name || botName; } catch { /* 忽略：名称只用于界面显示 */ }
+    try {
+      const list = await this.feishu.listChats(b);
+      const chats = list
+        .filter((c) => String(c?.chat_type || '') === 'group' || !c?.chat_type)
+        .map((c) => ({
+          chatId: String(c?.chat_id || ''), name: String(c?.name || '未命名群'),
+          avatar: String(c?.avatar || ''), chatType: String(c?.chat_type || 'group'),
+          shareLink: String(c?.share_link || c?.shareLink || ''),
+        }))
+        .filter((c) => c.chatId);
+      return { ok: true, botName, chats };
+    } catch (e: any) {
+      return { ok: false, botName, chats: [], error: e?.message || '读取群列表失败' };
+    }
   }
 
   /** 读取推送配置（VIEW 可看；加签密钥只回 hasSecret）。 */
@@ -653,10 +721,16 @@ export class ServiceRemoteController {
       webhookUrl: String(body?.webhookUrl ?? old.webhookUrl).trim(),
       webhookSecret: body?.clearSecret ? '' : (typeof body?.webhookSecret === 'string' && body.webhookSecret.trim() ? body.webhookSecret.trim() : old.webhookSecret),
       chatId: String(body?.chatId ?? old.chatId).trim(),
+      chatName: String(body?.chatName ?? old.chatName).trim().slice(0, 60),
+      chatLink: String(body?.chatLink ?? old.chatLink).trim(),
       maxItems: Math.max(1, Math.min(10, Number(body?.maxItems ?? old.maxItems) || 5)),
     };
     if (next.webhookUrl && !PUSH_WEBHOOK_RE.test(next.webhookUrl)) {
       throw new BadRequestException('Webhook 地址需为飞书群机器人地址：https://open.feishu.cn/open-apis/bot/v2/hook/…');
+    }
+    // 群链接只是给「在飞书打开群」按钮用的跳转地址，不是读群凭证；仍限制官方域名避免钓鱼外链
+    if (next.chatLink && !PUSH_LINK_RE.test(next.chatLink)) {
+      throw new BadRequestException('群链接需为飞书官方地址（applink.feishu.cn 或 open.feishu.cn）');
     }
     const patch = { servicePushConfig: JSON.stringify(next), updatedAt: Date.now() };
     const row = await this.pushRow();
@@ -667,8 +741,10 @@ export class ServiceRemoteController {
   }
 
   /**
-   * 推送预览（VIEW）。mode 不传按已保存的模式：
-   * A = 待人工接待队列（实时读表，含 offline 标记）；B = 群内机器人卡片（cursor 为 page_token，每页最多 50 条）。
+   * 群卡片窗口预览（VIEW）。mode 不传按已保存的模式：
+   * A = 合成一张「本地预览卡片」（实时读表，含 offline 标记，尚未发到群里）；
+   * B = 群内机器人卡片消息流（cursor 为 page_token，每次最多 20 张卡片，自动续页凑够）。
+   * 返回 messages（一条消息 = 一张卡片，卡片内含多个待接待条目）与 group（群名 / 群链接 / 机器人名）。
    */
   @RequirePerm('service_push', PERM.VIEW)
   @Get('push/preview')
@@ -678,15 +754,34 @@ export class ServiceRemoteController {
   ) {
     const cfg = await this.loadPushConfig();
     const m: PushMode = mode === 'A' || mode === 'B' ? mode : cfg.mode;
-    const lim = Math.max(1, Math.min(50, Number(limit) || 20));
+    const lim = Math.max(1, Math.min(20, Number(limit) || 20)); // 群窗口一次最多 20 张卡片
+    const group = {
+      chatId: cfg.chatId, chatName: cfg.chatName || '飞书客服接待群',
+      chatLink: cfg.chatLink, botName: '应用机器人',
+    };
     if (m === 'A') {
       const q = await this.queueForPush(storeId);
-      const all = this.toPushItems(q.rows, q.cfg, 50);
-      return { ok: true, mode: m, items: all.slice(0, lim), total: q.rows.length, hasMore: all.length > lim, nextCursor: '', offline: q.offline };
+      // A 模式没有真实群消息，合成一张「本地预览卡片」：点了发送卡片到群才会出现在飞书群里
+      const items = this.toPushItems(q.rows, q.cfg, lim);
+      const card = this.buildPushCard(items, 'A');
+      const message: PushMessage = {
+        messageId: 'local-preview', title: String(card.header.title.content),
+        template: String(card.header.template), time: this.bjNow(),
+        sender: '鵲太醫 AI 运营工作台', senderType: 'local', items, card, local: true,
+      };
+      return {
+        ok: true, mode: m, messages: [message], items, total: q.rows.length,
+        hasMore: false, nextCursor: '', offline: q.offline, group,
+      };
     }
-    if (!cfg.chatId) throw new BadRequestException('请管理员先配置「客服接待群 chat_id」并保存，再查看群卡片');
-    const g = await this.groupCards(cfg, String(cursor || ''), lim);
-    return { ok: true, mode: m, items: g.items, total: g.items.length, hasMore: g.hasMore, nextCursor: g.nextCursor, offline: false };
+    if (!cfg.chatId) throw new BadRequestException('请管理员先在「客服接待群」下拉里选群（或手填 chat_id）并保存，再查看群卡片');
+    const g = await this.groupMessages(cfg, String(cursor || ''), lim);
+    group.botName = g.botName;
+    return {
+      ok: true, mode: m, messages: g.messages,
+      items: g.messages.flatMap((x) => x.items), total: g.messages.length,
+      hasMore: g.hasMore, nextCursor: g.nextCursor, offline: false, group,
+    };
   }
 
   /**

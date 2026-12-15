@@ -498,6 +498,28 @@ export class FeishuService {
   }
 
   /**
+   * 列出应用机器人所在的群，用于后台下拉选「客服接待群」，免去手抄 chat_id。
+   * 需要 im:chat:readonly 且机器人已被拉进群；最多翻 5 页（500 个群足够）。
+   * 注意：加群用的 applink / link_token 不是 API 凭证，飞书没有把 link_token 换成 chat_id 的接口，
+   * 所以只能列出机器人已在的群，由管理员点选。
+   */
+  async listChats(binding: any, opts: { pageSize?: number; maxPages?: number } = {}): Promise<any[]> {
+    const size = Math.max(1, Math.min(100, Number(opts.pageSize) || 100));
+    const maxPages = Math.max(1, Math.min(10, Number(opts.maxPages) || 5));
+    const out: any[] = [];
+    let token = '';
+    for (let i = 0; i < maxPages; i++) {
+      const q = new URLSearchParams({ page_size: String(size) });
+      if (token) q.set('page_token', token);
+      const d = await this.openApi(binding, `im/v1/chats?${q.toString()}`);
+      out.push(...(Array.isArray(d.items) ? d.items : []));
+      token = String(d.page_token || '');
+      if (!d.has_more || !token) break;
+    }
+    return out;
+  }
+
+  /**
    * 读取群历史消息（倒序）。需要应用机器人仍在群内，并开通
    * im:message / im:message:readonly / im:message.group_msg（敏感）/ im:chat:readonly。
    * 自定义机器人 webhook 只能发不能读，做不了这件事。

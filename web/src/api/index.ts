@@ -73,9 +73,10 @@ function demoResponse(path: string, method: string): any {
   }
   if (path.includes('/biz/')) return isGet ? [] : { ok: true, id: 'demo' };
   if (path.startsWith('/service-remote/push')) {
-    const demoCfg = { mode: 'A', webhookUrl: '', hasSecret: false, chatId: '', maxItems: 5 };
+    const demoCfg = { mode: 'A', webhookUrl: '', hasSecret: false, chatId: '', chatName: '', chatLink: '', maxItems: 5 };
+    if (path.includes('/push/chats')) return { ok: true, botName: '演示机器人', chats: [] };
     if (path.includes('/push/config')) return isGet ? { ok: true, config: demoCfg } : { ok: true, config: demoCfg };
-    if (path.includes('/push/preview')) return { ok: true, mode: 'A', items: [], total: 0, hasMore: false, nextCursor: '', offline: false };
+    if (path.includes('/push/preview')) return { ok: true, mode: 'A', messages: [], items: [], total: 0, hasMore: false, nextCursor: '', offline: false, group: { chatId: '', chatName: '飞书客服接待群', chatLink: '', botName: '演示机器人' } };
     if (path.includes('/push/send')) return { ok: true, mode: 'A', sent: 0, where: 'webhook' };
   }
   if (path.startsWith('/service-remote')) {
@@ -343,8 +344,10 @@ export const api = {
     raw(`/service-remote/write/${kind}`, { method: 'POST', body: JSON.stringify(body) }),
   // 阶段 3 飞书推送：模式 A 表驱动 + Webhook / 模式 B 群机器人卡片（只读）
   servicePushConfig: () => raw('/service-remote/push/config'),
-  servicePushSave: (body: { mode?: string; webhookUrl?: string; webhookSecret?: string; clearSecret?: boolean; chatId?: string; maxItems?: number }) =>
+  servicePushSave: (body: { mode?: string; webhookUrl?: string; webhookSecret?: string; clearSecret?: boolean; chatId?: string; chatName?: string; chatLink?: string; maxItems?: number }) =>
     raw('/service-remote/push/config', { method: 'POST', body: JSON.stringify(body) }),
+  // 应用机器人所在群列表：后台下拉直接选群，不用手抄 chat_id
+  servicePushChats: () => raw('/service-remote/push/chats'),
   servicePushPreview: (p: { storeId?: string; mode?: string; cursor?: string; limit?: number } = {}) => {
     const q = new URLSearchParams();
     for (const [k, v] of Object.entries(p)) if (v !== undefined && v !== '') q.set(k, String(v));
