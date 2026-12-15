@@ -63,7 +63,7 @@
       <el-tab-pane label="AI 知识库" name="aikb">
         <div class="panel narrow">
           <h3>AI 助手 / 自媒体 AI · 统一知识库</h3>
-          <p class="hint">给「AI 助手」和「自媒体 AI」下的所有 Agent（对话、素材生成工坊、互动回复建议、各 Skill）配同一份知识库。绑定的是门店飞书多维表格里的子表，<b>可多选</b>；知识内容仍留在飞书，系统只在回答时只读注入，不存进数据库。</p>
+          <p class="hint">给「AI 助手」和「自媒体 AI」下的所有 Agent（对话、素材生成工坊、互动回复建议、各 Skill）配同一份知识库。绑定的是门店飞书多维表格里的子表，<b>可多选</b>；系统<b>按用户本轮提示检索调用</b>，只把命中的条目交给模型参考，不整表塞进对话。知识内容仍留在飞书，不存进数据库。</p>
           <el-form label-position="top" class="brand-form">
             <el-form-item label="知识库所属门店">
               <el-select v-model="kbForm.storeId" style="width:100%" clearable placeholder="选择已绑定飞书表格的门店" @change="onKbStoreChange">
@@ -95,8 +95,8 @@
             <b>怎么生效</b>
             <ol>
               <li>选门店 → 拉取子表 → 多选要作为知识库的子表 → 保存绑定（本页仅公司总管理员可进入）。</li>
-              <li>之后 AI 助手、自媒体 AI 工作台里的 AI 助手 / 素材生成 / 评论回复建议，回答时都会带上这些子表的内容作为参考；资料里没有的内容模型不会编造。</li>
-              <li>为控制响应速度，每次最多取 10 张子表、每表 40 行、总约 8000 字，并做 5 分钟内存缓存；飞书暂时不可用时自动跳过知识库，不影响正常对话。</li>
+              <li>之后 AI 助手、自媒体 AI 工作台里的 AI 助手 / 素材生成 / 评论回复建议，都会<b>用用户本轮提问去检索知识库</b>，只把命中的条目作为回答依据；气泡显示「知识库命中 N 条」，资料里没有的内容模型不会编造。两个 AI 助手输入区都有「知识库 / 不查库」开关，用户可临时关掉本次调用。</li>
+              <li>为控制响应速度，候选最多取 10 张子表、每表 40 行、总约 8000 字（5 分钟内存缓存），单轮只注入最相关的 24 行 / 4000 字；飞书暂时不可用时自动跳过知识库，不影响正常对话。</li>
               <li>清空子表并保存 = 关闭统一知识库。门店解绑或更换后请回来重新选一次。</li>
             </ol>
           </div>
@@ -359,28 +359,14 @@
             <div v-if="!priceOrder.length" class="mini-note">暂无字段：新建绑定请先填 app_token 保存一次，再回来点「重新拉取字段」；已绑定门店请检查「门店档案 · 价目表」子表是否选对。</div>
           </div>
         </el-form-item>
-        <el-form-item label="AI 客服接待 · 语义字段（按飞书真实列名）">
+        <el-form-item label="AI 客服接待 · 列顺序与可选列（管理员定，全端生效）">
           <div class="price-order-box">
             <div class="mini-note">
-              筛选、排序、跳转、金额与 KPI 依赖的列，下拉全部来自飞书真实字段；分店列名不同时改这里即可，不用改代码。
+              管理员决定各表可勾选的列、默认显示哪些、哪些渲染成可点击链接、<b>哪些允许编辑</b>，并用 ↑ ↓ 排顺序；用户只能在页面上勾选显隐，不能改这张清单。「待人工接待」与「AI回复记录」是同一张飞书表的两个视图，列与可编辑字段分开配。切到别的表分别配置。
+              接待状态、日期、金额、链接等列<b>由系统按飞书真实字段名自动识别</b>，不需手填。
               <el-button size="small" text type="primary" :loading="serviceFieldsLoading" @click="loadServiceFields(true)">拉取字段</el-button>
             </div>
             <div v-if="serviceFieldsError" class="mini-note" style="color:#B4472E">{{ serviceFieldsError }}</div>
-            <div v-for="f in serviceFieldDefs" :key="f.key" class="subtable-row">
-              <div class="subtable-label"><b>{{ f.label }}</b><span>{{ f.desc }}</span></div>
-              <el-select v-model="serviceFields[f.key]" style="width:100%" clearable filterable allow-create default-first-option placeholder="选择或输入真实列名">
-                <el-option v-for="c in serviceAllFields" :key="c" :label="c" :value="c" />
-              </el-select>
-            </div>
-            <div class="subtable-row">
-              <div class="subtable-label"><b>待人工处理值</b><span>状态列里表示「待人工处理」的选项文字</span></div>
-              <el-input v-model="serviceFields.pendingValue" placeholder="待人工处理" />
-            </div>
-          </div>
-        </el-form-item>
-        <el-form-item label="AI 客服接待 · 列顺序与可选列（管理员定，全端生效）">
-          <div class="price-order-box">
-            <div class="mini-note">管理员决定各表可勾选的列、默认显示哪些、哪些渲染成可点击链接、<b>哪些允许编辑</b>，并用 ↑ ↓ 排顺序；用户只能在页面上勾选显隐，不能改这张清单。「待人工接待」与「AI回复记录」是同一张飞书表的两个视图，列与可编辑字段分开配。切到别的表分别配置。</div>
             <el-radio-group v-model="serviceColView" size="small" style="margin:6px 0 10px">
               <el-radio-button v-for="v in serviceColViews" :key="v.key" :value="v.key">{{ v.label }}</el-radio-button>
             </el-radio-group>
@@ -582,21 +568,12 @@ function resetPriceState() {
   priceIdField.value = ''; priceColumnsError.value = '';
 }
 
-/* AI 客服接待：语义字段 + 各表可选列 / 默认可见 / 链接列 / 可编辑列 / 顺序。
-   存 tableIds.serviceFields / serviceColumns；queue 与 replies 同表但分开配。 */
-const serviceFieldDefs = [
-  { key: 'status', label: '接待状态列', desc: '「待人工接待」按此列筛选' },
-  { key: 'chatUrl', label: 'WA Chat URL 列', desc: '页面表格里渲染成可点击跳转' },
-  { key: 'pushUrl', label: '推送跳转链接列', desc: '推送卡片每条的「打开对话」链接取自这列；留空沿用 WA Chat URL 列' },
-  { key: 'kbFlag', label: '是否入知识库列', desc: '待人工接待 / AI 回复记录里想改就勾「可编辑」' },
-  { key: 'date', label: '日期列', desc: '排序、分页与成交记录按月过滤（如「提交日期」）' },
-  { key: 'amount', label: '金额列', desc: '成交总额与 KPI 合计' },
-];
+/* AI 客服接待：各表可选列 / 默认可见 / 链接列 / 可编辑列 / 顺序（存 tableIds.serviceColumns）。
+   v2.8.61 起语义字段（状态/日期/金额/链接）由后端按飞书真实字段自动识别，绑定弹窗不再手填。 */
 const serviceColViews = [
   { key: 'queue', label: '待人工接待' }, { key: 'replies', label: 'AI回复记录' },
   { key: 'kb', label: 'FAQ 知识库' }, { key: 'appointments', label: '预约表 / 成交记录' },
 ];
-const serviceFields = reactive<any>({ status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额', pushUrl: '' });
 const serviceCols = reactive<any>({
   queue: { order: [], visible: [], link: [] }, replies: { order: [], visible: [], link: [] },
   kb: { order: [], visible: [], link: [] }, appointments: { order: [], visible: [], link: [] },
@@ -607,7 +584,6 @@ const serviceTableFields = ref<Record<string, string[]>>({});
 const serviceFieldsLoading = ref(false); const serviceFieldsError = ref('');
 const serviceColView = ref('replies');
 const serviceColFlags = reactive<any>({ optional: {}, visible: {}, link: {}, edit: {} });
-const serviceAllFields = computed(() => [...new Set(Object.values(serviceTableFields.value).flat())]);
 
 function syncServiceFlags() {
   const c = serviceCols[serviceColView.value] || { order: [], visible: [], link: [] };
@@ -631,8 +607,6 @@ function commitServiceFlags(view: string) {
 }
 watch(serviceColView, (_nv, ov) => { if (ov) commitServiceFlags(ov); syncServiceFlags(); });
 function resetServiceState(tableIds?: any) {
-  const sf = tableIds?.serviceFields || {};
-  Object.assign(serviceFields, { status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额', pushUrl: '' }, sf);
   for (const v of serviceColViews) {
     const c = tableIds?.serviceColumns?.[v.key];
     serviceCols[v.key] = {
@@ -678,7 +652,7 @@ function moveServiceCol(i: number, dir: number) {
 }
 function saveServiceConfigIntoBinding() {
   commitServiceFlags(serviceColView.value);
-  bindForm.tableIds.serviceFields = { ...serviceFields };
+  // v2.8.61：不再写 serviceFields（自动识别）；保留老库已存的值，避免一次保存抹掉覆盖配置
   bindForm.tableIds.serviceColumns = JSON.parse(JSON.stringify(serviceCols));
 }
 async function loadPriceColumns(force = false) {

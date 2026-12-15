@@ -36,7 +36,7 @@
             </div>
           </div>
           <div class="card-b">
-            <div class="mini-note" style="margin-bottom:10px">系统读取「待人工接待」队列（与页签同源），生成固定模板卡片，经<b>群机器人 Webhook</b> 推送到飞书群。本页含 Webhook 地址与加签密钥，<b>仅公司总管理员可见、可配置</b>，不按角色授权。群链接只用于「在飞书打开群」跳转，不是读群凭证。<b>卡片每条的跳转链接列由管理员在「系统设置 → 门店表格绑定 → AI 客服接待 · 语义字段 → 推送跳转链接列」按飞书真实字段选择</b>（留空沿用 WA Chat URL 列），只有 http/https 链接才会生成「打开对话」。</div>
+            <div class="mini-note" style="margin-bottom:10px">系统读取「待人工接待」队列（与页签同源），生成固定模板卡片，经<b>群机器人 Webhook</b> 推送到飞书群。本页含 Webhook 地址与加签密钥，<b>仅公司总管理员可见、可配置</b>，不按角色授权。群链接只用于「在飞书打开群」跳转，不是读群凭证。<b>卡片每条的「跳转链接列」就在本页按飞书真实字段选择</b>（v2.8.61 起从语义字段面板挪来，仅公司总管理员可改），留空沿用后台勾的「链接」列；只有 http/https 链接才会生成「打开对话」。</div>
             <el-form label-position="top" style="max-width:640px">
               <el-form-item label="群机器人 Webhook 地址">
                 <el-input v-model="pushForm.webhookUrl" :disabled="!canPushEdit" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
@@ -49,6 +49,12 @@
               </el-form-item>
               <el-form-item label="卡片最多展示条数（1~10）">
                 <el-input-number v-model="pushForm.maxItems" :min="1" :max="10" :disabled="!canPushEdit" size="small" />
+              </el-form-item>
+              <el-form-item label="跳转链接列（推送卡片每条的「打开对话」取自这列）">
+                <el-select v-model="pushForm.linkField" :disabled="!canPushEdit" clearable filterable style="width:100%" placeholder="不选则自动沿用链接列">
+                  <el-option v-for="f in pushLinkOptions" :key="f" :label="f" :value="f" />
+                </el-select>
+                <div class="mini-note" style="margin-top:4px">下拉来自「待人工接待」表的飞书真实字段，<b>由管理员按实际表格选择</b>；留空则沿用后台「列顺序与可选列」里勾的「链接」列。本页仅公司总管理员可配置。</div>
               </el-form-item>
               <el-form-item label="群链接（可选，点「在飞书打开群」时跳转）">
                 <el-input v-model="pushForm.chatLink" :disabled="!canPushEdit" placeholder="https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=…" />
@@ -355,8 +361,10 @@ function onPeriodChange() { if (tab.value === 'deals') reload(); }
 /** 用户提供的加群邀请链接：只用于「在飞书打开群」跳转，不是读群凭证（link_token 换不出 chat_id）。 */
 const DEFAULT_CHAT_LINK = 'https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=1c3qde63-39df-4e15-88cd-be359417e20f';
 const CHAT_LINK_RE = /^https:\/\/(applink\.feishu\.cn|open\.feishu\.cn)\//i;
-const pushCfg = ref<any>({ webhookUrl: '', hasSecret: false, chatLink: DEFAULT_CHAT_LINK, maxItems: 5 });
-const pushForm = ref<any>({ webhookUrl: '', webhookSecret: '', clearSecret: false, chatLink: DEFAULT_CHAT_LINK, maxItems: 5 });
+const pushCfg = ref<any>({ webhookUrl: '', hasSecret: false, chatLink: DEFAULT_CHAT_LINK, maxItems: 5, linkField: '' });
+const pushForm = ref<any>({ webhookUrl: '', webhookSecret: '', clearSecret: false, chatLink: DEFAULT_CHAT_LINK, maxItems: 5, linkField: '' });
+/** 「跳转链接列」下拉：超管专属，来自当前生效门店「待人工接待」表的飞书真实字段。 */
+const pushLinkOptions = ref<string[]>([]);
 const pushItems = ref<any[]>([]); const pushTotal = ref(0); const pushCard = ref<any>(null);
 const pushLinkField = ref(''); const pushLinkCount = ref(0);
 const pushLoading = ref(false); const pushSaving = ref(false); const pushSending = ref(false); const pushError = ref('');
@@ -371,10 +379,11 @@ function fillPushConfig(c: any) {
   pushCfg.value = {
     webhookUrl: c?.webhookUrl || '', hasSecret: !!c?.hasSecret,
     chatLink: c?.chatLink || DEFAULT_CHAT_LINK, maxItems: Number(c?.maxItems) || 5,
+    linkField: c?.linkField || '',
   };
   pushForm.value = {
     webhookUrl: pushCfg.value.webhookUrl, webhookSecret: '', clearSecret: false,
-    chatLink: pushCfg.value.chatLink, maxItems: pushCfg.value.maxItems,
+    chatLink: pushCfg.value.chatLink, maxItems: pushCfg.value.maxItems, linkField: pushCfg.value.linkField,
   };
 }
 async function loadPushConfig() {
@@ -382,6 +391,7 @@ async function loadPushConfig() {
   try {
     const d: any = await api.servicePushConfig();
     fillPushConfig(d?.config || {});
+    pushLinkOptions.value = Array.isArray(d?.linkFields) ? d.linkFields.map((x: any) => String(x)).filter(Boolean) : [];
   } catch (e: any) { pushError.value = e?.message || '读取推送配置失败'; }
 }
 function openChat() {
@@ -393,6 +403,7 @@ async function savePush() {
     const d: any = await api.servicePushSave({
       webhookUrl: pushForm.value.webhookUrl, webhookSecret: pushForm.value.webhookSecret,
       clearSecret: !!pushForm.value.clearSecret, chatLink: pushForm.value.chatLink, maxItems: pushForm.value.maxItems,
+      linkField: pushForm.value.linkField || '',
     });
     fillPushConfig(d?.config || {});
     ElMessage.success('推送配置已保存');

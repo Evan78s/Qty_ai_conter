@@ -143,6 +143,7 @@ export class AiConfigController {
   async chat(@Req() req: Request, @Body() body: {
     prompt?: string; system?: string; scene?: string; preferGlobal?: boolean; images?: string[];
     autoSkill?: boolean; // 默认对素材工坊(social)/AI 助手(assistant)开启自动技能路由，传 false 可显式关闭
+    useKnowledge?: boolean; // 默认按本轮用户提示检索调用统一知识库，前端开关传 false 可临时关闭
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) {
     const user = (req as any).authUser as AuthUser;
@@ -242,21 +243,31 @@ export class AiConfigController {
         const week = ['日', '一', '二', '三', '四', '五', '六'][bj.getUTCDay()];
         systemText += `\n\n【当前日期（系统提供，以此为准）】今天是 ${todayYMD}（北京时间，星期${week}），当前年份 ${bj.getUTCFullYear()} 年。对话中涉及「今天 / 昨天 / 前几天 / 本月 / 上个月 / 今年 / 去年」等相对时间时，一律以本日期为基准推算，不要使用模型内置的当前时间。`;
       }
-      // 统一知识库：管理员在「系统设置 → AI 知识库」绑定的门店飞书子表（可多选）。
-      // 只覆盖 AI 助手(scene=assistant) 与自媒体 AI(scene=social) 下的所有 Agent；
-      // 各 Skill / 弹窗助手无需再单独配知识库。读飞书最多等 8 秒，失败静默降级，不影响生成。
-      let knowledge: any = { tables: [], rows: 0, chars: 0 };
-      if (body.scene === 'assistant' || body.scene === 'social') {
+      // 统一知识库（v2.8.61「按用户提示读取调用」）：管理员在「系统设置 → AI 知识库」
+      // 绑定的门店飞书子表（可多选），覆盖 AI 助手(scene=assistant) 与自媒体 AI(scene=social)
+      // 下的所有 Agent；各 Skill / 弹窗助手共用这一份，不用逐个配。
+      // 拿本轮最后一条用户消息当检索词，只注入命中的片段；前端开关可传 useKnowledge=false 关掉。
+      // 读飞书最多等 8 秒，失败静默降级，不影响生成。
+      let knowledge: any = { tables: [], hitTables: [], rows: 0, total: 0, matched: 0, chars: 0, enabled: false };
+      const kbEnabled = body.useKnowledge !== false && (body.scene === 'assistant' || body.scene === 'social');
+      if (kbEnabled) {
+        knowledge.enabled = true;
+        const query = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
         let timer: any = null;
         try {
-          const empty = { text: '', tables: [], rows: 0, chars: 0, cached: false, error: '读取超时' };
+          const empty = { text: '', tables: [], hitTables: [], rows: 0, total: 0, matched: 0, chars: 0, cached: false, error: '读取超时' };
           const kb: any = await Promise.race([
-            this.knowledge.context(),
+            this.knowledge.context(query),
             new Promise<any>((resolve) => { timer = setTimeout(() => resolve(empty), 8000); }),
           ]).finally(() => { if (timer) clearTimeout(timer); });
-          knowledge = { tables: kb.tables || [], rows: kb.rows || 0, chars: kb.chars || 0, cached: !!kb.cached, error: kb.error };
+          knowledge = {
+            ...knowledge,
+            tables: kb.tables || [], hitTables: kb.hitTables || [], rows: kb.rows || 0,
+            total: kb.total || 0, matched: kb.matched || 0, chars: kb.chars || 0,
+            cached: !!kb.cached, error: kb.error,
+          };
           if (kb.text) {
-            systemText += `\n\n【企业知识库（管理员统一绑定，只读参考）】来源子表：${(kb.tables || []).join('、')}（共 ${kb.rows} 条）。涉及项目、价格、功效、话术、FAQ、品牌资料时优先以这些资料为准；资料里没有的内容不要编造，可明确说明「知识库中暂无该资料」。\n${kb.text}`;
+            systemText += `\n\n【企业知识库 · 按本轮提问检索命中（管理员统一绑定，只读参考）】来源子表：${(kb.hitTables || []).join('、') || '—'}；本轮命中 ${kb.matched || 0} 条（候选共 ${kb.total || 0} 条）。回答涉及项目、价格、功效、话术、FAQ、品牌资料时，优先依据下面这些与用户提问相关的资料并说明依据；资料里没有的内容不要编造，可明确说明「知识库中暂无该资料」。没命中时只把下面少量概览当作线索，不要当作答案依据。\n${kb.text}`;
           }
         } catch { /* 知识库不可用不影响正常生成 */ }
       }

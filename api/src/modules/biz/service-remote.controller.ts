@@ -18,8 +18,9 @@ import { normalizeFeishuFields } from '../../common/feishu-fields';
  * 设计要点：
  * - 三张飞书子表：replies(AI回复记录) / kb(FAQ) / appointments(预约表)。
  *   「待人工接待」与「AI 回复记录」是同一张 replies 表的两个视图，绝不各绑一张表。
- * - 语义字段（状态列、待人工处理值、链接列、日期列、金额列）与列配置由管理员在
- *   「系统设置 → 门店表格绑定」写入 tableIds.serviceFields / serviceColumns，不硬编码列名。
+ * - 语义字段（状态列、待人工处理值、链接列、日期列、金额列）v2.8.61 起不再让管理员手填：
+ *   按飞书真实字段名 / 字段类型自动识别（inferFields），老库里已存的 tableIds.serviceFields
+ *   仍作为优先覆盖保留；列展示配置仍由管理员在「列顺序与可选列」里写 tableIds.serviceColumns。
  * - 数字一律由系统算，AI 不参与；读取失败时降级到 syncMappings 只读快照，不落业务库。
  */
 
@@ -32,7 +33,7 @@ const VIEWS = {
 type ViewName = keyof typeof VIEWS;
 const TABLE_KEYS = ['replies', 'kb', 'appointments'] as const;
 
-/** 语义字段缺省值；管理员可在绑定弹窗里按真实列名改写。 */
+/** 语义字段缺省值；v2.8.61 起只作为「自动识别不到」时的兜底，管理员不再手填。 */
 const DEFAULT_SERVICE_FIELDS = {
   status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL',
   kbFlag: '是否入知识库', date: '日期', amount: '金额',
@@ -79,6 +80,8 @@ interface Row {
  */
 interface PushConfig {
   webhookUrl: string; webhookSecret: string; chatLink: string; maxItems: number;
+  /** 推送卡片每条的「打开对话」链接取自哪一列；超管在飞书推送配置里按真实字段选。 */
+  linkField: string;
 }
 interface PushItem { time: string; customer: string; summary: string; status: string; source: string; url: string }
 /** 卡片标题固定带这个标记，便于在飞书群里一眼认出本系统推送。 */
@@ -105,7 +108,7 @@ export class ServiceRemoteController {
     return { binding: hit, sid: '' };
   }
 
-  /** 读取管理员配置的语义字段与列配置；配置缺失时用缺省值/飞书字段顺序，不报错。 */
+  /** 读取列配置，并兼容读老库里管理员手填过的语义字段；缺省值随后由 inferFields() 按真实字段校正。 */
   private config(binding: any): { fields: ServiceFields; columns: Record<string, any> } {
     const ids = this.feishu.tableIds(binding) as any;
     const sf = ids.serviceFields && typeof ids.serviceFields === 'object' && !Array.isArray(ids.serviceFields) ? ids.serviceFields : {};
@@ -117,6 +120,44 @@ export class ServiceRemoteController {
     const columns = ids.serviceColumns && typeof ids.serviceColumns === 'object' && !Array.isArray(ids.serviceColumns)
       ? ids.serviceColumns : {};
     return { fields, columns };
+  }
+
+  /**
+   * 语义字段自动识别（v2.8.61）：管理员不再手填列名，按飞书真实字段名 / 类型 / 单选选项推断。
+   * 老库里已保存的 serviceFields 只要列名还在这张表里就继续优先生效（向后兼容）；
+   * 只有列名对不上（换表、改列名、新门店）时才按关键词接管，避免「界面删了功能就错」。
+   * 离线快照没有字段元数据，直接沿用配置，不猜。
+   */
+  private inferFields(
+    cfg: { fields: ServiceFields; columns: Record<string, any> },
+    types: Record<string, number>,
+    meta?: Record<string, { type: number; options: string[] }>,
+  ): { fields: ServiceFields; columns: Record<string, any> } {
+    const names = Object.keys(types || {});
+    if (!names.length) return cfg;
+    const has = (n: string) => !!n && names.includes(n);
+    const guess = (re: RegExp, writable = false) => names.find((n) => re.test(n)
+      && (!writable || (this.feishu.isWritableFieldType(types[n]) && Number(types[n]) !== 11))) || '';
+    const fields: ServiceFields = { ...cfg.fields };
+
+    if (!has(fields.status)) fields.status = guess(/接待[状狀][态態]|[状狀][态態]|处理[状狀][态態]|status/i, true);
+    // 「待人工处理」的文字也可能是「待人工接待 / 待跟进」：优先从状态列的真实选项里认
+    const opts = meta?.[fields.status]?.options || [];
+    if (opts.length && !opts.includes(fields.pendingValue)) {
+      fields.pendingValue = opts.find((o) => /待人工|待处理|待接待|待跟进|未处理|待回复/i.test(o)) || fields.pendingValue;
+    }
+
+    // 链接列优先用管理员在「列顺序与可选列」里勾的「链接」，再按常见列名猜
+    const rawLink = cfg.columns?.queue?.link ?? cfg.columns?.replies?.link;
+    const linkCols = (Array.isArray(rawLink) ? rawLink.map(String) : []).filter((n) => names.includes(n));
+    if (!has(fields.chatUrl)) fields.chatUrl = linkCols[0] || guess(/chat.?url|对话链接|聊天链接|会话链接|链接|url/i);
+    // 推送跳转链接列由超管在「飞书推送配置」里单独选，这里不猜，留空即沿用 chatUrl
+    if (!has(fields.pushUrl)) fields.pushUrl = '';
+
+    if (!has(fields.kbFlag)) fields.kbFlag = guess(/知[识識][库庫]|入[库庫]|kb/i, true);
+    fields.date = this.dateField({ fields }, types);
+    if (!has(fields.amount)) fields.amount = guess(/成交[额額]?|[（(]?实收|收款|订单金额|金额|总价|amount|price/i);
+    return { fields, columns: cfg.columns };
   }
 
   private async tableId(binding: any, view: ViewName): Promise<string> {
@@ -294,13 +335,14 @@ export class ServiceRemoteController {
       ]);
       const types: Record<string, number> = {};
       for (const [name, m] of Object.entries(meta)) types[name] = m.type;
-      const rows = records.map((r) => this.toRow(r, cfg, types));
+      const eff = this.inferFields(cfg, types, meta);
+      const rows = records.map((r) => this.toRow(r, eff, types));
       this.saveSnapshot(binding, view, sid, rows, tableId).catch(() => {});
-      return { rows, types, meta, tableId, offline: false };
+      return { rows, types, meta, tableId, offline: false, cfg: eff };
     } catch (e: any) {
       const snap = await this.loadSnapshot(view, sid);
       if (!snap) throw e;
-      return { rows: snap, types: {} as Record<string, number>, meta: {} as Record<string, any>, tableId, offline: true };
+      return { rows: snap, types: {} as Record<string, number>, meta: {} as Record<string, any>, tableId, offline: true, cfg };
     }
   }
 
@@ -322,15 +364,15 @@ export class ServiceRemoteController {
     const v = view as ViewName;
     const { binding, sid } = await this.binding(storeId);
     const cfg = this.config(binding);
-    const { rows, types, meta, tableId, offline } = await this.readRows(binding, v, sid, cfg);
+    const { rows, types, meta, tableId, offline, cfg: eff } = await this.readRows(binding, v, sid, cfg);
     // 离线快照没有字段类型元数据，从快照行反推列名，保证降级时列仍可显示
     const effectiveTypes = Object.keys(types).length ? types
       : Object.fromEntries((rows[0]?.payload?.fields || []).map((f) => [f.label, 1]));
-    const colCfg = this.colConfig(v, cfg, effectiveTypes);
+    const colCfg = this.colConfig(v, eff, effectiveTypes);
 
     let filtered = rows;
     if (v === 'queue') {
-      const status = cfg.fields.status, want = cfg.fields.pendingValue;
+      const status = eff.fields.status, want = eff.fields.pendingValue;
       filtered = rows.filter((r) => this.cell(r, status).trim() === want);
     }
     let range: { start: string; end: string; label: string } | null = null;
@@ -350,9 +392,9 @@ export class ServiceRemoteController {
       rows: page,
       // options 供编辑弹窗做下拉；单选/多选只能从飞书真实选项里选，手打会写不进去
       columns: Object.keys(effectiveTypes).map((name) => ({ name, type: effectiveTypes[name], options: meta?.[name]?.options || [] })),
-      config: colCfg, fields: cfg.fields,
+      config: colCfg, fields: eff.fields,
       // 编辑权限位与可编辑列由服务端下发，前端只负责按 app.can() 决定按钮显隐
-      editModule: EDIT_MODULE[v], editable: offline ? [] : this.editableFields(v, cfg, effectiveTypes),
+      editModule: EDIT_MODULE[v], editable: offline ? [] : this.editableFields(v, eff, effectiveTypes),
       canCreate: v === 'appointments' && !offline,
       total: filtered.length, cursor: c, limit: l, hasMore: c + page.length < filtered.length,
       range, offline,
@@ -373,7 +415,7 @@ export class ServiceRemoteController {
     try {
       const rep = await this.readRows(binding, 'replies', sid, cfg);
       out.repliesCount = rep.rows.length;
-      out.pendingCount = rep.rows.filter((r) => this.cell(r, cfg.fields.status).trim() === cfg.fields.pendingValue).length;
+      out.pendingCount = rep.rows.filter((r) => this.cell(r, rep.cfg.fields.status).trim() === rep.cfg.fields.pendingValue).length;
       out.offline = rep.offline;
     } catch { /* 单表失败不给整页报错，其它卡照常显示 */ }
     try {
@@ -387,7 +429,7 @@ export class ServiceRemoteController {
       out.monthLabel = range.label;
       out.dealTotal = ap.rows
         .filter((r) => r.date && r.date >= range.start && r.date <= range.end)
-        .reduce((s, r) => s + this.num(r, cfg.fields.amount), 0);
+        .reduce((s, r) => s + this.num(r, ap.cfg.fields.amount), 0);
       out.offline = out.offline || ap.offline;
     } catch { /* 同上 */ }
     return out;
@@ -406,10 +448,11 @@ export class ServiceRemoteController {
     const meta = await this.feishu.listFieldMeta(binding, tableId);
     const types: Record<string, number> = {};
     for (const [name, m] of Object.entries(meta)) types[name] = m.type;
+    const eff = this.inferFields(cfg, types, meta);
     return {
       ok: true, view: v, tableId,
       fields: Object.keys(meta).map((name) => ({ name, type: meta[name].type, options: meta[name].options })),
-      editable: this.editableFields(v, cfg, types),
+      editable: this.editableFields(v, eff, types),
     };
   }
 
@@ -438,9 +481,10 @@ export class ServiceRemoteController {
     const cfg = this.config(binding);
     const tableId = await this.tableId(binding, rule.view);
     const types = await this.feishu.listFieldTypes(binding, tableId);
-    const allowed = this.editableFields(rule.view as ViewName, cfg, types);
+    const eff = this.inferFields(cfg, types);
+    const allowed = this.editableFields(rule.view as ViewName, eff, types);
     if (!allowed.length) {
-      throw new BadRequestException(`「${rule.label}」没有可编辑字段：请管理员先在「系统设置 → 门店表格绑定」绑定子表并配置语义字段`);
+      throw new BadRequestException(`「${rule.label}」没有可编辑字段：请管理员先在「系统设置 → 门店表格绑定 → AI 客服接待 · 列顺序与可选列」勾「可编辑」`);
     }
     if (!body.fields || typeof body.fields !== 'object' || Array.isArray(body.fields)) {
       throw new BadRequestException('没有提交要保存的字段');
@@ -509,6 +553,7 @@ export class ServiceRemoteController {
       webhookSecret: String(raw.webhookSecret || ''),
       chatLink: String(raw.chatLink || '').trim(),
       maxItems: Math.max(1, Math.min(10, Number(raw.maxItems) || 5)),
+      linkField: String(raw.linkField || '').trim().slice(0, 64),
     };
   }
 
@@ -516,30 +561,40 @@ export class ServiceRemoteController {
   private publicPushConfig(c: PushConfig) {
     return {
       webhookUrl: c.webhookUrl, hasSecret: !!c.webhookSecret,
-      chatLink: c.chatLink, maxItems: c.maxItems,
+      chatLink: c.chatLink, maxItems: c.maxItems, linkField: c.linkField,
     };
+  }
+
+  /** 推送配置页「跳转链接列」下拉：读当前生效门店的「待人工接待」表真实字段（超管专属）。 */
+  private async pushLinkOptions(): Promise<string[]> {
+    try {
+      const { binding } = await this.binding();
+      const tableId = await this.tableId(binding, 'queue');
+      const meta = await this.feishu.listFieldMeta(binding, tableId);
+      return Object.keys(meta);
+    } catch { return []; }
   }
 
   /** 模式 A 数据源：待人工接待队列，与「待人工接待」页签同源同排序。 */
   private async queueForPush(storeId?: string) {
     const { binding, sid } = await this.binding(storeId);
     const cfg = this.config(binding);
-    const { rows, types, offline } = await this.readRows(binding, 'queue', sid, cfg);
-    const status = cfg.fields.status, want = cfg.fields.pendingValue;
+    const { rows, types, offline, cfg: eff } = await this.readRows(binding, 'queue', sid, cfg);
+    const status = eff.fields.status, want = eff.fields.pendingValue;
     const list = rows.filter((r) => this.cell(r, status).trim() === want)
       .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt - a.createdAt) || b.id.localeCompare(a.id));
-    return { rows: list, cfg, types, offline };
+    return { rows: list, cfg: eff, types, offline };
   }
 
   /**
-   * 推送卡片每条的跳转链接列：管理员在「系统设置 → 门店表格绑定 → AI 客服接待 · 语义字段」
-   * 里选的「推送跳转链接列」优先；没选则沿用 chatUrl，再退到后台勾的「链接」列。
+   * 推送卡片每条的跳转链接列：v2.8.61 起由超管在「飞书推送配置 → 跳转链接列」按真实字段选（preferred）；
+   * 没选则沿用老库 serviceFields.pushUrl / chatUrl，再退到后台勾的「链接」列。
    * 必须是这张表里真实存在的字段，离线快照没有字段元数据时不给链接（不猜）。
    */
-  private pushLinkField(cfg: { fields: ServiceFields; columns: Record<string, any> }, types: Record<string, number>): string {
+  private pushLinkField(cfg: { fields: ServiceFields; columns: Record<string, any> }, types: Record<string, number>, preferred = ''): string {
     const names = Object.keys(types || {});
     if (!names.length) return '';
-    const candidates = [cfg.fields.pushUrl, cfg.fields.chatUrl, ...this.colConfig('queue', cfg, types).link];
+    const candidates = [preferred, cfg.fields.pushUrl, cfg.fields.chatUrl, ...this.colConfig('queue', cfg, types).link];
     return candidates.map((s) => String(s || '').trim()).find((s) => names.includes(s)) || '';
   }
 
@@ -614,7 +669,7 @@ export class ServiceRemoteController {
   @Get('push/config')
   async pushConfigGet() {
     const cfg = await this.loadPushConfig();
-    return { ok: true, config: this.publicPushConfig(cfg) };
+    return { ok: true, config: this.publicPushConfig(cfg), linkFields: await this.pushLinkOptions() };
   }
 
   /**
@@ -632,6 +687,8 @@ export class ServiceRemoteController {
       webhookSecret: body?.clearSecret ? '' : (typeof body?.webhookSecret === 'string' && body.webhookSecret.trim() ? body.webhookSecret.trim() : old.webhookSecret),
       chatLink: String(body?.chatLink ?? old.chatLink).trim(),
       maxItems: Math.max(1, Math.min(10, Number(body?.maxItems ?? old.maxItems) || 5)),
+      // 只在本次提交里带了这个键时才改；不带则沿用，避免别的入口保存配置时把它清空
+      linkField: body?.linkField === undefined ? old.linkField : String(body.linkField || '').trim().slice(0, 64),
     };
     if (next.webhookUrl && !PUSH_WEBHOOK_RE.test(next.webhookUrl)) {
       throw new BadRequestException('Webhook 地址需为飞书群机器人地址：https://open.feishu.cn/open-apis/bot/v2/hook/…');
@@ -639,6 +696,12 @@ export class ServiceRemoteController {
     // 群链接只给「在飞书打开群」按钮做跳转，不是读群凭证；仍限制官方域名避免钓鱼外链
     if (next.chatLink && !PUSH_LINK_RE.test(next.chatLink)) {
       throw new BadRequestException('群链接需为飞书官方地址（applink.feishu.cn 或 open.feishu.cn）');
+    }
+    if (next.linkField) {
+      const fields = await this.pushLinkOptions();
+      if (fields.length && !fields.includes(next.linkField)) {
+        throw new BadRequestException('跳转链接列需为「待人工接待」表里真实存在的字段，请从下拉里选');
+      }
     }
     const patch = { servicePushConfig: JSON.stringify(next), updatedAt: Date.now() };
     const row = await this.pushRow();
@@ -657,7 +720,7 @@ export class ServiceRemoteController {
   async pushPreview(@Query('storeId') storeId?: string, @Query('limit') limit?: string) {
     const lim = Math.max(1, Math.min(20, Number(limit) || 20));
     const q = await this.queueForPush(storeId);
-    const linkField = this.pushLinkField(q.cfg, q.types);
+    const linkField = this.pushLinkField(q.cfg, q.types, (await this.loadPushConfig()).linkField);
     const items = this.toPushItems(q.rows, q.cfg, lim, linkField);
     const card = this.buildPushCard(items, linkField);
     return { ok: true, items, total: q.rows.length, card, linkField, linkCount: items.filter((i) => i.url).length, offline: q.offline };
@@ -671,7 +734,7 @@ export class ServiceRemoteController {
     const cfg = await this.loadPushConfig();
     if (!cfg.webhookUrl) throw new BadRequestException('请先填写飞书群机器人 Webhook 地址并保存');
     const q = await this.queueForPush(body?.storeId);
-    const linkField = this.pushLinkField(q.cfg, q.types);
+    const linkField = this.pushLinkField(q.cfg, q.types, cfg.linkField);
     const items = this.toPushItems(q.rows, q.cfg, cfg.maxItems, linkField);
     await this.feishu.sendWebhookCard(cfg.webhookUrl, this.buildPushCard(items, linkField), cfg.webhookSecret);
     await this.audit.log('客服飞书推送卡片', 'service_push', { userId: user.id, ip: req.ip, storeId: body?.storeId || null });

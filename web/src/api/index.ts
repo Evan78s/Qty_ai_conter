@@ -77,8 +77,8 @@ function demoResponse(path: string, method: string): any {
   }
   if (path.includes('/biz/')) return isGet ? [] : { ok: true, id: 'demo' };
   if (path.startsWith('/service-remote/push')) {
-    const demoCfg = { webhookUrl: '', hasSecret: false, chatLink: '', maxItems: 5 };
-    if (path.includes('/push/config')) return { ok: true, config: demoCfg };
+    const demoCfg = { webhookUrl: '', hasSecret: false, chatLink: '', maxItems: 5, linkField: '' };
+    if (path.includes('/push/config')) return isGet ? { ok: true, config: demoCfg, linkFields: [] } : { ok: true, config: demoCfg };
     if (path.includes('/push/preview')) return { ok: true, items: [], total: 0, card: null, linkField: '', linkCount: 0, offline: false };
     if (path.includes('/push/send')) return { ok: true, sent: 0, where: 'webhook' };
   }
@@ -291,6 +291,8 @@ export const api = {
   aiModels: (body: { which?: 'global' | 'personal'; apiKey?: string; baseUrl?: string } = {}) => raw('/ai-config/models', { method: 'POST', body: JSON.stringify(body) }),
   aiChat: (body: {
     prompt?: string; system?: string; scene?: string; preferGlobal?: boolean; images?: string[];
+    /** 是否按本轮用户提示检索调用统一知识库；不传 = 开启（仅 assistant / social 场景生效） */
+    useKnowledge?: boolean;
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) => raw('/ai-config/chat', { method: 'POST', body: JSON.stringify(body) }),
   // 素材工坊 Skill 管理（全局由超管设定，用户只能装自己的）
@@ -353,7 +355,7 @@ export const api = {
     raw(`/service-remote/write/${kind}`, { method: 'POST', body: JSON.stringify(body) }),
   // 飞书推送（仅模式 A 表驱动 + Webhook；配置、预览、发送接口均仅公司总管理员可访问）
   servicePushConfig: () => raw('/service-remote/push/config'),
-  servicePushSave: (body: { webhookUrl?: string; webhookSecret?: string; clearSecret?: boolean; chatLink?: string; maxItems?: number }) =>
+  servicePushSave: (body: { webhookUrl?: string; webhookSecret?: string; clearSecret?: boolean; chatLink?: string; maxItems?: number; linkField?: string }) =>
     raw('/service-remote/push/config', { method: 'POST', body: JSON.stringify(body) }),
   servicePushPreview: (p: { storeId?: string; limit?: number } = {}) => {
     const q = new URLSearchParams();

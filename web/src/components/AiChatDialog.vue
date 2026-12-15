@@ -33,7 +33,7 @@
       <div v-for="(m, i) in messages" :key="i" class="msg" :class="m.role">
         <div class="avatar">{{ m.role === 'user' ? '我' : 'AI' }}</div>
         <div class="bubble">
-          <div class="role">{{ m.role === 'user' ? '你' : 'AI 助手' }}</div>
+          <div class="role">{{ m.role === 'user' ? '你' : 'AI 助手' }}<span v-if="m.kb" style="margin-left:8px;color:var(--green-d)">{{ m.kb }}</span></div>
           <AiMedia :media="m.media" />
           <div v-if="m.content" class="content">{{ m.content }}</div>
         </div>
@@ -56,6 +56,8 @@
       />
       <div class="input-actions">
         <span class="tip">Enter 发送 · Shift + Enter 换行</span>
+        <el-switch v-model="useKb" size="small" inline-prompt active-text="知识库" inactive-text="不查库"
+          title="开启后按本轮提示检索管理员统一绑定的飞书知识库，并只把命中内容作为参考" />
         <el-button size="small" :disabled="sending || !messages.length" @click="clear">清空记录</el-button>
         <el-button size="small" type="primary" :loading="sending" :disabled="!input.trim()" @click="send">发送</el-button>
       </div>
@@ -84,10 +86,11 @@ const props = withDefaults(defineProps<{
 });
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>();
 
-interface Msg { role: 'user' | 'assistant'; content: string; media?: any[] }
+interface Msg { role: 'user' | 'assistant'; content: string; media?: any[]; kb?: string }
 const messages = ref<Msg[]>([]);
 const input = ref('');
 const sending = ref(false);
+const useKb = ref(true);
 const modelLabel = ref(''); const kbLabel = ref('');
 const bodyRef = ref<HTMLElement | null>(null);
 const quickPrompts = [
@@ -102,7 +105,7 @@ function scrollBottom() {
 
 function clear() {
   messages.value = [];
-  modelLabel.value = '';
+  modelLabel.value = ''; kbLabel.value = '';
   scrollBottom();
 }
 
@@ -119,11 +122,14 @@ async function send() {
       messages: messages.value.map((m) => ({ role: m.role, content: m.content })),
       system: props.system,
       scene: props.scene || undefined,
+      useKnowledge: useKb.value,
     });
     if (data?.model) modelLabel.value = data.model;
-    kbLabel.value = data?.knowledge?.tables?.length ? `📚 知识库 ${data.knowledge.tables.length} 表` : '';
+    const k = data?.knowledge || {};
+    const kbTag = k.matched ? `📚 知识库命中 ${k.matched} 条` : (k.tables?.length ? `📚 知识库 ${k.tables.length} 表 · 未命中` : '');
+    kbLabel.value = kbTag;
     const media = Array.isArray(data?.media) ? data.media : [];
-    messages.value.push({ role: 'assistant', content: data?.content || (media.length ? '' : '（模型未返回内容）'), media });
+    messages.value.push({ role: 'assistant', content: data?.content || (media.length ? '' : '（模型未返回内容）'), media, kb: kbTag });
   } catch (e: any) {
     const msg = e?.message || '请求失败';
     messages.value.push({ role: 'assistant', content: `⚠️ ${msg}` });

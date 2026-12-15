@@ -120,6 +120,8 @@
             <input ref="fileInput" type="file" multiple accept="image/*" style="display:none" @change="onFiles" />
             <el-button size="small" :disabled="sending" @click="fileInput?.click()">上传图片</el-button>
             <span class="tip">对话自动保存到你的账号</span>
+            <el-switch v-model="useKb" size="small" inline-prompt active-text="知识库" inactive-text="不查库"
+              title="开启后按本轮提示检索管理员统一绑定的飞书知识库，并只把命中内容作为参考" />
             <el-button size="small" type="primary" :loading="sending" :disabled="!input.trim() && !pendingImages.length" @click="send">发送</el-button>
           </div>
         </div>
@@ -151,6 +153,8 @@ const messages = ref<Msg[]>([]);
 const input = ref('');
 const search = ref('');
 const sending = ref(false);
+/** 是否按本轮提示检索调用管理员统一绑定的飞书知识库（默认开，用户可临时关掉）。 */
+const useKb = ref(true);
 const bodyRef = ref<HTMLElement | null>(null);
 // 图片：待发送的 dataURL + 拖放高亮（与对账 Agent 一致）
 const pendingImages = ref<PendingImage[]>([]);
@@ -403,10 +407,11 @@ async function send() {
     try {
       // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
       // 传 scene=assistant：让「AI 模型与密钥 → 场景模型绑定」里给 AI 助手单独指定的模型生效
-      const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant' });
+      const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant', useKnowledge: useKb.value });
       const media = Array.isArray(data?.media) ? data.media : [];
+      const k = data?.knowledge || {};
       reply = { role: 'assistant', content: data?.content || (media.length ? '' : '（模型未返回内容）'), model: data?.model || '', skill: data?.skill?.name || '',
-        kb: data?.knowledge?.tables?.length ? `知识库 ${data.knowledge.tables.length} 表` : '', media };
+        kb: k.matched ? `知识库命中 ${k.matched} 条` : (k.tables?.length ? `知识库 ${k.tables.length} 表 · 未命中` : ''), media };
       pendingImages.value = []; // 发送成功才清图，失败时保留方便重试
     } catch (e: any) {
       reply = { role: 'error', content: `⚠️ ${e?.message || '请求失败'}` };
