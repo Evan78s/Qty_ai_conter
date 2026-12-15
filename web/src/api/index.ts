@@ -79,7 +79,11 @@ function demoResponse(path: string, method: string): any {
   if (path.startsWith('/service-remote/push')) {
     const demoCfg = { webhookUrl: '', hasSecret: false, chatLink: '', maxItems: 5, linkField: '' };
     if (path.includes('/push/config')) return isGet ? { ok: true, config: demoCfg, linkFields: [] } : { ok: true, config: demoCfg };
-    if (path.includes('/push/preview')) return { ok: true, items: [], total: 0, card: null, linkField: '', linkCount: 0, offline: false };
+    if (path.includes('/push/preview')) {
+      const demoCard = { config: { wide_screen_mode: true }, header: { template: 'green', title: { tag: 'plain_text', content: 'AI 客服待接待提醒（0 条）' } }, elements: [] };
+      const demoMsg = { messageId: 'local-preview', title: 'AI 客服待接待提醒（0 条）', template: 'green', time: '', sender: '鵲太醫 AI 运营工作台', senderType: 'local', local: true, items: [], card: demoCard };
+      return { ok: true, messages: [demoMsg], group: { chatName: '飞书客服接待群', chatLink: '' }, items: [], total: 0, card: demoCard, linkField: '', linkCount: 0, offline: false };
+    }
     if (path.includes('/push/send')) return { ok: true, sent: 0, where: 'webhook' };
   }
   if (path.startsWith('/service-remote')) {

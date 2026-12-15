@@ -37,7 +37,7 @@ const TABLE_KEYS = ['replies', 'kb', 'appointments'] as const;
 const DEFAULT_SERVICE_FIELDS = {
   status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL',
   kbFlag: '是否入知识库', date: '日期', amount: '金额',
-  /** 推送卡片每条的「打开」链接列；留空则沿用 chatUrl，管理员在后台按真实字段选择。 */
+  /** 点开卡片后详情里的跳转链接列；留空则沿用 chatUrl（通常是「WA Chat URL」）。 */
   pushUrl: '',
 };
 type ServiceFields = typeof DEFAULT_SERVICE_FIELDS;
@@ -77,13 +77,20 @@ interface Row {
  * 群机器人 Webhook 发送。模式 B（应用机器人读群历史卡片）已下线：读群需应用机器人
  * 进群 + 敏感权限 + 发布版本，而实际用途只有「看群里已有的卡片」，投入产出不成立。
  * 配置页含 Webhook 地址与加签密钥，属敏感凭证，仅公司总管理员可访问（SuperOnlyGuard）。
+ * v2.8.62 起卡片本体恢复干净模板：逐条链接不再印在卡片上，用户在预览的群卡片窗口里
+ * 点开卡片，抽屉详情中才显示每条的 WA Chat URL 并可点击跳转。
  */
 interface PushConfig {
   webhookUrl: string; webhookSecret: string; chatLink: string; maxItems: number;
-  /** 推送卡片每条的「打开对话」链接取自哪一列；超管在飞书推送配置里按真实字段选。 */
+  /** 点开卡片后详情里每条的跳转链接取自哪一列；超管在飞书推送配置里按真实字段选。 */
   linkField: string;
 }
 interface PushItem { time: string; customer: string; summary: string; status: string; source: string; url: string }
+/** 群卡片窗口里的一条消息 = 一张卡片；A 模式只有一张「本地预览卡片」（尚未发到飞书群）。 */
+interface PushMessage {
+  messageId: string; title: string; template: string; time: string;
+  sender: string; senderType: 'local'; items: PushItem[]; card: any; local: true;
+}
 /** 卡片标题固定带这个标记，便于在飞书群里一眼认出本系统推送。 */
 const PUSH_CARD_MARK = 'AI 客服待接待提醒';
 const PUSH_WEBHOOK_RE = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]+$/;
@@ -587,8 +594,8 @@ export class ServiceRemoteController {
   }
 
   /**
-   * 推送卡片每条的跳转链接列：v2.8.61 起由超管在「飞书推送配置 → 跳转链接列」按真实字段选（preferred）；
-   * 没选则沿用老库 serviceFields.pushUrl / chatUrl，再退到后台勾的「链接」列。
+   * 点开卡片后详情里的跳转链接列：v2.8.61 起由超管在「飞书推送配置 → 跳转链接列」按真实字段选（preferred）；
+   * 没选则沿用老库 serviceFields.pushUrl / chatUrl（通常即「WA Chat URL」），再退到后台勾的「链接」列。
    * 必须是这张表里真实存在的字段，离线快照没有字段元数据时不给链接（不猜）。
    */
   private pushLinkField(cfg: { fields: ServiceFields; columns: Record<string, any> }, types: Record<string, number>, preferred = ''): string {
@@ -640,15 +647,14 @@ export class ServiceRemoteController {
     return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   }
 
-  /** 固定模板的条目文本。 */
+  /** 固定模板的条目文本：卡片本体不放逐条链接，链接在点开卡片后的详情里给。 */
   private pushItemText(it: PushItem, idx: number): string {
-    const link = it.url ? `\n[打开对话 ↗](${it.url})` : '';
-    return `**${idx + 1}. ${it.customer || '未知客户'}**｜${it.time || '—'}\n摘要：${it.summary || '—'}\n状态：${it.status || '—'}　来源：${it.source || '—'}${link}`;
+    return `**${idx + 1}. ${it.customer || '未知客户'}**｜${it.time || '—'}\n摘要：${it.summary || '—'}\n状态：${it.status || '—'}　来源：${it.source || '—'}`;
   }
 
-  private buildPushCard(items: PushItem[], linkField = ''): any {
+  private buildPushCard(items: PushItem[]): any {
     const elements: any[] = [
-      { tag: 'div', text: { tag: 'lark_md', content: `**待人工接待**：${items.length} 条\n**数据来源**：AI 回复记录表（表驱动）\n**跳转链接列**：${linkField || '未配置'}` } },
+      { tag: 'div', text: { tag: 'lark_md', content: `**待人工接待**：${items.length} 条\n**数据来源**：AI 回复记录表（表驱动）` } },
       { tag: 'hr' },
     ];
     if (!items.length) elements.push({ tag: 'div', text: { tag: 'lark_md', content: '当前没有待人工接待的记录。' } });
@@ -712,18 +718,31 @@ export class ServiceRemoteController {
   }
 
   /**
-   * 推送预览（仅公司总管理员）：实时读「待人工接待」队列，返回将要发送的条目与卡片 JSON。
+   * 推送预览（仅公司总管理员）：实时读「待人工接待」队列，合成一张「本地预览卡片」，
+   * 以群卡片窗口的消息形态返回；点开卡片后的详情里能看到每条的 WA Chat URL（可点击）。
    * 这里只是合成、尚未发送；点「发送卡片到群」才会经 Webhook 推到飞书群。
    */
   @UseGuards(SuperOnlyGuard)
   @Get('push/preview')
   async pushPreview(@Query('storeId') storeId?: string, @Query('limit') limit?: string) {
     const lim = Math.max(1, Math.min(20, Number(limit) || 20));
+    const cfg = await this.loadPushConfig();
     const q = await this.queueForPush(storeId);
-    const linkField = this.pushLinkField(q.cfg, q.types, (await this.loadPushConfig()).linkField);
+    const linkField = this.pushLinkField(q.cfg, q.types, cfg.linkField);
     const items = this.toPushItems(q.rows, q.cfg, lim, linkField);
-    const card = this.buildPushCard(items, linkField);
-    return { ok: true, items, total: q.rows.length, card, linkField, linkCount: items.filter((i) => i.url).length, offline: q.offline };
+    const card = this.buildPushCard(items);
+    const message: PushMessage = {
+      messageId: 'local-preview', title: String(card.header.title.content),
+      template: String(card.header.template), time: this.bjNow(),
+      sender: '鵲太醫 AI 运营工作台', senderType: 'local', items, card, local: true,
+    };
+    const group = { chatName: '飞书客服接待群', chatLink: cfg.chatLink };
+    return {
+      ok: true, messages: [message], group,
+      // 兼容字段：老前端 / 外部调用仍能拿到条目与卡片 JSON
+      items, total: q.rows.length, card, linkField,
+      linkCount: items.filter((i) => i.url).length, offline: q.offline,
+    };
   }
 
   /** 发送（仅公司总管理员）：按固定模板生成卡片，经群机器人 Webhook 推送，条数取 maxItems。 */
@@ -736,7 +755,7 @@ export class ServiceRemoteController {
     const q = await this.queueForPush(body?.storeId);
     const linkField = this.pushLinkField(q.cfg, q.types, cfg.linkField);
     const items = this.toPushItems(q.rows, q.cfg, cfg.maxItems, linkField);
-    await this.feishu.sendWebhookCard(cfg.webhookUrl, this.buildPushCard(items, linkField), cfg.webhookSecret);
+    await this.feishu.sendWebhookCard(cfg.webhookUrl, this.buildPushCard(items), cfg.webhookSecret);
     await this.audit.log('客服飞书推送卡片', 'service_push', { userId: user.id, ip: req.ip, storeId: body?.storeId || null });
     return { ok: true, sent: items.length, where: 'webhook' };
   }

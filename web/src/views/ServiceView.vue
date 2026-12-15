@@ -36,7 +36,7 @@
             </div>
           </div>
           <div class="card-b">
-            <div class="mini-note" style="margin-bottom:10px">系统读取「待人工接待」队列（与页签同源），生成固定模板卡片，经<b>群机器人 Webhook</b> 推送到飞书群。本页含 Webhook 地址与加签密钥，<b>仅公司总管理员可见、可配置</b>，不按角色授权。群链接只用于「在飞书打开群」跳转，不是读群凭证。<b>卡片每条的「跳转链接列」就在本页按飞书真实字段选择</b>（v2.8.61 起从语义字段面板挪来，仅公司总管理员可改），留空沿用后台勾的「链接」列；只有 http/https 链接才会生成「打开对话」。</div>
+            <div class="mini-note" style="margin-bottom:10px">系统读取「待人工接待」队列（与页签同源），生成<b>飞书群卡片</b>，经<b>群机器人 Webhook</b> 推送到飞书群。本页含 Webhook 地址与加签密钥，<b>仅公司总管理员可见、可配置</b>，不按角色授权。群链接只用于「在飞书打开群」跳转，不是读群凭证。下方预览按<b>飞书群卡片的样子</b>展示，<b>点开卡片</b>可看每条完整信息与 WA Chat URL（可点击跳转）；链接取自本页的「跳转链接列」，默认即飞书表里的「WA Chat URL」。卡片本身不放逐条链接。</div>
             <el-form label-position="top" style="max-width:640px">
               <el-form-item label="群机器人 Webhook 地址">
                 <el-input v-model="pushForm.webhookUrl" :disabled="!canPushEdit" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
@@ -50,11 +50,11 @@
               <el-form-item label="卡片最多展示条数（1~10）">
                 <el-input-number v-model="pushForm.maxItems" :min="1" :max="10" :disabled="!canPushEdit" size="small" />
               </el-form-item>
-              <el-form-item label="跳转链接列（推送卡片每条的「打开对话」取自这列）">
-                <el-select v-model="pushForm.linkField" :disabled="!canPushEdit" clearable filterable style="width:100%" placeholder="不选则自动沿用链接列">
+              <el-form-item label="跳转链接列（点开卡片后每条的 WA Chat URL 取自这列）">
+                <el-select v-model="pushForm.linkField" :disabled="!canPushEdit" clearable filterable style="width:100%" placeholder="不选则自动沿用「WA Chat URL」列">
                   <el-option v-for="f in pushLinkOptions" :key="f" :label="f" :value="f" />
                 </el-select>
-                <div class="mini-note" style="margin-top:4px">下拉来自「待人工接待」表的飞书真实字段，<b>由管理员按实际表格选择</b>；留空则沿用后台「列顺序与可选列」里勾的「链接」列。本页仅公司总管理员可配置。</div>
+                <div class="mini-note" style="margin-top:4px">下拉来自「待人工接待」表的飞书真实字段，<b>由管理员按实际表格选择</b>；一般就选「WA Chat URL」。留空则自动沿用该列或后台勾的「链接」列。链接只在<b>点开卡片后的详情</b>里显示并可点击，只有 http/https 才会生成。本页仅公司总管理员可配置。</div>
               </el-form-item>
               <el-form-item label="群链接（可选，点「在飞书打开群」时跳转）">
                 <el-input v-model="pushForm.chatLink" :disabled="!canPushEdit" placeholder="https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=…" />
@@ -69,43 +69,79 @@
         </div>
 
         <div class="card" style="margin-top:14px">
-            <div class="card-h">
-              <h3>推送预览</h3>
-              <div style="display:flex;gap:8px;align-items:center">
-                <el-tag size="small" type="info">本地预览 · 未发送</el-tag>
-                <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条待人工接待 · 卡片最多 {{ pushCfg.maxItems }} 条 · 跳转列「{{ pushLinkField || '未配置' }}」（{{ pushLinkCount }} 条有链接）</span>
+          <div class="card-h">
+            <h3>群卡片窗口 · {{ pushGroup.chatName || '飞书客服接待群' }}</h3>
+            <div style="display:flex;gap:8px;align-items:center">
+              <el-tag size="small" type="info">本地预览卡片 · 未发送</el-tag>
+              <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条待人工接待 · 卡片最多 {{ pushCfg.maxItems }} 条 · {{ pushLinkField || 'WA Chat URL' }}（{{ pushLinkCount }} 条有链接）</span>
               <el-button size="small" :loading="pushLoading" @click="loadPreview(true)">刷新预览</el-button>
               <el-button v-if="canPushEdit" size="small" type="primary" :loading="pushSending" @click="sendPush">发送卡片到群</el-button>
             </div>
           </div>
-          <div class="card-b" style="padding:0;overflow-x:auto">
-            <table class="sv-table">
-              <thead><tr><th>时间</th><th>客户</th><th>摘要</th><th>状态</th><th>来源</th><th>跳转链接</th></tr></thead>
-              <tbody>
-                <tr v-for="(it, i) in pushItems" :key="i">
-                  <td>{{ it.time || '—' }}</td>
-                  <td>{{ it.customer || '—' }}</td>
-                  <td><div class="wrap-text" :title="it.summary || ''">{{ it.summary || '—' }}</div></td>
-                  <td>{{ it.status || '—' }}</td>
-                  <td>{{ it.source || '—' }}</td>
-                  <td>
-                    <a v-if="it.url && safeUrl(it.url)" :href="safeUrl(it.url)" target="_blank" rel="noopener noreferrer" class="sv-link" :title="it.url">打开对话 ↗</a>
-                    <span v-else class="mini-note" style="margin:0">—</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-            <div v-if="!pushItems.length && !pushLoading" style="padding:24px;text-align:center;color:var(--ink2)">{{ pushError ? '预览读取失败，请检查上面的配置' : '当前没有待人工接待的记录' }}</div>
-            <div v-if="pushLoading && !pushItems.length" style="padding:24px;text-align:center;color:var(--ink2)">读取中…</div>
-          </div>
-          <div style="padding:10px 16px;border-top:1px solid var(--line2)">
-            <el-collapse>
-              <el-collapse-item title="查看将要发送的卡片原始数据（JSON）" name="raw">
-                <pre class="raw-json">{{ JSON.stringify(pushCard, null, 2) }}</pre>
-              </el-collapse-item>
-            </el-collapse>
+          <div class="chat-window">
+            <div class="chat-tip">按飞书群卡片的样子展示 · 点开卡片看每条完整信息与 WA Chat URL</div>
+            <div v-for="(m, mi) in pushMessages" :key="m.messageId + '-' + mi" class="chat-row">
+              <div class="chat-avatar" :class="{ local: m.local }">{{ m.local ? '台' : '机' }}</div>
+              <div class="chat-main">
+                <div class="chat-meta">
+                  <b>{{ m.sender }}</b><span>{{ m.time || '—' }}</span>
+                  <el-tag v-if="m.local" size="small" type="info">本地预览 · 未发送</el-tag>
+                </div>
+                <div class="chat-card" :class="['tpl-' + m.template]" @click="openCard(m)">
+                  <div class="cc-head">
+                    <span class="cc-title">{{ m.title }}</span>
+                    <span class="cc-count">{{ m.items.length }} 条</span>
+                  </div>
+                  <template v-if="m.items.length">
+                    <div v-for="(it, i) in m.items.slice(0, 3)" :key="i" class="cc-line">
+                      <b>{{ i + 1 }}. {{ it.customer || '未知客户' }}</b>
+                      <span class="cc-time">{{ it.time || '—' }}</span>
+                      <em class="cc-status">{{ it.status || '—' }}</em>
+                    </div>
+                    <div class="cc-summary">摘要：{{ firstSummary(m) }}</div>
+                    <div v-if="m.items.length > 3" class="cc-more">还有 {{ m.items.length - 3 }} 条 · 点击查看全部</div>
+                  </template>
+                  <div v-else class="cc-empty">当前没有待人工接待的记录。</div>
+                  <div class="cc-foot">鵲太醫 AI 运营工作台 · 点击查看完整卡片 ↗</div>
+                </div>
+              </div>
+            </div>
+            <div v-if="!pushMessages.length && !pushLoading" class="chat-empty">{{ pushError ? '预览读取失败，请检查上面的配置' : '当前没有可预览的推送卡片' }}</div>
+            <div v-if="pushLoading && !pushMessages.length" class="chat-empty">读取中…</div>
           </div>
         </div>
+
+        <el-drawer v-model="cardDrawer" :title="activeCard?.title || '卡片详情'" size="460px">
+          <div v-if="activeCard" class="drawer-body">
+            <div class="mini-note" style="margin-bottom:12px">
+              发送者：{{ activeCard.sender }} · {{ activeCard.time || '—' }}<br />
+              跳转链接字段：<b>{{ pushLinkField || 'WA Chat URL' }}</b>{{ activeCard.local ? ' · 本地预览（尚未发到飞书群）' : '' }}<br />
+              每条点「打开对话 ↗」即跳到该条在飞书表里登记的对话链接。
+            </div>
+            <div v-for="(it, i) in activeCard.items" :key="i" class="detail-item">
+              <div class="di-head"><b>{{ i + 1 }}. {{ it.customer || '未知客户' }}</b><span>{{ it.time || '—' }}</span></div>
+              <div class="di-row"><span>摘要</span>{{ it.summary || '—' }}</div>
+              <div class="di-row"><span>状态</span>{{ it.status || '—' }}</div>
+              <div class="di-row"><span>来源</span>{{ it.source || '—' }}</div>
+              <div class="di-row">
+                <span class="di-url-label">{{ pushLinkField || 'WA Chat URL' }}</span>
+                <a v-if="it.url && safeUrl(it.url)" :href="safeUrl(it.url)" target="_blank" rel="noopener noreferrer" class="sv-link" :title="it.url">打开对话 ↗</a>
+                <span v-else class="mini-note" style="margin:0">未登记链接</span>
+              </div>
+              <div v-if="it.url && safeUrl(it.url)" class="di-url" :title="it.url">{{ it.url }}</div>
+            </div>
+            <div v-if="!activeCard.items.length" class="mini-note">这张卡片没有待接待条目。</div>
+            <el-collapse style="margin-top:14px">
+              <el-collapse-item title="查看卡片原始数据（JSON）" name="raw">
+                <pre class="raw-json">{{ JSON.stringify(activeCard.card, null, 2) }}</pre>
+              </el-collapse-item>
+            </el-collapse>
+            <div style="margin-top:14px;display:flex;gap:8px">
+              <el-button v-if="chatOpenUrl" size="small" @click="openChat">在飞书打开群 ↗</el-button>
+              <el-button size="small" @click="cardDrawer = false">关闭</el-button>
+            </div>
+          </div>
+        </el-drawer>
       </template>
 
       <template v-else>
@@ -366,6 +402,10 @@ const pushForm = ref<any>({ webhookUrl: '', webhookSecret: '', clearSecret: fals
 /** 「跳转链接列」下拉：超管专属，来自当前生效门店「待人工接待」表的飞书真实字段。 */
 const pushLinkOptions = ref<string[]>([]);
 const pushItems = ref<any[]>([]); const pushTotal = ref(0); const pushCard = ref<any>(null);
+/** 群卡片窗口的一条消息 = 一张卡片；A 模式只合成一张「本地预览卡片」。 */
+const pushMessages = ref<any[]>([]);
+const pushGroup = ref<any>({ chatName: '飞书客服接待群', chatLink: '' });
+const cardDrawer = ref(false); const activeCard = ref<any>(null);
 const pushLinkField = ref(''); const pushLinkCount = ref(0);
 const pushLoading = ref(false); const pushSaving = ref(false); const pushSending = ref(false); const pushError = ref('');
 /** 页签已按超管隐藏；DEMO 本地预览放行，服务端另有 SuperOnlyGuard 兜底。 */
@@ -397,6 +437,11 @@ async function loadPushConfig() {
 function openChat() {
   if (chatOpenUrl.value) window.open(chatOpenUrl.value, '_blank', 'noopener,noreferrer');
 }
+/** 卡片上只露第一条摘要，点开抽屉才看每条完整信息与 WA Chat URL。 */
+function firstSummary(m: any): string {
+  return String(m?.items?.[0]?.summary || '—').slice(0, 80);
+}
+function openCard(m: any) { activeCard.value = m; cardDrawer.value = true; }
 async function savePush() {
   pushSaving.value = true; pushError.value = '';
   try {
@@ -418,11 +463,20 @@ async function loadPreview(_reset = true) {
     pushItems.value = Array.isArray(d?.items) ? d.items : [];
     pushTotal.value = Number(d?.total ?? pushItems.value.length);
     pushCard.value = d?.card ?? null;
+    // 群卡片窗口：后端已合成好本地预览卡片；老接口只回 items 时也能兜底成一张卡
+    const msgs: any[] = Array.isArray(d?.messages) ? d.messages : [];
+    pushMessages.value = msgs.length ? msgs : [{
+      messageId: 'local-preview', title: 'AI 客服待接待提醒（本地预览）', template: 'blue',
+      time: '', sender: '鵲太醫 AI 运营工作台', senderType: 'local', local: true,
+      items: pushItems.value, card: pushCard.value,
+    }];
+    pushGroup.value = d?.group || { chatName: '飞书客服接待群', chatLink: '' };
     pushLinkField.value = String(d?.linkField || '');
     pushLinkCount.value = Number(d?.linkCount || 0);
   } catch (e: any) {
     pushError.value = e?.message || '预览读取失败';
-    pushItems.value = []; pushCard.value = null; pushLinkField.value = ''; pushLinkCount.value = 0;
+    pushItems.value = []; pushMessages.value = []; pushCard.value = null;
+    pushLinkField.value = ''; pushLinkCount.value = 0; activeCard.value = null;
   } finally { pushLoading.value = false; }
 }
 async function sendPush() {
@@ -450,6 +504,38 @@ onMounted(reload);
 .sv-table td { padding:10px 12px; border-bottom:1px solid var(--line2); vertical-align:top; }
 .sv-table .wrap-text { max-width:clamp(140px,18vw,240px); display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:4; overflow:hidden; white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; }
 .sv-link { display:inline-block; max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--green); text-decoration:underline; }
+
+/* 仿飞书群聊的卡片窗口：一条消息 = 一张卡片，点开看每条完整信息与 WA Chat URL */
+.chat-window { height:clamp(360px,56vh,600px); overflow-y:auto; padding:14px 18px 18px; background:#F4F6F8; border-top:1px solid var(--line2); }
+.chat-tip { text-align:center; font-size:12px; color:var(--ink3); padding:2px 0 14px; }
+.chat-row { display:flex; gap:10px; margin-bottom:18px; align-items:flex-start; }
+.chat-avatar { flex:none; width:34px; height:34px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:13px; font-weight:600; color:#fff; background:linear-gradient(135deg,#3B7DE0,#2456B8); box-shadow:0 1px 3px rgba(0,0,0,.12); }
+.chat-avatar.local { background:linear-gradient(135deg,#4FA88A,#2E7D63); }
+.chat-main { min-width:0; max-width:min(560px,86%); }
+.chat-meta { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--ink3); margin:0 0 5px 2px; }
+.chat-meta b { font-size:12px; color:var(--ink2); font-weight:600; }
+.chat-card { background:#fff; border:1px solid #E4E8EE; border-radius:10px; overflow:hidden; box-shadow:0 2px 8px rgba(28,40,64,.06); cursor:pointer; transition:transform .15s ease, box-shadow .15s ease; }
+.chat-card:hover { transform:translateY(-1px); box-shadow:0 6px 18px rgba(28,40,64,.12); }
+.cc-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 14px; color:#fff; font-weight:600; font-size:14px; background:linear-gradient(90deg,#3370D0,#2C5FB4); }
+.chat-card.tpl-green .cc-head { background:linear-gradient(90deg,#3E9E7E,#2E7D63); }
+.cc-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cc-count { flex:none; font-size:12px; background:rgba(255,255,255,.22); padding:2px 9px; border-radius:10px; }
+.cc-line { display:flex; gap:8px; align-items:center; padding:8px 14px; border-bottom:1px solid #F0F2F5; font-size:13px; }
+.cc-line b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
+.cc-time { flex:none; font-size:12px; color:var(--ink3); }
+.cc-status { flex:none; font-style:normal; font-size:12px; color:#B4472E; background:#FDF1EC; padding:2px 8px; border-radius:10px; }
+.cc-summary { padding:9px 14px; font-size:12px; color:var(--ink2); white-space:pre-wrap; word-break:break-word; }
+.cc-more, .cc-empty { padding:8px 14px; font-size:12px; color:var(--ink3); }
+.cc-foot { padding:9px 14px; font-size:11px; color:var(--ink3); border-top:1px solid #EEF1F4; background:#FAFBFC; }
+.chat-empty { text-align:center; padding:30px 0; font-size:13px; color:var(--ink3); }
+.drawer-body { padding:0 4px 20px; }
+.detail-item { border:1px solid var(--line2); border-radius:8px; padding:10px 12px; margin-bottom:10px; }
+.di-head { display:flex; justify-content:space-between; gap:8px; font-size:13px; margin-bottom:6px; }
+.di-head span { font-size:12px; color:var(--ink3); }
+.di-row { display:flex; gap:10px; align-items:center; font-size:12px; color:var(--ink2); padding:3px 0; word-break:break-word; }
+.di-row span { flex:none; width:36px; color:var(--ink3); }
+.di-row .di-url-label { width:auto; max-width:170px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ink2); font-weight:600; }
+.di-url { font-size:11px; color:var(--ink3); word-break:break-all; margin:2px 0 0 46px; max-height:3.2em; overflow:hidden; }
 
 .raw-json { max-height:280px; overflow:auto; background:#F6F8FA; border:1px solid var(--line2); border-radius:6px; padding:10px; font-size:11px; line-height:1.5; white-space:pre-wrap; word-break:break-all; }
 </style>
