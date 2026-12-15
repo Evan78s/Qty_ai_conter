@@ -320,6 +320,25 @@ export class SettingsService {
     return { ok: true, config: raw };
   }
 
+  /* AI 生图/生视频：无水印要求（默认开，仅超管可改） */
+  async getAiMedia() {
+    const [row] = await db.select().from(schema.platformSettings).limit(1);
+    let cfg: any = {};
+    try { cfg = JSON.parse((row as any)?.aiMediaConfig || '{}') || {}; } catch { cfg = {}; }
+    return { ok: true, config: { watermarkFree: cfg.watermarkFree !== false } };
+  }
+
+  async saveAiMedia(body: { watermarkFree?: boolean }, user: any, ctx: AuditCtx) {
+    await this.requirePlatform(user);
+    const raw = { watermarkFree: body?.watermarkFree !== false };
+    const patch: any = { aiMediaConfig: JSON.stringify(raw), updatedAt: Date.now() };
+    const row = (await db.select().from(schema.platformSettings).limit(1))[0];
+    if (row) await db.update(schema.platformSettings).set(patch).where(eq(schema.platformSettings.id, row.id));
+    else await db.insert(schema.platformSettings).values({ id: newId('set'), ...patch, createdAt: Date.now() } as any);
+    await this.audit.log('保存 AI 媒体生成配置', 'system', ctx, 'success');
+    return { ok: true, config: raw };
+  }
+
   /* ---------- 数据库状态 ---------- */
   async dbStatus() {
     const cfg = getDbConfig();

@@ -34,7 +34,8 @@
         <div class="avatar">{{ m.role === 'user' ? '我' : 'AI' }}</div>
         <div class="bubble">
           <div class="role">{{ m.role === 'user' ? '你' : 'AI 助手' }}</div>
-          <div class="content">{{ m.content }}</div>
+          <AiMedia :media="m.media" />
+          <div v-if="m.content" class="content">{{ m.content }}</div>
         </div>
       </div>
       <div v-if="sending" class="msg assistant">
@@ -66,6 +67,7 @@
 import { ref, nextTick } from 'vue';
 import { ElMessage } from 'element-plus';
 import { api } from '../api';
+import AiMedia from './AiMedia.vue';
 
 const props = withDefaults(defineProps<{
   modelValue: boolean;
@@ -82,7 +84,7 @@ const props = withDefaults(defineProps<{
 });
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>();
 
-interface Msg { role: 'user' | 'assistant'; content: string }
+interface Msg { role: 'user' | 'assistant'; content: string; media?: any[] }
 const messages = ref<Msg[]>([]);
 const input = ref('');
 const sending = ref(false);
@@ -120,7 +122,8 @@ async function send() {
     });
     if (data?.model) modelLabel.value = data.model;
     kbLabel.value = data?.knowledge?.tables?.length ? `📚 知识库 ${data.knowledge.tables.length} 表` : '';
-    messages.value.push({ role: 'assistant', content: data?.content || '（模型未返回内容）' });
+    const media = Array.isArray(data?.media) ? data.media : [];
+    messages.value.push({ role: 'assistant', content: data?.content || (media.length ? '' : '（模型未返回内容）'), media });
   } catch (e: any) {
     const msg = e?.message || '请求失败';
     messages.value.push({ role: 'assistant', content: `⚠️ ${msg}` });

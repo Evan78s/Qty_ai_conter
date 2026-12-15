@@ -51,6 +51,7 @@ function demoResponse(path: string, method: string): any {
   if (path.includes('/settings/ai-kb')) return isGet
     ? { ok: true, config: { storeId: '', tableIds: [] }, storeName: '' }
     : { ok: true, config: { storeId: '', tableIds: [] } };
+  if (path.includes('/settings/ai-media')) return { ok: true, config: { watermarkFree: true } };
   if (path.includes('/biz/capabilities/status')) {
     return { ok: true, capabilities: { feishu: { enabled: true }, ai: { enabled: false }, metaAds: { enabled: false }, googleAds: { enabled: false }, xiaohongshu: { enabled: false } } };
   }
@@ -253,6 +254,9 @@ export const api = {
   // AI 助手 / 自媒体 AI 统一知识库绑定（管理员 · 门店飞书子表可多选）
   aiKnowledgeConfig: () => raw('/settings/ai-kb'),
   saveAiKnowledgeConfig: (body: { storeId: string; tableIds: string[] }) => raw('/settings/ai-kb', { method: 'POST', body: JSON.stringify(body) }),
+  // AI 生图/生视频：管理员配置是否要求上游无水印（默认开）
+  aiMediaConfig: () => raw('/settings/ai-media'),
+  saveAiMediaConfig: (body: { watermarkFree: boolean }) => raw('/settings/ai-media', { method: 'POST', body: JSON.stringify(body) }),
   // 系统升级（仅超管可触发）
   upgradeStatus: (force = false) => raw(`/upgrade/status${force ? '?force=1' : ''}`),
   upgradeLog: () => raw('/upgrade/log'),
@@ -303,7 +307,7 @@ export const api = {
   aiConversationRename: (id: string, title: string) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
   aiConversationDelete: (id: string) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   aiMessages: (id: string) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}/messages`),
-  aiMessagesAppend: (id: string, messages: { role: 'user' | 'assistant' | 'error'; content: string; model?: string }[]) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}/messages`, { method: 'POST', body: JSON.stringify({ messages }) }),
+  aiMessagesAppend: (id: string, messages: { role: 'user' | 'assistant' | 'error'; content: string; model?: string; media?: any[] }[]) => raw(`/ai-assistant/conversations/${encodeURIComponent(id)}/messages`, { method: 'POST', body: JSON.stringify({ messages }) }),
   // Meta 投流：Graph API 同步 + CSV 导入
   metaConfig: () => raw('/meta/config'),
   saveMetaConfig: (body: any) => raw('/meta/config', { method: 'POST', body: JSON.stringify(body) }),

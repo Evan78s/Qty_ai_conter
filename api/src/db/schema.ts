@@ -155,6 +155,8 @@ export const platformSettings = mysqlTable('platform_settings', {
   servicePushConfig: text('service_push_config'),
   // AI 助手 / 自媒体 AI 统一知识库绑定 JSON：{ storeId, tableIds: string[] }（门店飞书子表，可多选）
   aiKbConfig: text('ai_kb_config'),
+  // AI 生图/生视频配置 JSON：{ watermarkFree: boolean }，默认 true（要求上游 watermark=false）
+  aiMediaConfig: text('ai_media_config'),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   createdAt: createdAt(),
 });
@@ -268,6 +270,8 @@ export const aiMessages = mysqlTable('ai_messages', {
   role: varchar('role', { length: 16 }).notNull(),
   content: text('content'),
   model: varchar('model', { length: 64 }).notNull().default(''),
+  // v2.8.60：AI 回复里生成的图片/视频（轻量元数据 JSON，供历史会话回看预览与下载）
+  media: text('media'),
   createdAt: createdAt(),
 }, (t) => ({ byConv: index('idx_aimsg_conv').on(t.conversationId, t.createdAt) }));
 

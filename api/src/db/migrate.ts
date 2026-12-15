@@ -124,6 +124,7 @@ export const DDL: string[] = [
     sms_config_enc TEXT NULL,
     service_push_config TEXT NULL,
     ai_kb_config TEXT NULL,
+    ai_media_config TEXT NULL,
     updated_at BIGINT NOT NULL,
     created_at BIGINT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -211,6 +212,7 @@ export const DDL: string[] = [
     role VARCHAR(16) NOT NULL,
     content TEXT NULL,
     model VARCHAR(64) NOT NULL DEFAULT '',
+    media TEXT NULL,
     created_at BIGINT NOT NULL,
     INDEX idx_aimsg_conv (conversation_id, created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -277,6 +279,9 @@ const COLUMN_UPGRADES: ColumnUpgrade[] = [
   { table: 'platform_settings', column: 'service_push_config', ddl: 'ALTER TABLE platform_settings ADD COLUMN service_push_config TEXT NULL AFTER sms_config_enc' },
   // v2.8.59：AI 助手 / 自媒体 AI 统一知识库绑定（门店飞书子表多选）
   { table: 'platform_settings', column: 'ai_kb_config', ddl: 'ALTER TABLE platform_settings ADD COLUMN ai_kb_config TEXT NULL AFTER service_push_config' },
+  // v2.8.60：AI 助手回复里生成的图片/视频元数据（历史会话回看仍可预览与下载）
+  { table: 'ai_messages', column: 'media', ddl: 'ALTER TABLE ai_messages ADD COLUMN media TEXT NULL AFTER model' },
+  { table: 'platform_settings', column: 'ai_media_config', ddl: 'ALTER TABLE platform_settings ADD COLUMN ai_media_config TEXT NULL AFTER ai_kb_config' },
 ];
 
 const INDEX_UPGRADES: IndexUpgrade[] = [

@@ -38,7 +38,7 @@
       </div>
     </div><div v-if="!materials.length" style="padding:24px;text-align:center;color:var(--ink2)">素材库为空，生成素材后会保存在这里。</div></div></div>
 
-    <el-dialog v-model="viewDialog" :title="viewTitle" width="640px"><div style="white-space:pre-wrap;line-height:1.9;font-size:13.5px;color:var(--ink)">{{ viewContent }}</div><template #footer><el-button @click="viewDialog=false">关闭</el-button></template></el-dialog>
+    <el-dialog v-model="viewDialog" :title="viewTitle" width="640px"><AiMedia :media="viewMedia" /><div style="white-space:pre-wrap;line-height:1.9;font-size:13.5px;color:var(--ink)">{{ viewContent }}</div><template #footer><el-button @click="viewDialog=false">关闭</el-button></template></el-dialog>
 
     <el-dialog v-model="skillDialog" :title="skillEditing ? '编辑 Skill' : '安装 Skill'" width="600px">
       <el-form label-position="top">
@@ -57,13 +57,14 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { MagicStick } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
+import AiMedia from '../components/AiMedia.vue';
 
 const app = useAppStore();
 const type = ref('image'); const vendor = ref('ark');
 const prompt = ref('秋季养生 · 肩颈理疗套餐种草笔记，突出专业手法与放松氛围');
 const loading = ref(false);
 const materials = ref<any[]>([]);
-const viewDialog = ref(false); const viewTitle = ref(''); const viewContent = ref('');
+const viewDialog = ref(false); const viewTitle = ref(''); const viewContent = ref(''); const viewMedia = ref<any[]>([]);
 
 /** Skill：全局由超管设定（用户只读），用户只能增删改自己安装的。 */
 const skills = ref<any[]>([]);
@@ -124,14 +125,15 @@ async function gen() {
       : '你是小红书运营，输出一篇种草图文笔记（标题+正文+话题标签），中文，真实自然。';
     // 不手动选 Skill：后端按本条消息自动路由并把选中 Skill 的提示词作为 system
     const data = await api.aiChat({ prompt: prompt.value, system: baseSystem, scene: 'social' });
+    const media = Array.isArray(data?.media) ? data.media : [];
     lastSkill.value = data?.skill?.name || '';
     lastSkillReason.value = data?.skill?.reason || '未匹配到技能';
     const title = prompt.value.slice(0, 24) + (type.value === 'video' ? '·视频脚本' : '·图文');
     await api.bizCreate('material', {
       storeId: '', title,
-      payload: { type: type.value, prompt: prompt.value, vendor: type.value === 'video' ? vendor.value : '', content: data.content, model: data.model, skill: data?.skill?.name || '' },
+      payload: { type: type.value, prompt: prompt.value, vendor: type.value === 'video' ? vendor.value : '', content: data.content, model: data.model, skill: data?.skill?.name || '', media },
     });
-    ElMessage.success(`${type.value === 'video' ? '短视频脚本' : '图文笔记'}已生成并保存到素材库${data?.skill ? ` · 自动选用「${data.skill.name}」` : ''}${data?.knowledge?.tables?.length ? ` · 参考知识库 ${data.knowledge.tables.length} 表` : ''}`);
+    ElMessage.success(`${type.value === 'video' ? '短视频脚本' : '图文笔记'}已生成并保存到素材库${data?.skill ? ` · 自动选用「${data.skill.name}」` : ''}${data?.knowledge?.tables?.length ? ` · 参考知识库 ${data.knowledge.tables.length} 表` : ''}${media.length ? ` · 生成 ${media.length} 个图片/视频，可在素材详情预览与无水印下载` : ''}`);
     await load();
   } catch (e: any) {
     const msg = e.message || '生成失败';
@@ -140,7 +142,7 @@ async function gen() {
     } else ElMessage.error(msg);
   } finally { loading.value = false; }
 }
-function view(m: any) { viewTitle.value = m.title; viewContent.value = m.payload?.content || '（无内容）'; viewDialog.value = true; }
+function view(m: any) { viewTitle.value = m.title; viewContent.value = m.payload?.content || '（无内容）'; viewMedia.value = Array.isArray(m.payload?.media) ? m.payload.media : []; viewDialog.value = true; }
 async function del(m: any) {
   try { await ElMessageBox.confirm(`确定删除素材「${m.title}」吗？`, '删除', { type: 'warning' }); } catch { return; }
   try { await api.bizDelete('material', m.id); ElMessage.success('已删除'); await load(); }

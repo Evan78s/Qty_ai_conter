@@ -100,6 +100,23 @@
               <li>清空子表并保存 = 关闭统一知识库。门店解绑或更换后请回来重新选一次。</li>
             </ol>
           </div>
+
+          <div style="border-top:1px solid var(--line2);margin:18px 0 14px"></div>
+          <h3>AI 生图 / 生视频 · 无水印与对话预览</h3>
+          <p class="hint">所有 AI 助手（AI 助手页、自媒体 AI 助手弹窗、素材生成工坊）生成图片或视频后，系统会直接把链接渲染成对话框里的可预览卡片，并提供「无水印下载」按钮；生成结果缓存在服务器 30 天，不受上游临时链接 24 小时过期影响。</p>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <el-switch v-model="mediaCfg.watermarkFree" active-text="要求上游无水印（watermark=false）" inactive-text="跟随上游默认" />
+            <el-button type="primary" size="small" :loading="mediaSaving" @click="saveAiMedia">保存</el-button>
+            <span v-if="mediaError" class="mini-note" style="color:#B4472E;margin:0">{{ mediaError }}</span>
+          </div>
+          <div class="help-box">
+            <b>关于「无水印」</b>
+            <ol>
+              <li>开启后，系统会在 AI 助手 / 自媒体 AI 的每次请求里注入一条要求：调用生图/生视频工具时必须设 <code>watermark=false</code>，从源头不带「AI 生成」右下角标识，并要求用 <code>![名称](链接)</code> 格式回贴结果。仅公司总管理员可修改，保存后立即生效、全端一致。</li>
+              <li>下载按钮保存的是上游返回的<b>原始文件字节</b>：系统不压缩、不叠加任何水印、不经第三方。若画面右下角仍出现「AI 生成」，说明上游 Agent 没按提示词关水印（部分上游在工具侧写死 <code>watermark=true</code>），此时需在上游 Agent 的生图工具参数里改掉，系统无法也不应抹除已有的 AI 生成标识。</li>
+              <li>预览与下载链接是服务器签发的同源临时签名，过期或文件被清理（30 天）后按钮会提示重新生成；媒体缓存只落在服务器 <code>data/media/</code>，不写业务数据库。</li>
+            </ol>
+          </div>
         </div>
       </el-tab-pane>
 
@@ -456,7 +473,7 @@ async function load() {
 }
 onMounted(load);
 /* 知识库配置单独加载：升级中间态（新前端 + 旧后端）接口 404 不影响其它设置页内容 */
-onMounted(() => { api.aiKnowledgeConfig().then(fillKbConfig).catch(() => {}); });
+onMounted(() => { api.aiKnowledgeConfig().then(fillKbConfig).catch(() => {}); api.aiMediaConfig().then(fillAiMediaConfig).catch(() => {}); });
 
 /* AI 助手 / 自媒体 AI 统一知识库：管理员选门店 + 多选门店飞书子表，存系统库配置。 */
 const kbForm = reactive<any>({ storeId: '', tableIds: [] });
@@ -493,6 +510,20 @@ async function saveAiKb() {
     ElMessage.success(kbForm.tableIds.length ? `统一知识库已绑定 ${kbForm.tableIds.length} 张子表，AI 助手与自媒体 AI 立即生效` : '统一知识库已关闭');
   } catch (e: any) { kbError.value = e?.message || '保存失败'; ElMessage.error(kbError.value); }
   finally { kbSaving.value = false; }
+}
+
+/* AI 生图/生视频：管理员开关「要求上游 watermark=false」，默认开。 */
+const mediaCfg = reactive<any>({ watermarkFree: true });
+const mediaSaving = ref(false); const mediaError = ref('');
+function fillAiMediaConfig(d: any) { mediaCfg.watermarkFree = d?.config?.watermarkFree !== false; }
+async function saveAiMedia() {
+  mediaSaving.value = true; mediaError.value = '';
+  try {
+    const d: any = await api.saveAiMediaConfig({ watermarkFree: !!mediaCfg.watermarkFree });
+    fillAiMediaConfig(d);
+    ElMessage.success(mediaCfg.watermarkFree ? '已要求上游无水印生成，AI 助手与自媒体 AI 立即生效' : '已改为跟随上游默认水印设置');
+  } catch (e: any) { mediaError.value = e?.message || '保存失败'; ElMessage.error(mediaError.value); }
+  finally { mediaSaving.value = false; }
 }
 
 /* Meta 投流配置 */

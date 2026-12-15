@@ -19,6 +19,18 @@ export class AiAssistantController {
   private user(req: Request): AuthUser { return (req as any).authUser as AuthUser; }
   private scene(v: any): string { return v === 'reconcile' ? 'reconcile' : 'assistant'; }
 
+  /** 媒体元数据只留同源签名路径，避免 append 接口被塞入任意外链。 */
+  private cleanMedia(v: any): any[] {
+    if (!Array.isArray(v)) return [];
+    const okUrl = (s: any) => typeof s === 'string' && s.startsWith('/api/ai-media/file/');
+    return v.slice(0, 6).map((m: any) => ({
+      id: String(m?.id || ''), kind: m?.kind === 'video' ? 'video' : 'image',
+      name: String(m?.name || '').slice(0, 60), filename: String(m?.filename || '').slice(0, 120),
+      mime: String(m?.mime || '').slice(0, 80), size: Number(m?.size || 0), createdAt: Number(m?.createdAt || 0),
+      previewUrl: okUrl(m?.previewUrl) ? m.previewUrl : '', downloadUrl: okUrl(m?.downloadUrl) ? m.downloadUrl : '',
+    })).filter((m) => /^[a-f0-9]{32}$/.test(m.id) && m.previewUrl);
+  }
+
   /** 当前用户的会话列表（按最近更新排序）。scene 区分 AI助手 / 对账Agent，互不串。 */
   @Get('conversations')
   async listConversations(@Req() req: Request, @Query('scene') scene?: string) {
@@ -99,9 +111,11 @@ export class AiAssistantController {
     const rows = await db.select().from(schema.aiMessages)
       .where(eq(schema.aiMessages.conversationId, own.id))
       .orderBy(asc(schema.aiMessages.createdAt));
-    return rows.map((r) => ({
-      id: r.id, role: r.role, content: r.content || '', model: r.model, createdAt: r.createdAt,
-    }));
+    return rows.map((r) => {
+      let media: any[] = [];
+      try { media = this.cleanMedia(JSON.parse((r as any).media || '[]')); } catch { /* 老数据无此列/坏 JSON */ }
+      return { id: r.id, role: r.role, content: r.content || '', model: r.model, createdAt: r.createdAt, media };
+    });
   }
 
   /**
@@ -111,20 +125,24 @@ export class AiAssistantController {
   @Post('conversations/:id/messages')
   @HttpCode(200)
   async appendMessages(@Req() req: Request, @Param('id') id: string, @Body() body: {
-    messages: { role: 'user' | 'assistant' | 'error'; content: string; model?: string }[];
+    messages: { role: 'user' | 'assistant' | 'error'; content: string; model?: string; media?: any[] }[];
   }) {
     const user = this.user(req);
     const own = await this.ownConversation(user.id, id);
     const list = Array.isArray(body?.messages) ? body.messages : [];
     if (!list.length) throw new BadRequestException('消息不能为空');
     const now = Date.now();
-    const rows = list.slice(0, 50).map((m, i) => ({
-      id: newId('msg'), tenantId: user.tenantId || '', conversationId: own.id, userId: user.id,
-      role: ['user', 'assistant', 'error'].includes(m.role) ? m.role : 'assistant',
-      content: String(m.content ?? '').slice(0, 20000),
-      model: String(m.model || '').slice(0, 64),
-      createdAt: now + i,
-    }));
+    const rows = list.slice(0, 50).map((m, i) => {
+      const media = this.cleanMedia(m.media);
+      return {
+        id: newId('msg'), tenantId: user.tenantId || '', conversationId: own.id, userId: user.id,
+        role: ['user', 'assistant', 'error'].includes(m.role) ? m.role : 'assistant',
+        content: String(m.content ?? '').slice(0, 20000),
+        model: String(m.model || '').slice(0, 64),
+        media: media.length ? JSON.stringify(media).slice(0, 8000) : null,
+        createdAt: now + i,
+      };
+    });
     await db.insert(schema.aiMessages).values(rows);
     await db.update(schema.aiConversations).set({ updatedAt: now + rows.length })
       .where(eq(schema.aiConversations.id, own.id));

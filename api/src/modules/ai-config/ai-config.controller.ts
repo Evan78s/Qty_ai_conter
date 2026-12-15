@@ -16,6 +16,7 @@ import { loadVisibleSkills, pickSkillLocal, aiPickSkill } from '../../common/ski
 import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-url';
 import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT, aiTimeoutDiagnosis } from '../../common/openai-response';
 import { AiKnowledgeService } from '../../common/ai-knowledge.service';
+import { AiMediaService, extractMediaLinks } from '../../common/ai-media';
 
 /** 内置场景：全新安装由 seed 写入；老库升级时由 get() 幂等补齐，保证「AI 助手」可单独绑模型。 */
 const BUILTIN_SCENES: Array<[string, string]> = [
@@ -27,7 +28,7 @@ const BUILTIN_SCENES: Array<[string, string]> = [
 @Controller('api/ai-config')
 @UseGuards(AuthGuard)
 export class AiConfigController {
-  constructor(private audit: AuditService, private knowledge: AiKnowledgeService) {}
+  constructor(private audit: AuditService, private knowledge: AiKnowledgeService, private media: AiMediaService) {}
 
   @Get()
   async get(@Req() req: Request) {
@@ -259,6 +260,11 @@ export class AiConfigController {
           }
         } catch { /* 知识库不可用不影响正常生成 */ }
       }
+      // 生图/生视频的系统级要求：默认要求上游 watermark=false（无水印）+ markdown 链接回贴。
+      // 只覆盖会生成媒体的 assistant / social 场景，失败不影响正常对话。
+      if (body.scene === 'assistant' || body.scene === 'social') {
+        try { systemText += await this.media.mediaHint(); } catch { /* 配置读取失败不注入 */ }
+      }
       let res: any = null;
       let errText = '';
       let degraded = false;
@@ -338,7 +344,23 @@ export class AiConfigController {
         throw new Error(`${detail}【请求地址 ${url}，模型 ${model}】。该模型通道返回格式异常，请到「模型配置」页换一个通用对话模型名（如 deepseek-chat / ark-code-latest），或联系供应商核查该模型的响应格式`);
       }
       await this.audit.log('AI 内容生成', 'social', { userId: user.id, ip: req.ip });
-      return { ok: true, content: parsed.content, model, degraded, format: parsed.format, skill: routedSkill, knowledge };
+      // 生图/生视频：上游 Agent 把结果写成 ![生成的图片](TOS临时签名URL)，24 小时就过期且跨域不能下载。
+      // 这里统一解析、抓成服务器本地缓存，返回结构化 media 让所有对话框内联预览 + 无水印下载。
+      // 缓存总预算 25 秒，超时不影响正文回复（后台仍会在落地，只是本次不带卡片）。
+      const { text, links } = extractMediaLinks(parsed.content);
+      let media: any[] = [];
+      if (links.length) {
+        let timer: any = null;
+        try {
+          media = await Promise.race([
+            this.media.build(links),
+            new Promise<any[]>((resolve) => { timer = setTimeout(() => resolve([]), 25000); }),
+          ]);
+        } finally { if (timer) clearTimeout(timer); }
+      }
+      // 链接没抓成功时退回原文，至少让用户还能看到并手动复制媒体链接，不静默丢内容。
+      return { ok: true, content: links.length && !media.length ? parsed.content : text,
+        model, degraded, format: parsed.format, skill: routedSkill, knowledge, media };
     } catch (e: any) {
       if (isAiTimeout(e)) throw new BadRequestException(`生成失败：${AI_TIMEOUT_HINT}\n\n${aiTimeoutDiagnosis({
         model, images: images.length, historyRounds: messages.length - 1, systemChars: systemText.length,

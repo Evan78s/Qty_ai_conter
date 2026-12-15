@@ -19,6 +19,9 @@ export class AuthGuard implements CanActivate {
     if (
       path === '/api/setup' || path.startsWith('/api/setup/') ||
       path === '/api/health' || path.startsWith('/api/health/') ||
+      // AI 生成媒体的预览/下载：<img>/<video>/<a download> 不带 Authorization 头，
+      // 由 AiMediaController 用 HMAC 签名 + 过期时间自行鉴权（签名随 chat 的 media 下发）。
+      path.startsWith('/api/ai-media/file/') ||
       path === '/api/auth/login' || path === '/api/auth/refresh' || path === '/api/auth/logout'
     ) return true;
     const header = req.headers.authorization || '';

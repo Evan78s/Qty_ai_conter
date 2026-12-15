@@ -87,7 +87,8 @@
               <div v-if="m.images && m.images.length" class="msg-images">
                 <el-image v-for="(img, ii) in m.images" :key="ii" :src="img" :preview-src-list="m.images" fit="cover" class="msg-img" />
               </div>
-              <div class="content">{{ m.content }}</div>
+              <AiMedia :media="m.media" />
+              <div v-if="m.content" class="content">{{ m.content }}</div>
             </div>
           </div>
           <div v-if="sending" class="msg assistant">
@@ -134,9 +135,10 @@ import { Plus, DocumentCopy, Download } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import { isToday } from '../composables';
+import AiMedia from '../components/AiMedia.vue';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
-interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number; images?: string[]; skill?: string; kb?: string }
+interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number; images?: string[]; skill?: string; kb?: string; media?: any[] }
 interface PendingImage { url: string; name: string }
 
 const app = useAppStore();
@@ -402,8 +404,9 @@ async function send() {
       // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
       // 传 scene=assistant：让「AI 模型与密钥 → 场景模型绑定」里给 AI 助手单独指定的模型生效
       const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant' });
-      reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '', skill: data?.skill?.name || '',
-        kb: data?.knowledge?.tables?.length ? `知识库 ${data.knowledge.tables.length} 表` : '' };
+      const media = Array.isArray(data?.media) ? data.media : [];
+      reply = { role: 'assistant', content: data?.content || (media.length ? '' : '（模型未返回内容）'), model: data?.model || '', skill: data?.skill?.name || '',
+        kb: data?.knowledge?.tables?.length ? `知识库 ${data.knowledge.tables.length} 表` : '', media };
       pendingImages.value = []; // 发送成功才清图，失败时保留方便重试
     } catch (e: any) {
       reply = { role: 'error', content: `⚠️ ${e?.message || '请求失败'}` };
@@ -418,6 +421,7 @@ async function send() {
       role: reply.role === 'error' ? 'error' : 'assistant',
       content: reply.content,
       model: reply.model || '',
+      media: reply.media || [],
     }]);
     await loadConversations();
   } catch (e: any) { ElMessage.warning(e?.message || '回复已显示，但保存失败'); }

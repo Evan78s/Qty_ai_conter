@@ -89,6 +89,16 @@ export class SettingsController {
     return this.settings.saveAiKnowledge(body, this.user(req), this.ctx(req));
   }
 
+  /* AI 生图/生视频：无水印要求（读取公开给已登录用户，保存仅超管） */
+  @Get('ai-media')
+  getAiMedia() { return this.settings.getAiMedia(); }
+
+  @Post('ai-media')
+  @HttpCode(200)
+  saveAiMedia(@Req() req: Request, @Body() body: any) {
+    return this.settings.saveAiMedia(body, this.user(req), this.ctx(req));
+  }
+
   /* 数据库状态 */
   @Get('database')
   dbStatus() { return this.settings.dbStatus(); }
