@@ -151,6 +151,8 @@ export const platformSettings = mysqlTable('platform_settings', {
   // 找回密码发送通道凭证：AES-256-GCM 加密的 JSON（邮件 SMTP / 阿里云短信），只回传掩码给前端
   mailConfigEnc: text('mail_config_enc'),
   smsConfigEnc: text('sms_config_enc'),
+  // AI 客服接待 · 飞书推送配置 JSON：模式 A(表驱动+webhook) / B(群机器人卡片)，含加签密钥与 chat_id
+  servicePushConfig: text('service_push_config'),
   updatedAt: bigint('updated_at', { mode: 'number' }).notNull(),
   createdAt: createdAt(),
 });

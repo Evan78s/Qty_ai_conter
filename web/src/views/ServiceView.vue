@@ -26,10 +26,80 @@
         <el-tab-pane label="飞书推送配置" name="push" />
       </el-tabs>
 
-      <div v-if="tab === 'push'" class="card" style="margin-top:14px"><div class="card-b">
-        <div style="font-weight:600;margin-bottom:8px">飞书推送配置</div>
-        <div class="mini-note">推送链路将在阶段 3 接入：管理员可在「模式 A 表驱动」与「模式 B 群卡片」之间切换，用户按「客服 · 飞书推送配置」授权位分权。B 模式只读取客服接待群里机器人推送的卡片，与 A 共用同一张卡片模板和预览条目结构。</div>
-      </div></div>
+      <template v-if="tab === 'push'">
+        <div class="card" style="margin-top:14px">
+          <div class="card-h">
+            <h3>飞书推送配置</h3>
+            <div style="display:flex;gap:8px;align-items:center">
+              <el-tag size="small" :type="pushCfg.mode === 'A' ? 'primary' : 'success'">模式 {{ pushCfg.mode === 'A' ? 'A · 表驱动' : 'B · 群卡片' }}</el-tag>
+              <el-button size="small" :loading="pushLoading" @click="loadPreview(true)">刷新预览</el-button>
+              <el-button v-if="canPushEdit && pushCfg.mode === 'A'" size="small" type="primary" :loading="pushSending" @click="sendPush">发送卡片到群</el-button>
+            </div>
+          </div>
+          <div class="card-b">
+            <div class="mini-note" style="margin-bottom:10px">模式 A：读<b>待人工接待</b>队列生成固定模板卡片，经<b>群机器人 Webhook</b> 推到飞书群（支持加签）。模式 B：用<b>应用机器人</b>读取客服接待群历史消息，只认「发送者=应用机器人 且 类型=交互卡片」且标题带本系统标记的卡片（只读，不从此处发送）。A / B 共用同一套预览条目与卡片模板。保存 / 发送需「客服 · 飞书推送配置」E 位，查看需 V 位。</div>
+            <el-form label-position="top" style="max-width:640px">
+              <el-form-item label="推送模式">
+                <el-radio-group v-model="pushForm.mode" :disabled="!canPushEdit">
+                  <el-radio-button value="A">模式 A · 表驱动 + Webhook</el-radio-button>
+                  <el-radio-button value="B">模式 B · 群机器人卡片（只读）</el-radio-button>
+                </el-radio-group>
+              </el-form-item>
+              <template v-if="pushForm.mode === 'A'">
+                <el-form-item label="群机器人 Webhook 地址">
+                  <el-input v-model="pushForm.webhookUrl" :disabled="!canPushEdit" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
+                </el-form-item>
+                <el-form-item :label="`加签密钥（${pushCfg.hasSecret ? '已设置，留空沿用' : '未设置，可选'}）`">
+                  <el-input v-model="pushForm.webhookSecret" :disabled="!canPushEdit" type="password" show-password placeholder="群机器人「加签」里的密钥；没开加签留空" />
+                  <div v-if="pushCfg.hasSecret && canPushEdit" class="mini-note" style="margin-top:4px">
+                    <el-checkbox v-model="pushForm.clearSecret" size="small">清空已保存的加签密钥</el-checkbox>
+                  </div>
+                </el-form-item>
+                <el-form-item label="卡片最多展示条数（1~10）">
+                  <el-input-number v-model="pushForm.maxItems" :min="1" :max="10" :disabled="!canPushEdit" size="small" />
+                </el-form-item>
+              </template>
+              <template v-else>
+                <el-form-item label="客服接待群 chat_id">
+                  <el-input v-model="pushForm.chatId" :disabled="!canPushEdit" placeholder="oc_…（飞书群设置里获取）" />
+                  <div class="mini-note" style="margin-top:4px">需把应用机器人拉进群，并开通 im:message / im:message:readonly / im:message.group_msg（敏感）/ im:chat:readonly。自定义机器人 Webhook 只能发不能读，做不了模式 B。</div>
+                </el-form-item>
+              </template>
+              <div v-if="canPushEdit">
+                <el-button size="small" type="primary" :loading="pushSaving" @click="savePush">保存配置</el-button>
+              </div>
+              <div v-else class="mini-note" style="margin-top:4px">当前账号没有「客服 · 飞书推送配置」的 E 位，只能查看配置与预览；需要修改请让管理员在权限矩阵授权。</div>
+            </el-form>
+            <div v-if="pushError" class="mini-note" style="color:#B4472E;margin-top:8px">{{ pushError }}</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:14px">
+          <div class="card-h">
+            <h3>推送预览（{{ pushPreviewMode === 'A' ? '待人工接待队列' : '群内机器人卡片' }}）</h3>
+            <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条 · 已加载 {{ pushItems.length }} 条</span>
+          </div>
+          <div class="card-b" style="padding:0;overflow-x:auto">
+            <table class="sv-table">
+              <thead><tr><th>时间</th><th>客户</th><th>摘要</th><th>状态</th><th>来源</th></tr></thead>
+              <tbody>
+                <tr v-for="(it, i) in pushItems" :key="i">
+                  <td>{{ it.time || '—' }}</td>
+                  <td>{{ it.customer || '—' }}</td>
+                  <td><div class="wrap-text" :title="it.summary || ''">{{ it.summary || '—' }}</div></td>
+                  <td>{{ it.status || '—' }}</td>
+                  <td>{{ it.source || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="!pushItems.length && !pushLoading" style="padding:24px;text-align:center;color:var(--ink2)">{{ pushError ? '预览读取失败' : '当前没有待推送的条目' }}</div>
+            <div v-if="pushLoading && !pushItems.length" style="padding:24px;text-align:center;color:var(--ink2)">读取中…</div>
+          </div>
+          <div style="padding:12px 16px;border-top:1px solid var(--line2);display:flex;justify-content:flex-end">
+            <el-button v-if="pushHasMore" size="small" :loading="pushLoading" @click="loadPreview(false)">查看更多</el-button>
+          </div>
+        </div>
+      </template>
 
       <template v-else>
         <div v-if="tab === 'deals'" class="card" style="margin-top:14px;padding:12px 16px">
@@ -279,13 +349,79 @@ async function loadKpis() {
 }
 function reload() { loadView(true); loadKpis(); }
 function onPeriodChange() { if (tab.value === 'deals') reload(); }
+
+/* ---------- 飞书推送配置（阶段 3）：模式 A 表驱动 / 模式 B 群机器人卡片 ---------- */
+const pushCfg = ref<any>({ mode: 'A', webhookUrl: '', hasSecret: false, chatId: '', maxItems: 5 });
+const pushForm = ref<any>({ mode: 'A', webhookUrl: '', webhookSecret: '', clearSecret: false, chatId: '', maxItems: 5 });
+const pushItems = ref<any[]>([]); const pushTotal = ref(0); const pushHasMore = ref(false); const pushCursor = ref('');
+const pushLoading = ref(false); const pushSaving = ref(false); const pushSending = ref(false); const pushError = ref('');
+const pushPreviewMode = ref<'A' | 'B'>('A');
+const canPushEdit = computed(() => app.can('service_push', 2));
+
+function fillPushConfig(c: any) {
+  pushCfg.value = {
+    mode: c?.mode === 'B' ? 'B' : 'A', webhookUrl: c?.webhookUrl || '',
+    hasSecret: !!c?.hasSecret, chatId: c?.chatId || '', maxItems: Number(c?.maxItems) || 5,
+  };
+  pushForm.value = {
+    mode: pushCfg.value.mode, webhookUrl: pushCfg.value.webhookUrl, webhookSecret: '',
+    clearSecret: false, chatId: pushCfg.value.chatId, maxItems: pushCfg.value.maxItems,
+  };
+}
+async function loadPushConfig() {
+  pushError.value = '';
+  try {
+    const d: any = await api.servicePushConfig();
+    fillPushConfig(d?.config || {});
+  } catch (e: any) { pushError.value = e?.message || '读取推送配置失败'; }
+}
+async function savePush() {
+  pushSaving.value = true; pushError.value = '';
+  try {
+    const d: any = await api.servicePushSave({
+      mode: pushForm.value.mode, webhookUrl: pushForm.value.webhookUrl, webhookSecret: pushForm.value.webhookSecret,
+      clearSecret: !!pushForm.value.clearSecret, chatId: pushForm.value.chatId, maxItems: pushForm.value.maxItems,
+    });
+    fillPushConfig(d?.config || {});
+    ElMessage.success('推送配置已保存');
+    loadPreview(true);
+  } catch (e: any) { pushError.value = e?.message || '保存失败'; ElMessage.error(pushError.value); }
+  finally { pushSaving.value = false; }
+}
+async function loadPreview(reset = true) {
+  if (reset) { pushItems.value = []; pushCursor.value = ''; pushHasMore.value = false; pushError.value = ''; }
+  pushLoading.value = true;
+  try {
+    const d: any = await api.servicePushPreview({
+      storeId: storeId.value, mode: pushForm.value.mode, cursor: pushCursor.value || undefined, limit: 20,
+    });
+    pushPreviewMode.value = d?.mode === 'B' ? 'B' : 'A';
+    pushItems.value = reset ? (d?.items || []) : [...pushItems.value, ...(d?.items || [])];
+    pushTotal.value = Number(d?.total ?? pushItems.value.length);
+    pushHasMore.value = !!d?.hasMore;
+    pushCursor.value = String(d?.nextCursor || '');
+  } catch (e: any) {
+    pushError.value = e?.message || '预览读取失败';
+    if (reset) pushItems.value = [];
+  } finally { pushLoading.value = false; }
+}
+async function sendPush() {
+  pushSending.value = true; pushError.value = '';
+  try {
+    const d: any = await api.servicePushSend({ storeId: storeId.value, mode: 'A' });
+    ElMessage.success(`已推送卡片到飞书群（${Number(d?.sent || 0)} 条待接待）`);
+  } catch (e: any) { pushError.value = e?.message || '发送失败'; ElMessage.error(pushError.value); }
+  finally { pushSending.value = false; }
+}
+watch(() => pushForm.value.mode, (m, old) => { if (old && tab.value === 'push') loadPreview(true); });
+
 watch(tab, () => {
-  if (tab.value === 'push') return;
+  if (tab.value === 'push') { loadPushConfig(); loadPreview(true); return; }
   // 切页签先清掉上一页签的编辑权限与字段，避免按钮短暂串台
   editModule.value = ''; editable.value = []; canCreate.value = false;
   applyDefaultCols(); loadView(true);
 });
-watch(() => app.currentStore, () => { if (tab.value !== 'push') reload(); });
+watch(() => app.currentStore, () => { if (tab.value === 'push') loadPreview(true); else reload(); });
 onMounted(reload);
 </script>
 <style scoped>

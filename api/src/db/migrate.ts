@@ -122,6 +122,7 @@ export const DDL: string[] = [
     default_feishu_config TEXT NULL,
     mail_config_enc TEXT NULL,
     sms_config_enc TEXT NULL,
+    service_push_config TEXT NULL,
     updated_at BIGINT NOT NULL,
     created_at BIGINT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -271,6 +272,8 @@ const COLUMN_UPGRADES: ColumnUpgrade[] = [
   { table: 'users', column: 'email', ddl: "ALTER TABLE users ADD COLUMN email VARCHAR(128) NOT NULL DEFAULT '' AFTER phone" },
   { table: 'platform_settings', column: 'mail_config_enc', ddl: 'ALTER TABLE platform_settings ADD COLUMN mail_config_enc TEXT NULL AFTER default_feishu_config' },
   { table: 'platform_settings', column: 'sms_config_enc', ddl: 'ALTER TABLE platform_settings ADD COLUMN sms_config_enc TEXT NULL AFTER mail_config_enc' },
+  // v2.8.56：AI 客服接待 · 飞书推送配置（模式 A/B、webhook、群 chat_id）
+  { table: 'platform_settings', column: 'service_push_config', ddl: 'ALTER TABLE platform_settings ADD COLUMN service_push_config TEXT NULL AFTER sms_config_enc' },
 ];
 
 const INDEX_UPGRADES: IndexUpgrade[] = [
