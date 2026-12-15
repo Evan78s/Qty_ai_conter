@@ -81,7 +81,10 @@ interface PushItem { time: string; customer: string; summary: string; status: st
  */
 interface PushMessage {
   messageId: string; title: string; template: string; time: string;
-  sender: string; senderType: 'app' | 'local'; items: PushItem[]; card: any; local?: boolean;
+  sender: string; senderType: 'app' | 'local'; items: PushItem[]; card: any;
+  local?: boolean;      // A 模式合成的本地预览卡片（尚未发送）
+  foreign?: boolean;    // 群内其它机器人推的卡片（非本系统模板）
+  previewText?: string; // foreign 卡片从 elements 抽出的文本摘要
 }
 /** 固定模板标记：群卡片标题与解析都认它，别的机器人卡片不会被误读。 */
 const PUSH_CARD_MARK = 'AI 客服待接待提醒';
@@ -631,16 +634,32 @@ export class ServiceRemoteController {
     return isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 16).replace('T', ' ');
   }
 
+  /** 非本系统模板的卡片也要能看：从 elements 里递归抽 lark_md / plain_text 做摘要。 */
+  private cardPreviewText(card: any): string {
+    const parts: string[] = [];
+    const walk = (node: any) => {
+      if (!node || typeof node !== 'object') return;
+      if (typeof node.content === 'string' && node.content.trim()) parts.push(node.content.trim());
+      if (Array.isArray(node.elements)) node.elements.forEach(walk);
+      if (node.text && typeof node.text === 'object') walk(node.text);
+      if (Array.isArray(node.fields)) node.fields.forEach(walk);
+    };
+    (Array.isArray(card?.elements) ? card.elements : []).forEach(walk);
+    return parts.join(' / ').replace(/\s+/g, ' ').slice(0, 160);
+  }
+
   /**
-   * 模式 B：拉群历史 → 只保留「应用机器人发的、标题带本系统标记的交互卡片」→ 还原成一条条群消息。
-   * 一页里常夹杂大量普通消息，所以自动续页最多 5 次凑够 limit 张卡片；
+   * 模式 B：拉群历史 → 只保留「机器人发的交互卡片」→ 还原成一条条群消息。
+   * 群里现成的卡片未必由本系统发出，所以不硬绑定应用机器人 open_id、也不强制标题标记：
+   * 凡 sender_type=app 的 interactive 卡片都进窗口；标题带 PUSH_CARD_MARK 的额外解析出
+   * 结构化待接待条目，其余保留标题 + 文本摘要 + 原始 JSON 供点击查看。
+   * 一页里常夹杂大量普通消息，自动续页最多 5 次凑够 limit 张卡片；
    * nextCursor 用最后一页的 page_token，前端「加载更早卡片」从这里继续。
    */
   private async groupMessages(cfg: PushConfig, cursor: string, limit: number) {
     const b = await this.credBinding();
-    let botOpenId = ''; let botName = '应用机器人';
-    try { const info = await this.feishu.botInfo(b); botOpenId = info.openId; botName = info.name || botName; }
-    catch { /* 取不到 open_id 就只按 sender_type=app 过滤 */ }
+    let botName = '应用机器人';
+    try { botName = (await this.feishu.botInfo(b)).name || botName; } catch { /* 名称只用于本系统卡片显示 */ }
     const messages: PushMessage[] = [];
     const seen = new Set<string>();
     let token = String(cursor || ''); let hasMore = false; let pages = 0;
@@ -650,19 +669,20 @@ export class ServiceRemoteController {
       for (const msg of d.items) {
         if (String(msg?.msg_type || '') !== 'interactive') continue;
         const sender = msg?.sender || {};
-        if (String(sender.sender_type || '') !== 'app') continue;
-        if (botOpenId && sender.id && String(sender.id) !== botOpenId) continue;
+        if (String(sender.sender_type || '') !== 'app') continue; // 排除人发的消息 / 卡片
         const mid = String(msg?.message_id || '');
         if (!mid || seen.has(mid)) continue;
         let card: any = null;
         try { card = JSON.parse(String(msg?.body?.content || '{}')); } catch { continue; }
-        const title = String(card?.header?.title?.content || '');
-        if (!title.includes(PUSH_CARD_MARK)) continue; // 别家机器人卡片直接跳过
+        const title = String(card?.header?.title?.content || '') || '群内交互卡片';
+        const isOurs = title.includes(PUSH_CARD_MARK);
         seen.add(mid);
         messages.push({
           messageId: mid, title, template: String(card?.header?.template || 'blue'),
-          time: this.msgTime(msg?.create_time), sender: botName, senderType: 'app',
-          items: this.parsePushCard(card), card,
+          time: this.msgTime(msg?.create_time),
+          sender: isOurs ? botName : '群机器人', senderType: 'app',
+          items: isOurs ? this.parsePushCard(card) : [], card,
+          foreign: !isOurs, previewText: isOurs ? '' : this.cardPreviewText(card),
         });
         if (messages.length >= limit) break;
       }

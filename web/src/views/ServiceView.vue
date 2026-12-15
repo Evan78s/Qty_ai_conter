@@ -36,7 +36,7 @@
             </div>
           </div>
           <div class="card-b">
-            <div class="mini-note" style="margin-bottom:10px">飞书不提供把真实群聊窗口嵌进第三方页面的能力，<b>加群链接也不是读群凭证</b>。这里的做法是：模式 B 用<b>应用机器人 + 群 chat_id</b> 读群里的卡片，在系统内以<b>仿群聊的卡片窗口</b>展示（可上下滚、点开看详情）；点右上角「在飞书打开群」一键跳回真实群。模式 A 由系统生成同款卡片经群机器人 Webhook 发送。保存 / 发送需「客服 · 飞书推送配置」E 位，查看需 V 位。</div>
+            <div class="mini-note" style="margin-bottom:10px">飞书不提供把真实群聊窗口嵌进第三方页面的能力，<b>加群链接也不是读群凭证</b>。模式 B 用<b>应用机器人 + 群 chat_id</b> 读取群里<b>机器人发的交互卡片</b>：本系统模板卡片会解析出待接待条目，其它机器人卡片显示标题与内容摘要；统一在<b>仿群聊的卡片窗口</b>里展示（上下滚动、滚到底自动加载、点开看完整内容与原始 JSON）。点右上角「在飞书打开群」一键跳回真实群。模式 A 由系统生成同款卡片经群机器人 Webhook 发送。保存 / 发送需「客服 · 飞书推送配置」E 位，查看需 V 位。</div>
             <el-form label-position="top" style="max-width:640px">
               <el-form-item label="推送模式">
                 <el-radio-group v-model="pushForm.mode" :disabled="!canPushEdit">
@@ -109,8 +109,12 @@
                   <b>{{ m.sender }}</b><span>{{ m.time || '—' }}</span>
                   <el-tag v-if="m.local" size="small" type="info">本地预览 · 未发送</el-tag>
                 </div>
-                <div class="chat-card" :class="'tpl-' + m.template" @click="openCard(m)">
-                  <div class="cc-head"><span class="cc-title">{{ m.title }}</span><span class="cc-count">{{ m.items.length }} 条</span></div>
+                <div class="chat-card" :class="['tpl-' + m.template, { foreign: m.foreign }]" @click="openCard(m)">
+                  <div class="cc-head">
+                    <span class="cc-title">{{ m.title }}</span>
+                    <span v-if="m.foreign" class="cc-count">群内卡片</span>
+                    <span v-else class="cc-count">{{ m.items.length }} 条</span>
+                  </div>
                   <template v-if="m.items.length">
                     <div v-for="(it, i) in m.items.slice(0, 3)" :key="i" class="cc-line">
                       <b>{{ i + 1 }}. {{ it.customer || '未知客户' }}</b>
@@ -120,8 +124,9 @@
                     <div class="cc-summary">摘要：{{ firstSummary(m) }}</div>
                     <div v-if="m.items.length > 3" class="cc-more">还有 {{ m.items.length - 3 }} 条 · 点击查看全部</div>
                   </template>
+                  <div v-else-if="m.foreign" class="cc-summary">{{ m.previewText || '卡片内容请点击查看' }}</div>
                   <div v-else class="cc-empty">当前没有待人工接待的记录。</div>
-                  <div class="cc-foot">鵲太醫 AI 运营工作台 · 点击查看完整卡片 ↗</div>
+                  <div class="cc-foot">{{ m.foreign ? '群内机器人卡片' : '鵲太醫 AI 运营工作台' }} · 点击查看完整卡片 ↗</div>
                 </div>
               </div>
             </div>
@@ -145,7 +150,11 @@
               <div class="di-row"><span>状态</span>{{ it.status || '—' }}</div>
               <div class="di-row"><span>来源</span>{{ it.source || '—' }}</div>
             </div>
-            <div v-if="!activeCard.items.length" class="mini-note">这张卡片没有待接待条目。</div>
+            <div v-if="activeCard.foreign" class="detail-item">
+              <div class="di-head"><b>群内机器人卡片</b><span>非本系统模板</span></div>
+              <div class="di-row"><span>内容</span>{{ activeCard.previewText || '（无可提取文本，请看下方原始 JSON）' }}</div>
+            </div>
+            <div v-else-if="!activeCard.items.length" class="mini-note">这张卡片没有待接待条目。</div>
             <el-collapse style="margin-top:14px">
               <el-collapse-item title="查看卡片原始数据（JSON）" name="raw">
                 <pre class="raw-json">{{ JSON.stringify(activeCard.card, null, 2) }}</pre>
@@ -556,6 +565,7 @@ onMounted(reload);
 .chat-card:hover { transform:translateY(-1px); box-shadow:0 6px 18px rgba(28,40,64,.12); }
 .cc-head { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:10px 14px; color:#fff; font-weight:600; font-size:14px; background:linear-gradient(90deg,#3370D0,#2C5FB4); }
 .chat-card.tpl-green .cc-head { background:linear-gradient(90deg,#3E9E7E,#2E7D63); }
+.chat-card.foreign .cc-head { background:linear-gradient(90deg,#7A8699,#5C687A); }
 .cc-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cc-count { flex:none; font-size:12px; background:rgba(255,255,255,.22); padding:2px 9px; border-radius:10px; }
 .cc-line { display:flex; gap:8px; align-items:center; padding:8px 14px; border-bottom:1px solid #F0F2F5; font-size:13px; }
