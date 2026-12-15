@@ -59,6 +59,50 @@
         </div>
       </el-tab-pane>
 
+      <!-- AI 统一知识库 -->
+      <el-tab-pane label="AI 知识库" name="aikb">
+        <div class="panel narrow">
+          <h3>AI 助手 / 自媒体 AI · 统一知识库</h3>
+          <p class="hint">给「AI 助手」和「自媒体 AI」下的所有 Agent（对话、素材生成工坊、互动回复建议、各 Skill）配同一份知识库。绑定的是门店飞书多维表格里的子表，<b>可多选</b>；知识内容仍留在飞书，系统只在回答时只读注入，不存进数据库。</p>
+          <el-form label-position="top" class="brand-form">
+            <el-form-item label="知识库所属门店">
+              <el-select v-model="kbForm.storeId" style="width:100%" clearable placeholder="选择已绑定飞书表格的门店" @change="onKbStoreChange">
+                <el-option v-for="s in storeList" :key="s.id" :label="s.name" :value="s.id" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="飞书子表（可多选）">
+              <div class="subtable-box">
+                <div class="subtable-head">
+                  <span class="mini-note">下拉里的子表来自上方门店绑定的多维表格。先点「拉取子表」，再勾选要作为知识库的表（最多 10 张）；例如 FAQ 知识库、项目价目表、门店档案、话术表等。换门店会清空已选并重新拉取。</span>
+                  <el-button size="small" text type="primary" :loading="kbTablesLoading" @click="loadKbTables(true)">拉取子表</el-button>
+                </div>
+                <el-select v-model="kbForm.tableIds" multiple style="width:100%" clearable filterable
+                  :loading="kbTablesLoading" @focus="loadKbTables()" placeholder="选择子表（可多选）">
+                  <el-option v-for="t in kbTables" :key="t.tableId" :label="`${t.name}（${t.tableId}）`" :value="t.tableId" />
+                </el-select>
+                <div v-if="kbTablesError" class="mini-note" style="color:#B4472E;margin-top:6px">{{ kbTablesError }}</div>
+                <div v-if="!kbTables.length && !kbTablesLoading && !kbTablesError" class="mini-note" style="margin-top:6px">暂无子表：请先选门店并点「拉取子表」。若提示未绑定，先到「门店表格绑定」完成该店的 app_token 绑定。</div>
+              </div>
+            </el-form-item>
+          </el-form>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <el-button type="primary" size="small" :loading="kbSaving" @click="saveAiKb">保存绑定</el-button>
+            <el-tag v-if="kbConfigured" type="success" size="small">已绑定 {{ kbForm.tableIds.length }} 张子表{{ kbStoreName ? ' · ' + kbStoreName : '' }}</el-tag>
+            <el-tag v-else type="warning" size="small">未配置（不注入知识库）</el-tag>
+            <span v-if="kbError" class="mini-note" style="color:#B4472E;margin:0">{{ kbError }}</span>
+          </div>
+          <div class="help-box">
+            <b>怎么生效</b>
+            <ol>
+              <li>选门店 → 拉取子表 → 多选要作为知识库的子表 → 保存绑定（本页仅公司总管理员可进入）。</li>
+              <li>之后 AI 助手、自媒体 AI 工作台里的 AI 助手 / 素材生成 / 评论回复建议，回答时都会带上这些子表的内容作为参考；资料里没有的内容模型不会编造。</li>
+              <li>为控制响应速度，每次最多取 10 张子表、每表 40 行、总约 8000 字，并做 5 分钟内存缓存；飞书暂时不可用时自动跳过知识库，不影响正常对话。</li>
+              <li>清空子表并保存 = 关闭统一知识库。门店解绑或更换后请回来重新选一次。</li>
+            </ol>
+          </div>
+        </div>
+      </el-tab-pane>
+
       <!-- 品牌 -->
       <el-tab-pane label="平台品牌" name="brand">
         <div class="panel narrow">
@@ -411,6 +455,45 @@ async function load() {
   finally { loading.value = false; }
 }
 onMounted(load);
+/* 知识库配置单独加载：升级中间态（新前端 + 旧后端）接口 404 不影响其它设置页内容 */
+onMounted(() => { api.aiKnowledgeConfig().then(fillKbConfig).catch(() => {}); });
+
+/* AI 助手 / 自媒体 AI 统一知识库：管理员选门店 + 多选门店飞书子表，存系统库配置。 */
+const kbForm = reactive<any>({ storeId: '', tableIds: [] });
+const kbTables = ref<{ tableId: string; name: string }[]>([]);
+const kbTablesLoading = ref(false); const kbSaving = ref(false);
+const kbTablesError = ref(''); const kbError = ref(''); const kbStoreName = ref(''); const kbConfigured = ref(false);
+function fillKbConfig(d: any) {
+  const c = d?.config || {};
+  kbForm.storeId = String(c.storeId || '');
+  kbForm.tableIds = Array.isArray(c.tableIds) ? [...c.tableIds] : [];
+  kbStoreName.value = String(d?.storeName || '');
+  kbConfigured.value = kbForm.tableIds.length > 0;
+}
+async function loadKbTables(force = false) {
+  if (!kbForm.storeId || kbTablesLoading.value || (kbTables.value.length && !force)) return;
+  kbTablesLoading.value = true; kbTablesError.value = '';
+  try {
+    const d: any = await api.storeTables(kbForm.storeId);
+    kbTables.value = Array.isArray(d?.tables) ? d.tables : [];
+    if (!kbTables.value.length) kbTablesError.value = '该门店的多维表格里还没有子表';
+  } catch (e: any) { kbTablesError.value = e?.message || '拉取子表失败'; kbTables.value = []; }
+  finally { kbTablesLoading.value = false; }
+}
+function onKbStoreChange() {
+  kbTables.value = []; kbForm.tableIds = []; kbTablesError.value = '';
+  if (kbForm.storeId) loadKbTables(true);
+}
+async function saveAiKb() {
+  kbSaving.value = true; kbError.value = '';
+  try {
+    const d: any = await api.saveAiKnowledgeConfig({ storeId: kbForm.storeId, tableIds: [...kbForm.tableIds] });
+    fillKbConfig(d);
+    kbStoreName.value = String(d?.storeName || storeList.value.find((s: any) => s.id === kbForm.storeId)?.name || '');
+    ElMessage.success(kbForm.tableIds.length ? `统一知识库已绑定 ${kbForm.tableIds.length} 张子表，AI 助手与自媒体 AI 立即生效` : '统一知识库已关闭');
+  } catch (e: any) { kbError.value = e?.message || '保存失败'; ElMessage.error(kbError.value); }
+  finally { kbSaving.value = false; }
+}
 
 /* Meta 投流配置 */
 async function saveMeta() {
@@ -472,7 +555,8 @@ function resetPriceState() {
    存 tableIds.serviceFields / serviceColumns；queue 与 replies 同表但分开配。 */
 const serviceFieldDefs = [
   { key: 'status', label: '接待状态列', desc: '「待人工接待」按此列筛选' },
-  { key: 'chatUrl', label: 'WA Chat URL 列', desc: '渲染成可点击跳转' },
+  { key: 'chatUrl', label: 'WA Chat URL 列', desc: '页面表格里渲染成可点击跳转' },
+  { key: 'pushUrl', label: '推送跳转链接列', desc: '推送卡片每条的「打开对话」链接取自这列；留空沿用 WA Chat URL 列' },
   { key: 'kbFlag', label: '是否入知识库列', desc: '待人工接待 / AI 回复记录里想改就勾「可编辑」' },
   { key: 'date', label: '日期列', desc: '排序、分页与成交记录按月过滤（如「提交日期」）' },
   { key: 'amount', label: '金额列', desc: '成交总额与 KPI 合计' },
@@ -481,7 +565,7 @@ const serviceColViews = [
   { key: 'queue', label: '待人工接待' }, { key: 'replies', label: 'AI回复记录' },
   { key: 'kb', label: 'FAQ 知识库' }, { key: 'appointments', label: '预约表 / 成交记录' },
 ];
-const serviceFields = reactive<any>({ status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额' });
+const serviceFields = reactive<any>({ status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额', pushUrl: '' });
 const serviceCols = reactive<any>({
   queue: { order: [], visible: [], link: [] }, replies: { order: [], visible: [], link: [] },
   kb: { order: [], visible: [], link: [] }, appointments: { order: [], visible: [], link: [] },
@@ -517,7 +601,7 @@ function commitServiceFlags(view: string) {
 watch(serviceColView, (_nv, ov) => { if (ov) commitServiceFlags(ov); syncServiceFlags(); });
 function resetServiceState(tableIds?: any) {
   const sf = tableIds?.serviceFields || {};
-  Object.assign(serviceFields, { status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额' }, sf);
+  Object.assign(serviceFields, { status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL', kbFlag: '是否入知识库', date: '日期', amount: '金额', pushUrl: '' }, sf);
   for (const v of serviceColViews) {
     const c = tableIds?.serviceColumns?.[v.key];
     serviceCols[v.key] = {
@@ -740,7 +824,10 @@ async function loadUpgradeLog() {
 // 进入页面时加载状态；若后台正在升级则自动续上轮询
 onMounted(async () => { await refreshUpgrade(true, true); if (upgradeInfo.value?.state === 'running') startPolling(); });
 // 每次切到「系统升级」标签都强制查一次，避免 3 分钟缓存导致看不到新版本提示
-watch(tab, (t) => { if (t === 'upgrade' && upgradeInfo.value?.state !== 'running') void refreshUpgrade(true, true); });
+watch(tab, (t) => {
+  if (t === 'upgrade' && upgradeInfo.value?.state !== 'running') void refreshUpgrade(true, true);
+  if (t === 'aikb' && kbForm.storeId) void loadKbTables();
+});
 onUnmounted(stopPolling);
 </script>
 <style scoped>

@@ -108,7 +108,7 @@ export class SettingsService {
     // AI 客服接待：语义字段只留非空字符串；列配置只留字符串数组，避免脏数据进 JSON
     if (ids.serviceFields !== undefined) {
       const sf: Record<string, string> = {};
-      const allowed = ['status', 'pendingValue', 'chatUrl', 'kbFlag', 'date', 'amount'];
+      const allowed = ['status', 'pendingValue', 'chatUrl', 'kbFlag', 'date', 'amount', 'pushUrl'];
       for (const k of allowed) {
         const v = ids.serviceFields?.[k];
         if (typeof v === 'string' && v.trim()) sf[k] = v.trim().slice(0, 64);
@@ -276,6 +276,48 @@ export class SettingsService {
       await this.audit.log('test_recovery_mail', 'system', ctx, 'fail');
       throw new (await import('@nestjs/common')).BadRequestException(`连接失败：${e?.message || e}`);
     }
+  }
+
+  /* ---------- AI 助手 / 自媒体 AI 统一知识库绑定 ----------
+   * 只存「门店 + 该门店飞书子表 table_id 数组」，业务内容仍在飞书，不进 MySQL。
+   * 配置由 SuperOnlyGuard 收口：公司总管理员专属，AI 调用时由 AiKnowledgeService 只读注入。
+   */
+  async getAiKnowledge() {
+    const row = (await db.select().from(schema.platformSettings).limit(1))[0] as any;
+    let raw: any = {};
+    try { raw = JSON.parse(row?.aiKbConfig || '{}') || {}; } catch { raw = {}; }
+    const storeId = String(raw.storeId || '').trim();
+    const tableIds = Array.isArray(raw.tableIds)
+      ? [...new Set(raw.tableIds.map((x: any) => String(x || '').trim()).filter(Boolean))].slice(0, 10) : [];
+    const stores = await db.select().from(schema.stores);
+    return {
+      ok: true,
+      config: { storeId, tableIds },
+      storeName: stores.find((s) => s.id === storeId)?.name || '',
+    };
+  }
+
+  async saveAiKnowledge(body: { storeId?: string; tableIds?: any }, user: any, ctx: AuditCtx) {
+    await this.requirePlatform(user);
+    const storeId = String(body?.storeId || '').trim();
+    const tableIds = Array.isArray(body?.tableIds)
+      ? [...new Set(body.tableIds.map((x: any) => String(x || '').trim()).filter((s: string) => s && s.length <= 64))].slice(0, 10)
+      : [];
+    // 允许「门店 + 子表都清空」= 关闭统一知识库；选了子表就必须有对应的门店绑定
+    if (tableIds.length) {
+      if (!storeId) throw new BadRequestException('请先选择知识库所属门店');
+      const rows = await db.select().from(schema.storeFeishuBindings);
+      if (!rows.some((b) => b.storeId === storeId)) {
+        throw new BadRequestException('该门店尚未绑定飞书多维表格，请先到「门店表格绑定」完成绑定');
+      }
+    }
+    const raw: any = { storeId: tableIds.length ? storeId : '', tableIds };
+    const patch: any = { aiKbConfig: JSON.stringify(raw), updatedAt: Date.now() };
+    const row = (await db.select().from(schema.platformSettings).limit(1))[0];
+    if (row) await db.update(schema.platformSettings).set(patch).where(eq(schema.platformSettings.id, row.id));
+    else await db.insert(schema.platformSettings).values({ id: newId('set'), ...patch, createdAt: Date.now() } as any);
+    await this.audit.log('保存 AI 统一知识库绑定', 'system', ctx, 'success');
+    return { ok: true, config: raw };
   }
 
   /* ---------- 数据库状态 ---------- */

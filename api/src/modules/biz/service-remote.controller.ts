@@ -36,6 +36,8 @@ const TABLE_KEYS = ['replies', 'kb', 'appointments'] as const;
 const DEFAULT_SERVICE_FIELDS = {
   status: '接待状态', pendingValue: '待人工处理', chatUrl: 'WA Chat URL',
   kbFlag: '是否入知识库', date: '日期', amount: '金额',
+  /** 推送卡片每条的「打开」链接列；留空则沿用 chatUrl，管理员在后台按真实字段选择。 */
+  pushUrl: '',
 };
 type ServiceFields = typeof DEFAULT_SERVICE_FIELDS;
 
@@ -78,7 +80,7 @@ interface Row {
 interface PushConfig {
   webhookUrl: string; webhookSecret: string; chatLink: string; maxItems: number;
 }
-interface PushItem { time: string; customer: string; summary: string; status: string; source: string }
+interface PushItem { time: string; customer: string; summary: string; status: string; source: string; url: string }
 /** 卡片标题固定带这个标记，便于在飞书群里一眼认出本系统推送。 */
 const PUSH_CARD_MARK = 'AI 客服待接待提醒';
 const PUSH_WEBHOOK_RE = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]+$/;
@@ -137,7 +139,8 @@ export class ServiceRemoteController {
     // 否则前端勾选面板会把飞书所有列都列出来，管理员配置就失去意义。
     const configured = pick(raw.order);
     const order = configured.length ? configured : names;
-    const link = [...new Set([...pick(raw.link), ...(order.includes(cfg.fields.chatUrl) ? [cfg.fields.chatUrl] : [])])];
+    const link = [...new Set([...pick(raw.link),
+      ...[cfg.fields.chatUrl, cfg.fields.pushUrl].filter((n) => order.includes(n))])];
     return { order, visible: pick(raw.visible).filter((n) => order.includes(n)), link: link.filter((n) => order.includes(n)) };
   }
 
@@ -521,11 +524,29 @@ export class ServiceRemoteController {
   private async queueForPush(storeId?: string) {
     const { binding, sid } = await this.binding(storeId);
     const cfg = this.config(binding);
-    const { rows, offline } = await this.readRows(binding, 'queue', sid, cfg);
+    const { rows, types, offline } = await this.readRows(binding, 'queue', sid, cfg);
     const status = cfg.fields.status, want = cfg.fields.pendingValue;
     const list = rows.filter((r) => this.cell(r, status).trim() === want)
       .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt - a.createdAt) || b.id.localeCompare(a.id));
-    return { rows: list, cfg, offline };
+    return { rows: list, cfg, types, offline };
+  }
+
+  /**
+   * 推送卡片每条的跳转链接列：管理员在「系统设置 → 门店表格绑定 → AI 客服接待 · 语义字段」
+   * 里选的「推送跳转链接列」优先；没选则沿用 chatUrl，再退到后台勾的「链接」列。
+   * 必须是这张表里真实存在的字段，离线快照没有字段元数据时不给链接（不猜）。
+   */
+  private pushLinkField(cfg: { fields: ServiceFields; columns: Record<string, any> }, types: Record<string, number>): string {
+    const names = Object.keys(types || {});
+    if (!names.length) return '';
+    const candidates = [cfg.fields.pushUrl, cfg.fields.chatUrl, ...this.colConfig('queue', cfg, types).link];
+    return candidates.map((s) => String(s || '').trim()).find((s) => names.includes(s)) || '';
+  }
+
+  /** 只有 http/https 且不含会破坏飞书卡片 markdown 链接语法的字符才放进卡片。 */
+  private pushUrl(v: string): string {
+    const s = String(v || '').trim();
+    return /^https?:\/\/[^\s()<>]+$/i.test(s) ? s : '';
   }
 
   /** 不额外要求管理员配客户/摘要列：按常见列名猜，猜不到取最长的一段对话文本。 */
@@ -536,7 +557,7 @@ export class ServiceRemoteController {
   }
 
   private summaryOf(r: Row, cfg: { fields: ServiceFields }): string {
-    const skip = new Set([cfg.fields.status, cfg.fields.chatUrl, cfg.fields.kbFlag, cfg.fields.amount, cfg.fields.date]);
+    const skip = new Set([cfg.fields.status, cfg.fields.chatUrl, cfg.fields.pushUrl, cfg.fields.kbFlag, cfg.fields.amount, cfg.fields.date]);
     const hit = r.payload.fields.map((f) => f.label)
       .find((l) => !skip.has(l) && /摘要|问题|最后|最新|消息|内容|回复|咨询|需求|备注|summary|message/i.test(l));
     let v = hit ? this.cell(r, hit) : '';
@@ -548,13 +569,15 @@ export class ServiceRemoteController {
     return v.replace(/\s+/g, ' ').trim().slice(0, 60);
   }
 
-  private toPushItems(rows: Row[], cfg: { fields: ServiceFields }, limit: number): PushItem[] {
+  private toPushItems(rows: Row[], cfg: { fields: ServiceFields }, limit: number, linkField: string): PushItem[] {
     return rows.slice(0, limit).map((r) => ({
       time: r.date,
       customer: this.customerOf(r),
       summary: this.summaryOf(r, cfg),
       status: this.cell(r, cfg.fields.status) || cfg.fields.pendingValue,
       source: 'AI回复记录',
+      // 跳转链接字段由管理员选，服务端按白名单校验后才进卡片与预览
+      url: linkField ? this.pushUrl(this.cell(r, linkField)) : '',
     }));
   }
 
@@ -564,12 +587,13 @@ export class ServiceRemoteController {
 
   /** 固定模板的条目文本。 */
   private pushItemText(it: PushItem, idx: number): string {
-    return `**${idx + 1}. ${it.customer || '未知客户'}**｜${it.time || '—'}\n摘要：${it.summary || '—'}\n状态：${it.status || '—'}　来源：${it.source || '—'}`;
+    const link = it.url ? `\n[打开对话 ↗](${it.url})` : '';
+    return `**${idx + 1}. ${it.customer || '未知客户'}**｜${it.time || '—'}\n摘要：${it.summary || '—'}\n状态：${it.status || '—'}　来源：${it.source || '—'}${link}`;
   }
 
-  private buildPushCard(items: PushItem[]): any {
+  private buildPushCard(items: PushItem[], linkField = ''): any {
     const elements: any[] = [
-      { tag: 'div', text: { tag: 'lark_md', content: `**待人工接待**：${items.length} 条\n**数据来源**：AI 回复记录表（表驱动）` } },
+      { tag: 'div', text: { tag: 'lark_md', content: `**待人工接待**：${items.length} 条\n**数据来源**：AI 回复记录表（表驱动）\n**跳转链接列**：${linkField || '未配置'}` } },
       { tag: 'hr' },
     ];
     if (!items.length) elements.push({ tag: 'div', text: { tag: 'lark_md', content: '当前没有待人工接待的记录。' } });
@@ -633,9 +657,10 @@ export class ServiceRemoteController {
   async pushPreview(@Query('storeId') storeId?: string, @Query('limit') limit?: string) {
     const lim = Math.max(1, Math.min(20, Number(limit) || 20));
     const q = await this.queueForPush(storeId);
-    const items = this.toPushItems(q.rows, q.cfg, lim);
-    const card = this.buildPushCard(items);
-    return { ok: true, items, total: q.rows.length, card, offline: q.offline };
+    const linkField = this.pushLinkField(q.cfg, q.types);
+    const items = this.toPushItems(q.rows, q.cfg, lim, linkField);
+    const card = this.buildPushCard(items, linkField);
+    return { ok: true, items, total: q.rows.length, card, linkField, linkCount: items.filter((i) => i.url).length, offline: q.offline };
   }
 
   /** 发送（仅公司总管理员）：按固定模板生成卡片，经群机器人 Webhook 推送，条数取 maxItems。 */
@@ -646,8 +671,9 @@ export class ServiceRemoteController {
     const cfg = await this.loadPushConfig();
     if (!cfg.webhookUrl) throw new BadRequestException('请先填写飞书群机器人 Webhook 地址并保存');
     const q = await this.queueForPush(body?.storeId);
-    const items = this.toPushItems(q.rows, q.cfg, cfg.maxItems);
-    await this.feishu.sendWebhookCard(cfg.webhookUrl, this.buildPushCard(items), cfg.webhookSecret);
+    const linkField = this.pushLinkField(q.cfg, q.types);
+    const items = this.toPushItems(q.rows, q.cfg, cfg.maxItems, linkField);
+    await this.feishu.sendWebhookCard(cfg.webhookUrl, this.buildPushCard(items, linkField), cfg.webhookSecret);
     await this.audit.log('客服飞书推送卡片', 'service_push', { userId: user.id, ip: req.ip, storeId: body?.storeId || null });
     return { ok: true, sent: items.length, where: 'webhook' };
   }

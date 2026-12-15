@@ -81,7 +81,7 @@
             <div class="avatar">{{ m.role === 'user' ? '我' : m.role === 'error' ? '!' : 'AI' }}</div>
             <div class="bubble">
               <div class="msg-head">
-                <span class="role">{{ m.role === 'user' ? '你' : m.role === 'error' ? '提示' : 'AI 助手' }}<span v-if="m.skill" class="msg-skill" :title="'本次自动选用的 Skill（'+m.skill+'）'">✨ {{ m.skill }}</span></span>
+                <span class="role">{{ m.role === 'user' ? '你' : m.role === 'error' ? '提示' : 'AI 助手' }}<span v-if="m.skill" class="msg-skill" :title="'本次自动选用的 Skill（'+m.skill+'）'">✨ {{ m.skill }}</span><span v-if="m.kb" class="msg-skill" title="本次回答参考了管理员统一绑定的飞书知识库">📚 {{ m.kb }}</span></span>
                 <button class="copy-one" title="复制这条" @click="copyText(m.content)">复制</button>
               </div>
               <div v-if="m.images && m.images.length" class="msg-images">
@@ -136,7 +136,7 @@ import { useAppStore } from '../stores/app';
 import { isToday } from '../composables';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
-interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number; images?: string[]; skill?: string }
+interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number; images?: string[]; skill?: string; kb?: string }
 interface PendingImage { url: string; name: string }
 
 const app = useAppStore();
@@ -402,7 +402,8 @@ async function send() {
       // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
       // 传 scene=assistant：让「AI 模型与密钥 → 场景模型绑定」里给 AI 助手单独指定的模型生效
       const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant' });
-      reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '', skill: data?.skill?.name || '' };
+      reply = { role: 'assistant', content: data?.content || '（模型未返回内容）', model: data?.model || '', skill: data?.skill?.name || '',
+        kb: data?.knowledge?.tables?.length ? `知识库 ${data.knowledge.tables.length} 表` : '' };
       pendingImages.value = []; // 发送成功才清图，失败时保留方便重试
     } catch (e: any) {
       reply = { role: 'error', content: `⚠️ ${e?.message || '请求失败'}` };

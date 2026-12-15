@@ -13,7 +13,10 @@
           <div class="chat-title">{{ title }}</div>
           <div class="chat-sub">接入系统全局默认模型 · 密钥由后端代理，不暴露到浏览器</div>
         </div>
-        <span class="model-tag">{{ modelLabel || '系统全局默认模型' }}</span>
+        <span style="display:flex;gap:6px;align-items:center">
+          <span v-if="kbLabel" class="model-tag">{{ kbLabel }}</span>
+          <span class="model-tag">{{ modelLabel || '系统全局默认模型' }}</span>
+        </span>
       </div>
     </template>
 
@@ -69,10 +72,13 @@ const props = withDefaults(defineProps<{
   title?: string;
   system?: string;
   placeholder?: string;
+  /** 场景码：自媒体 AI 助手传 social，才会套用统一知识库与自动技能路由。 */
+  scene?: string;
 }>(), {
   title: 'AI 助手',
   system: '你是养生馆连锁品牌的自媒体运营助手，输出专业、简洁、可直接使用的中文内容。',
   placeholder: '例如：帮我写一条新店开业的小红书笔记…',
+  scene: '',
 });
 const emit = defineEmits<{ (e: 'update:modelValue', v: boolean): void }>();
 
@@ -80,7 +86,7 @@ interface Msg { role: 'user' | 'assistant'; content: string }
 const messages = ref<Msg[]>([]);
 const input = ref('');
 const sending = ref(false);
-const modelLabel = ref('');
+const modelLabel = ref(''); const kbLabel = ref('');
 const bodyRef = ref<HTMLElement | null>(null);
 const quickPrompts = [
   '帮我写一条小红书种草笔记',
@@ -106,12 +112,14 @@ async function send() {
   sending.value = true;
   scrollBottom();
   try {
-    // 不传 scene；后端默认个人 Key 优先（没配才回退全局）
+    // scene 由调用方给（自媒体 AI 助手传 social）：决定场景模型绑定、自动技能路由与统一知识库
     const data = await api.aiChat({
       messages: messages.value.map((m) => ({ role: m.role, content: m.content })),
       system: props.system,
+      scene: props.scene || undefined,
     });
     if (data?.model) modelLabel.value = data.model;
+    kbLabel.value = data?.knowledge?.tables?.length ? `📚 知识库 ${data.knowledge.tables.length} 表` : '';
     messages.value.push({ role: 'assistant', content: data?.content || '（模型未返回内容）' });
   } catch (e: any) {
     const msg = e?.message || '请求失败';

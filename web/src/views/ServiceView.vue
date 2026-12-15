@@ -36,7 +36,7 @@
             </div>
           </div>
           <div class="card-b">
-            <div class="mini-note" style="margin-bottom:10px">系统读取「待人工接待」队列（与页签同源），生成固定模板卡片，经<b>群机器人 Webhook</b> 推送到飞书群。本页含 Webhook 地址与加签密钥，<b>仅公司总管理员可见、可配置</b>，不按角色授权。群链接只用于「在飞书打开群」跳转，不是读群凭证。</div>
+            <div class="mini-note" style="margin-bottom:10px">系统读取「待人工接待」队列（与页签同源），生成固定模板卡片，经<b>群机器人 Webhook</b> 推送到飞书群。本页含 Webhook 地址与加签密钥，<b>仅公司总管理员可见、可配置</b>，不按角色授权。群链接只用于「在飞书打开群」跳转，不是读群凭证。<b>卡片每条的跳转链接列由管理员在「系统设置 → 门店表格绑定 → AI 客服接待 · 语义字段 → 推送跳转链接列」按飞书真实字段选择</b>（留空沿用 WA Chat URL 列），只有 http/https 链接才会生成「打开对话」。</div>
             <el-form label-position="top" style="max-width:640px">
               <el-form-item label="群机器人 Webhook 地址">
                 <el-input v-model="pushForm.webhookUrl" :disabled="!canPushEdit" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
@@ -63,18 +63,18 @@
         </div>
 
         <div class="card" style="margin-top:14px">
-          <div class="card-h">
-            <h3>推送预览</h3>
-            <div style="display:flex;gap:8px;align-items:center">
-              <el-tag size="small" type="info">本地预览 · 未发送</el-tag>
-              <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条待人工接待 · 卡片最多 {{ pushCfg.maxItems }} 条</span>
+            <div class="card-h">
+              <h3>推送预览</h3>
+              <div style="display:flex;gap:8px;align-items:center">
+                <el-tag size="small" type="info">本地预览 · 未发送</el-tag>
+                <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条待人工接待 · 卡片最多 {{ pushCfg.maxItems }} 条 · 跳转列「{{ pushLinkField || '未配置' }}」（{{ pushLinkCount }} 条有链接）</span>
               <el-button size="small" :loading="pushLoading" @click="loadPreview(true)">刷新预览</el-button>
               <el-button v-if="canPushEdit" size="small" type="primary" :loading="pushSending" @click="sendPush">发送卡片到群</el-button>
             </div>
           </div>
           <div class="card-b" style="padding:0;overflow-x:auto">
             <table class="sv-table">
-              <thead><tr><th>时间</th><th>客户</th><th>摘要</th><th>状态</th><th>来源</th></tr></thead>
+              <thead><tr><th>时间</th><th>客户</th><th>摘要</th><th>状态</th><th>来源</th><th>跳转链接</th></tr></thead>
               <tbody>
                 <tr v-for="(it, i) in pushItems" :key="i">
                   <td>{{ it.time || '—' }}</td>
@@ -82,6 +82,10 @@
                   <td><div class="wrap-text" :title="it.summary || ''">{{ it.summary || '—' }}</div></td>
                   <td>{{ it.status || '—' }}</td>
                   <td>{{ it.source || '—' }}</td>
+                  <td>
+                    <a v-if="it.url && safeUrl(it.url)" :href="safeUrl(it.url)" target="_blank" rel="noopener noreferrer" class="sv-link" :title="it.url">打开对话 ↗</a>
+                    <span v-else class="mini-note" style="margin:0">—</span>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -354,6 +358,7 @@ const CHAT_LINK_RE = /^https:\/\/(applink\.feishu\.cn|open\.feishu\.cn)\//i;
 const pushCfg = ref<any>({ webhookUrl: '', hasSecret: false, chatLink: DEFAULT_CHAT_LINK, maxItems: 5 });
 const pushForm = ref<any>({ webhookUrl: '', webhookSecret: '', clearSecret: false, chatLink: DEFAULT_CHAT_LINK, maxItems: 5 });
 const pushItems = ref<any[]>([]); const pushTotal = ref(0); const pushCard = ref<any>(null);
+const pushLinkField = ref(''); const pushLinkCount = ref(0);
 const pushLoading = ref(false); const pushSaving = ref(false); const pushSending = ref(false); const pushError = ref('');
 /** 页签已按超管隐藏；DEMO 本地预览放行，服务端另有 SuperOnlyGuard 兜底。 */
 const canPushEdit = computed(() => app.isSuper || DEMO);
@@ -402,9 +407,11 @@ async function loadPreview(_reset = true) {
     pushItems.value = Array.isArray(d?.items) ? d.items : [];
     pushTotal.value = Number(d?.total ?? pushItems.value.length);
     pushCard.value = d?.card ?? null;
+    pushLinkField.value = String(d?.linkField || '');
+    pushLinkCount.value = Number(d?.linkCount || 0);
   } catch (e: any) {
     pushError.value = e?.message || '预览读取失败';
-    pushItems.value = []; pushCard.value = null;
+    pushItems.value = []; pushCard.value = null; pushLinkField.value = ''; pushLinkCount.value = 0;
   } finally { pushLoading.value = false; }
 }
 async function sendPush() {

@@ -131,7 +131,7 @@ async function gen() {
       storeId: '', title,
       payload: { type: type.value, prompt: prompt.value, vendor: type.value === 'video' ? vendor.value : '', content: data.content, model: data.model, skill: data?.skill?.name || '' },
     });
-    ElMessage.success(`${type.value === 'video' ? '短视频脚本' : '图文笔记'}已生成并保存到素材库${data?.skill ? ` · 自动选用「${data.skill.name}」` : ''}`);
+    ElMessage.success(`${type.value === 'video' ? '短视频脚本' : '图文笔记'}已生成并保存到素材库${data?.skill ? ` · 自动选用「${data.skill.name}」` : ''}${data?.knowledge?.tables?.length ? ` · 参考知识库 ${data.knowledge.tables.length} 表` : ''}`);
     await load();
   } catch (e: any) {
     const msg = e.message || '生成失败';

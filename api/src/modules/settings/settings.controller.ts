@@ -79,6 +79,16 @@ export class SettingsController {
     return this.settings.testRecoveryMail(body, this.user(req), this.ctx(req));
   }
 
+  /* AI 助手 / 自媒体 AI 统一知识库绑定（门店飞书子表，可多选） */
+  @Get('ai-kb')
+  getAiKnowledge() { return this.settings.getAiKnowledge(); }
+
+  @Post('ai-kb')
+  @HttpCode(200)
+  saveAiKnowledge(@Req() req: Request, @Body() body: any) {
+    return this.settings.saveAiKnowledge(body, this.user(req), this.ctx(req));
+  }
+
   /* 数据库状态 */
   @Get('database')
   dbStatus() { return this.settings.dbStatus(); }

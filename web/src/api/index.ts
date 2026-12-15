@@ -48,6 +48,9 @@ function demoResponse(path: string, method: string): any {
   if (path.includes('/settings/stores')) return DEMO_STORES;
   if (path.includes('/settings/brand')) return isGet ? DEMO_SETTINGS.brand : { ok: true };
   if (path.includes('/settings/database')) return DEMO_SETTINGS.database;
+  if (path.includes('/settings/ai-kb')) return isGet
+    ? { ok: true, config: { storeId: '', tableIds: [] }, storeName: '' }
+    : { ok: true, config: { storeId: '', tableIds: [] } };
   if (path.includes('/biz/capabilities/status')) {
     return { ok: true, capabilities: { feishu: { enabled: true }, ai: { enabled: false }, metaAds: { enabled: false }, googleAds: { enabled: false }, xiaohongshu: { enabled: false } } };
   }
@@ -75,7 +78,7 @@ function demoResponse(path: string, method: string): any {
   if (path.startsWith('/service-remote/push')) {
     const demoCfg = { webhookUrl: '', hasSecret: false, chatLink: '', maxItems: 5 };
     if (path.includes('/push/config')) return { ok: true, config: demoCfg };
-    if (path.includes('/push/preview')) return { ok: true, items: [], total: 0, card: null, offline: false };
+    if (path.includes('/push/preview')) return { ok: true, items: [], total: 0, card: null, linkField: '', linkCount: 0, offline: false };
     if (path.includes('/push/send')) return { ok: true, sent: 0, where: 'webhook' };
   }
   if (path.startsWith('/service-remote')) {
@@ -247,6 +250,9 @@ export const api = {
   saveRecoveryConfig: (body: any) => raw('/settings/recovery', { method: 'POST', body: JSON.stringify(body) }),
   testRecoveryMail: (body: any) => raw('/settings/recovery/test-mail', { method: 'POST', body: JSON.stringify(body) }),
   dbStatus: () => raw('/settings/database'),
+  // AI 助手 / 自媒体 AI 统一知识库绑定（管理员 · 门店飞书子表可多选）
+  aiKnowledgeConfig: () => raw('/settings/ai-kb'),
+  saveAiKnowledgeConfig: (body: { storeId: string; tableIds: string[] }) => raw('/settings/ai-kb', { method: 'POST', body: JSON.stringify(body) }),
   // 系统升级（仅超管可触发）
   upgradeStatus: (force = false) => raw(`/upgrade/status${force ? '?force=1' : ''}`),
   upgradeLog: () => raw('/upgrade/log'),

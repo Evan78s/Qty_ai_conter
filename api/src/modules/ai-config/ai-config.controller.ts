@@ -15,6 +15,7 @@ import { getDefaultSkill } from '../../common/skill-presets';
 import { loadVisibleSkills, pickSkillLocal, aiPickSkill } from '../../common/skill-router';
 import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-url';
 import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT, aiTimeoutDiagnosis } from '../../common/openai-response';
+import { AiKnowledgeService } from '../../common/ai-knowledge.service';
 
 /** 内置场景：全新安装由 seed 写入；老库升级时由 get() 幂等补齐，保证「AI 助手」可单独绑模型。 */
 const BUILTIN_SCENES: Array<[string, string]> = [
@@ -26,7 +27,7 @@ const BUILTIN_SCENES: Array<[string, string]> = [
 @Controller('api/ai-config')
 @UseGuards(AuthGuard)
 export class AiConfigController {
-  constructor(private audit: AuditService) {}
+  constructor(private audit: AuditService, private knowledge: AiKnowledgeService) {}
 
   @Get()
   async get(@Req() req: Request) {
@@ -240,6 +241,24 @@ export class AiConfigController {
         const week = ['日', '一', '二', '三', '四', '五', '六'][bj.getUTCDay()];
         systemText += `\n\n【当前日期（系统提供，以此为准）】今天是 ${todayYMD}（北京时间，星期${week}），当前年份 ${bj.getUTCFullYear()} 年。对话中涉及「今天 / 昨天 / 前几天 / 本月 / 上个月 / 今年 / 去年」等相对时间时，一律以本日期为基准推算，不要使用模型内置的当前时间。`;
       }
+      // 统一知识库：管理员在「系统设置 → AI 知识库」绑定的门店飞书子表（可多选）。
+      // 只覆盖 AI 助手(scene=assistant) 与自媒体 AI(scene=social) 下的所有 Agent；
+      // 各 Skill / 弹窗助手无需再单独配知识库。读飞书最多等 8 秒，失败静默降级，不影响生成。
+      let knowledge: any = { tables: [], rows: 0, chars: 0 };
+      if (body.scene === 'assistant' || body.scene === 'social') {
+        let timer: any = null;
+        try {
+          const empty = { text: '', tables: [], rows: 0, chars: 0, cached: false, error: '读取超时' };
+          const kb: any = await Promise.race([
+            this.knowledge.context(),
+            new Promise<any>((resolve) => { timer = setTimeout(() => resolve(empty), 8000); }),
+          ]).finally(() => { if (timer) clearTimeout(timer); });
+          knowledge = { tables: kb.tables || [], rows: kb.rows || 0, chars: kb.chars || 0, cached: !!kb.cached, error: kb.error };
+          if (kb.text) {
+            systemText += `\n\n【企业知识库（管理员统一绑定，只读参考）】来源子表：${(kb.tables || []).join('、')}（共 ${kb.rows} 条）。涉及项目、价格、功效、话术、FAQ、品牌资料时优先以这些资料为准；资料里没有的内容不要编造，可明确说明「知识库中暂无该资料」。\n${kb.text}`;
+          }
+        } catch { /* 知识库不可用不影响正常生成 */ }
+      }
       let res: any = null;
       let errText = '';
       let degraded = false;
@@ -319,7 +338,7 @@ export class AiConfigController {
         throw new Error(`${detail}【请求地址 ${url}，模型 ${model}】。该模型通道返回格式异常，请到「模型配置」页换一个通用对话模型名（如 deepseek-chat / ark-code-latest），或联系供应商核查该模型的响应格式`);
       }
       await this.audit.log('AI 内容生成', 'social', { userId: user.id, ip: req.ip });
-      return { ok: true, content: parsed.content, model, degraded, format: parsed.format, skill: routedSkill };
+      return { ok: true, content: parsed.content, model, degraded, format: parsed.format, skill: routedSkill, knowledge };
     } catch (e: any) {
       if (isAiTimeout(e)) throw new BadRequestException(`生成失败：${AI_TIMEOUT_HINT}\n\n${aiTimeoutDiagnosis({
         model, images: images.length, historyRounds: messages.length - 1, systemChars: systemText.length,
