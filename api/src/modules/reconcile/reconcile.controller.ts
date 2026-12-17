@@ -12,6 +12,7 @@ import { PERM } from '../../common/constants';
 import { AuthUser } from '../../common/context';
 import { resolveStoreIds } from '../../common/scoped-repo';
 import { FeishuService } from '../../common/feishu.service';
+import { normalizeFeishuFields } from '../../common/feishu-fields';
 import { decrypt } from '../../common/crypto';
 import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
@@ -163,7 +164,8 @@ export class ReconcileController {
         `回答末尾必须输出一个 \`\`\`json 代码块，键名严格使用台账实际列名：${cols}。\n` +
         `- 这是【当前所选门店】绑定的表格字段；不同分店字段可能不同，务必只用上面这些列，不要套用其它门店的字段、不要自造列名。\n` +
         `- 若下方管理员 Skill 明确指定了要统计/写入的字段，以 Skill 的字段要求为准，但仍须对齐到上面列出的真实列名。\n` +
-        `- 只输出上面这些列名作为键；能识别到的字段全部输出，确实没有的写「未提供」，不要省略键。\n` +
+        `- 只输出上面这些列名作为键；能识别到的字段全部输出，确实没有的该键写 null，禁止写「未提供」「待补」「未知」等文字（数字列尤其不能填文字）。\n` +
+        `- 周月汇总类列（周期/类型/开始日期/结束日期/营业天数/各合计/日均）识别不到就写 null，系统会在确认写入后按台账自动重算，不要编造数字。\n` +
         `- 「日期」从对账文本/图片提取真实月/日，格式 YYYY-MM-DD，年份按末尾「日期与年份」规则补全，不要留空。\n` +
         `- 金额只填数字（不带 ¥ 和千分位）；门店、核对结果按原文填写。\n` +
         `- JSON 必须是语法完整、可被解析的对象，不要有注释或多余文字。`;
@@ -345,6 +347,47 @@ export class ReconcileController {
   }
 
   /**
+   * 生成某张目标表真正可写的 fields：预览与确认写入共用同一口径，避免两处漂移。
+   *
+   * 关键：飞书只按列类型收货，AI 输出的 JSON 常混入周月汇总列、把数字列写成
+   * 「未提供」、把文本列写成数字 12、把日期列写成 'YYYY-MM-DD'，会分别触发
+   * TextFieldConvFail(1254060) / DatetimeFieldConvFail(1254064) 等错误。
+   * 这里在 prepareReconcileFields 对齐列名之后，再按真实列类型归一化一次。
+   */
+  private async buildReconcileFields(
+    binding: any, tid: string, rawFields: Record<string, any>,
+    date: string, storeLabel: string,
+    extras: { revenue?: string | number; result?: string; text?: string },
+  ) {
+    const [types, sampleRows] = await Promise.all([
+      this.feishu.listFieldTypes(binding, tid),
+      this.feishu.listRecords(binding, tid, 500),
+    ]);
+    const p = this.feishu.prepareReconcileFields(rawFields, types, date, storeLabel, FIELD_ALIASES);
+    // 日期列用现有记录的秒/毫秒写法（老表用 10 位秒），读不到样本默认毫秒。
+    const sample = sampleRows.find((r: any) => r?.fields?.[p.dateKey] !== undefined)?.fields?.[p.dateKey];
+    const dateSeconds = typeof sample === 'number' && /^\d{10}$/.test(String(sample).trim());
+    if (p.dateKey && types[p.dateKey] === 5) {
+      const ts = this.feishu.dateToTimestamp(date, dateSeconds);
+      if (!Number.isNaN(ts)) p.fields[p.dateKey] = ts;
+    }
+    // 补上固定列（总营业额/核对结果/备注）：仅当目标表确有该可写列时才覆盖。
+    const extra: Record<string, any> = {};
+    if ('总营业额' in types && this.feishu.isWritableFieldType(types['总营业额']) && extras.revenue) extra['总营业额'] = extras.revenue;
+    if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = extras.result || '通过';
+    if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && extras.text) extra['备注'] = String(extras.text).slice(0, 2000);
+    // 归一化：数字列收数字、文本列收字符串、所有日期列收时间戳、非数值占位跳过；
+    // 空值只跳过不清空（避免自动写入误清已有单元格）；附件列由调用方在之后单独挂 file_token。
+    const norm = normalizeFeishuFields(this.feishu, { ...p.fields, ...extra }, types, null,
+      { seconds: dateSeconds, skipEmpty: true });
+    return {
+      types, fields: norm.fields, dateKey: p.dateKey, storeKey: p.storeKey,
+      matched: p.matched, skipped: [...p.skipped, ...norm.skipped],
+      attachKey: this.feishu.attachmentColumn(types),
+    };
+  }
+
+  /**
    * 写入前预览：拼出每张目标表将要写入的 fields、对齐到的真实列、跳过的列。
    * 供前端「反馈确认」展示——全自动纠错后先给用户看一眼，确认才真正写入。
    */
@@ -369,19 +412,13 @@ export class ReconcileController {
     const plans: any[] = [];
     for (const tid of targetIds) {
       try {
-        const types = await this.feishu.listFieldTypes(binding, tid);
-        const p = this.feishu.prepareReconcileFields(body.fields || {}, types, date, storeLabel, FIELD_ALIASES);
-        // 补上固定列（总营业额/核对结果/备注）：仅当目标表确有该可写列时才覆盖
-        const extra: Record<string, any> = {};
-        if ('总营业额' in types && this.feishu.isWritableFieldType(types['总营业额']) && body.revenue) extra['总营业额'] = body.revenue;
-        if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = body.result || '通过';
-        if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && body.text) extra['备注'] = String(body.text).slice(0, 2000);
-        const fields = { ...p.fields, ...extra };
+        const built = await this.buildReconcileFields(binding, tid, body.fields || {}, date, storeLabel,
+          { revenue: body.revenue, result: body.result, text: body.text });
+        const { types, attachKey } = built;
         // 预览里标出该表是否有「原始工单图」附件列、本次将写入几张图（真正上传在 sync 时做）。
-        const attachKey = this.feishu.attachmentColumn(types);
         plans.push({
-          tableId: tid, tableName: tableNameById[tid] || '', ok: true, fields,
-          matched: p.matched, skipped: p.skipped, dateKey: p.dateKey, storeKey: p.storeKey,
+          tableId: tid, tableName: tableNameById[tid] || '', ok: true, fields: built.fields,
+          matched: built.matched, skipped: built.skipped, dateKey: built.dateKey, storeKey: built.storeKey,
           attachKey, imageCount: attachKey ? imageCount : 0,
           attachColumns: this.feishu.attachmentColumns(types),
           attachSkipReason: attachKey ? '' : this.feishu.attachmentSkipReason(types),
@@ -456,28 +493,18 @@ export class ReconcileController {
         let recordId = '';
         let action = '';
         let error = '';
+        let skipped: string[] = [];
         try {
-          const [types, sampleRows] = await Promise.all([
-            this.feishu.listFieldTypes(binding, tid),
-            this.feishu.listRecords(binding, tid, 500),
-          ]);
-          const p = this.feishu.prepareReconcileFields(body.fields || {}, types, body.date, storeLabel, FIELD_ALIASES);
-          // 日期列用现有记录的秒/毫秒写法（老表用 10 位秒），读不到样本默认毫秒
-          if (p.dateKey && types[p.dateKey] === 5) {
-            const sample = sampleRows.find((r: any) => r?.fields?.[p.dateKey] !== undefined)?.fields?.[p.dateKey];
-            const ss = String(sample ?? '').trim();
-            const writeSeconds = typeof sample === 'number' && /^\d{10}$/.test(ss);
-            const ts = this.feishu.dateToTimestamp(body.date, writeSeconds);
-            if (!Number.isNaN(ts)) p.fields[p.dateKey] = ts;
-          }
-          const extra: Record<string, any> = {};
-          if ('总营业额' in types && this.feishu.isWritableFieldType(types['总营业额']) && body.revenue) extra['总营业额'] = body.revenue;
-          if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = body.result || '通过';
-          if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && body.text) extra['备注'] = String(body.text).slice(0, 2000);
-          const fields: Record<string, any> = { ...p.fields, ...extra };
+          // 与预览共用同一套字段生成（含按真实列类型归一化），避免预览说能写、真写却报转换错。
+          const built = await this.buildReconcileFields(binding, tid, body.fields || {}, body.date, storeLabel,
+            { revenue: body.revenue, result: body.result, text: body.text });
+          const { types } = built;
+          const fields: Record<string, any> = built.fields;
+          skipped = built.skipped;
           // 「原始工单图」附件列：飞书附件不能直接写文本，先上传素材换 file_token。
           // 同一批图只上传一次（imageTokens 缓存），多张目标表共用同一组 token。
-          const attachKey = this.feishu.attachmentColumn(types);
+          // 附件列不可写，必须在归一化之后单独挂上去。
+          const attachKey = built.attachKey;
           // 找不到附件列时记录可操作原因，返回给前端提示，避免图片静默丢失
           if (!attachKey && images.length) {
             const reason = `【${tid}】${this.feishu.attachmentSkipReason(types)}`;
@@ -494,7 +521,7 @@ export class ReconcileController {
             if (imageTokens.length) fields[attachKey] = imageTokens;
           }
           // 幂等核心：同一日期覆盖原行，不新增。先按日期列找已存在记录。
-          const existId = await this.feishu.findRecordIdByDate(binding, tid, p.dateKey, ymd);
+          const existId = await this.feishu.findRecordIdByDate(binding, tid, built.dateKey, ymd);
           if (existId) {
             await this.feishu.updateRecord(binding, tid, existId, fields);
             recordId = existId;
@@ -506,7 +533,7 @@ export class ReconcileController {
         } catch (e: any) {
           error = e?.message || '写入失败';
         }
-        results.push({ tableId: tid, ok: !!recordId || action === 'updated', recordId, action, error, imageUploaded });
+        results.push({ tableId: tid, ok: !!recordId || action === 'updated', recordId, action, error, skipped, imageUploaded });
       }
       if (results.some((r) => !r.ok)) {
         syncError = results.filter((r) => !r.ok).map((r) => `${r.tableId}：${r.error}`).join('；');

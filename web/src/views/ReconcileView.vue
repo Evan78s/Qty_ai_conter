@@ -628,7 +628,7 @@ async function runPreview() {
     const fixed = [...new Set(writePlans.value.flatMap((p: any) => p.matched || []))];
     const notes: string[] = [];
     if (fixed.length) notes.push(`已自动对齐 ${fixed.length} 个字段到真实列名`);
-    if (skipped.length) notes.push(`跳过 ${skipped.length} 个无对应列/不可写字段（${skipped.slice(0, 4).join('、')}${skipped.length > 4 ? '…' : ''}）`);
+    if (skipped.length) notes.push(`跳过 ${skipped.length} 个无对应列/不可写/无有效值的字段（${skipped.slice(0, 4).join('、')}${skipped.length > 4 ? '…' : ''}）`);
     notes.push('日期已按对账业务日期、门店已按当前选择自动填写');
     autoFixNote.value = notes.join('；');
   } catch (e: any) {
