@@ -433,8 +433,17 @@ export class FeishuService {
       } catch { picked = raw.split(/[,，]/).map((x) => x.trim()).filter(Boolean); }
     }
     if (!picked.length) picked = [await this.resolveLedgerTable(binding)];
+    // 「门店周月汇总」是派生表：其周/月行由 rollup 按日表确定性重算生成，
+    // 若被勾进写入目标表，sync 会往它写「对账原始字段行」，与聚合行混在一起，
+    // 后续核对/重算就会把它当成多余行或匹配串。老配置里已勾上的在这里直接剔除。
+    let summaryId = '';
+    try { summaryId = await this.resolvePerformanceTable(binding); } catch { /* 读不到时由绑定界面按名称拦截 */ }
+    const isSummary = (id: string) => id === summaryId;
+    const cleaned = [...new Set(picked)].filter((id) => !isSummary(id));
+    // 全被过滤掉时回退台账表，保证仍有一张可写表
+    if (!cleaned.length) cleaned.push(await this.resolveLedgerTable(binding));
     // 去重、限制数量，避免误配导致写入过多表
-    return [...new Set(picked)].slice(0, 10);
+    return cleaned.slice(0, 10);
   }
 
   /** 每日对账台账：兼容旧配置键 reconcile 与旧名称匹配。 */

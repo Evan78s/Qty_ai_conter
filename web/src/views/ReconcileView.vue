@@ -109,13 +109,18 @@
             <div class="wp-tip" style="margin-top:6px">确认前可核对上表；日期、门店以系统识别为准，公式/关联等列不会写入；手抄工单图仅写入「原始工单图」附件列。</div>
           </div>
         </div>
-        <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后系统自动生成写入方案，确认后一次写入两张飞书表、自动重算当月周月汇总并保存本地。</div>
-        <el-divider content-position="left">周月汇总</el-divider>
-        <div class="rollup-box">
-          <div class="rollup-tip">只按「对账日期」所属月份重算（含跨月的 ISO 周）：周=ISO周(周一起)、月=自然月，营业天数按有记录天数算；以「门店每日台账」为唯一事实源，只覆盖/新增该月周期，<b>绝不删其它月份的历史行</b>。正常对账在上方点一次「确认写入」就会自动带上这步，无需单独点。重复执行结果一致，不会翻倍。</div>
-          <el-button :loading="rolling" @click="previewRollup">预览当月重算</el-button>
-          <el-button type="primary" :loading="rolling" @click="runRollup">重算当月并写入汇总</el-button>
-        </div>
+        <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后系统自动生成写入方案，确认后写入对账目标表、自动重算当月周月汇总并保存本地，无需再点重算按钮。</div>
+        <el-collapse style="margin-top:12px">
+          <el-collapse-item title="故障排查 · 手动重算当月汇总（正常流程无需点）" name="rollup">
+            <div class="rollup-box">
+              <div class="rollup-tip">只按「对账日期」所属月份重算（含跨月的 ISO 周）：周=ISO周(周一起)、月=自然月，营业天数按有记录天数算；以「门店每日台账」为唯一事实源，只覆盖/新增该月周期，<b>绝不删其它月份的历史行</b>。正常对账在上方点一次「确认写入」就会自动带上这步；<b>仅当提示「当月汇总重算未成功」时在这里手动补做</b>。重复执行结果一致，不会翻倍。</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <el-button :loading="rolling" @click="previewRollup">预览当月重算</el-button>
+                <el-button type="primary" :loading="rolling" @click="runRollup">重算当月并写入汇总</el-button>
+              </div>
+            </div>
+          </el-collapse-item>
+        </el-collapse>
       </div></div>
     </div>
 
@@ -676,11 +681,11 @@ async function saveReconcile() {
     const imgNote = res?.imageCount ? `，工单图 ${res.imageUploaded ?? 0}/${res.imageCount} 张已存入附件列` : '';
     const ru = res?.rollup;
     const rollNote = ru
-      ? (ru.ok ? `；${ru.month || '当月'}周月汇总已同步（覆盖 ${ru.updated} / 新增 ${ru.created} 行）` : `；当月汇总重算未成功：${ru.error || '请点「重算当月并写入汇总」重试'}`)
+      ? (ru.ok ? `；${ru.month || '当月'}周月汇总已自动重算（覆盖 ${ru.updated} / 新增 ${ru.created} 行）` : `；当月汇总重算未成功：${ru.error || '可在下方「故障排查」手动补做'}`)
       : '';
     if (res.syncError) ElMessage.warning(`本地已保存；${okN}/${results.length || okCount} 张表写入成功${imgNote}${rollNote}，失败：${res.syncError}`);
     else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录${imgNote}${rollNote}`);
-    if (ru && !ru.ok) ElMessage.warning(`周月汇总未自动重算：${ru.error || '未知原因'}，可点「重算当月并写入汇总」手动补`);
+    if (ru && !ru.ok) ElMessage.warning(`周月汇总未自动重算：${ru.error || '未知原因'}，可展开下方「故障排查」手动补做`);
     if (Array.isArray(res?.imageErrors) && res.imageErrors.length) ElMessage.warning(`工单图上传部分失败：${res.imageErrors.slice(0, 2).join('；')}`);
     // 附件列没找到时给出可操作原因（弹窗，避免一闪而过看不清）
     const skipReasons = Array.isArray(res?.attachSkipReasons) ? res.attachSkipReasons : [];

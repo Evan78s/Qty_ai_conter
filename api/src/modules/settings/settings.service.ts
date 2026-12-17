@@ -89,7 +89,11 @@ export class SettingsService {
     const binding = sid ? rows.find((r) => r.storeId === sid) : rows.find((r) => r.status === 'active');
     if (!binding) throw new BadRequestException('该门店尚未绑定飞书多维表格，请先保存 app_token');
     const tables = await this.feishu.listTables(binding);
-    return { ok: true, appToken: binding.appToken, tableIds: this.feishu.tableIds(binding), tables };
+    const ids = this.feishu.tableIds(binding);
+    // 汇总表由系统重算生成聚合行，不能作为「对账写入目标表」；返回给前端禁用该选项。
+    const summaryTableId = String((ids as any).performance || (ids as any).summary
+      || tables.find((t) => /门店周月汇总|周月汇总/.test(t.name))?.tableId || '');
+    return { ok: true, appToken: binding.appToken, tableIds: ids, tables, summaryTableId };
   }
 
   async saveBinding(body: {
@@ -100,6 +104,19 @@ export class SettingsService {
     if (!body.storeId || !body.appToken) throw new BadRequestException('请选择门店并填写多维表格 app_token');
     // 项目价目表列顺序由后台在绑定弹窗里调整；只存字符串数组，避免脏数据进 JSON
     const ids: Record<string, any> = { ...(body.tableIds || {}) };
+    // 对账写入目标表：剔除「门店周月汇总」（该表由 rollup 自动重算，混写原始字段行会造成口径错乱）。
+    // 老绑定里已勾上的，保存一次即自动清掉；运行时 reconcileTargetTables 也会再兜一层。
+    if (ids.reconcileTargets !== undefined) {
+      const raw = ids.reconcileTargets;
+      let list: string[] = [];
+      if (Array.isArray(raw)) list = raw.map((x: any) => String(x).trim()).filter(Boolean);
+      else if (typeof raw === 'string' && raw.trim()) {
+        try { const p = JSON.parse(raw); list = (Array.isArray(p) ? p : [raw]).map((x: any) => String(x).trim()).filter(Boolean); }
+        catch { list = raw.split(/[,，]/).map((x) => x.trim()).filter(Boolean); }
+      }
+      const summaryId = String(ids.performance || ids.summary || '').trim();
+      ids.reconcileTargets = [...new Set(list)].filter((x) => x !== summaryId);
+    }
     if (ids.priceColumnOrder !== undefined) {
       ids.priceColumnOrder = Array.isArray(ids.priceColumnOrder)
         ? [...new Set(ids.priceColumnOrder.map((x: any) => String(x).trim()).filter(Boolean))]

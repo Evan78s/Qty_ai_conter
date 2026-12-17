@@ -362,8 +362,10 @@
               <div class="subtable-label"><b>对账写入目标表（可多选）</b><span>对账 Agent 完成后自动写入这些表；各表按自己的真实列自动分配字段。不选则默认写「每日对账录入」单表</span></div>
               <el-select v-model="bindForm.tableIds.reconcileTargets" multiple style="width:100%" clearable filterable allow-create default-first-option
                 :loading="loadingLedger" @focus="loadLedgerTables()" placeholder="选择要写入的对账目标表（可多选）">
-                <el-option v-for="t in ledgerTables" :key="t.tableId" :label="`${t.name}（${t.tableId}）`" :value="t.tableId" />
+                <el-option v-for="t in ledgerTables" :key="t.tableId" :disabled="isSummaryTable(t)"
+                  :label="`${t.name}（${t.tableId}）${isSummaryTable(t) ? ' · 由系统重算，不可选' : ''}`" :value="t.tableId" />
               </el-select>
+              <div class="mini-note" style="color:#B4472E;margin-top:4px">「门店周月汇总」由系统按日表自动重算生成周/月聚合行，不作为对账写入目标表；若之前已勾选，保存绑定时会自动移除。</div>
             </div>
           </div>
         </el-form-item>
@@ -604,6 +606,11 @@ const bindDialog = ref(false);
 const bindForm = reactive<any>({ id: '', storeId: '', appToken: '', baseUrl: '', credentialId: '', tableIds: {} });
 const ledgerTables = ref<{ tableId: string; name: string }[]>([]);
 const loadingLedger = ref(false);
+/* 汇总表由系统自动重算生成聚合行，禁止勾进「对账写入目标表」 */
+const summaryTableId = ref('');
+function isSummaryTable(t: { tableId: string; name: string }) {
+  return (!!summaryTableId.value && t.tableId === summaryTableId.value) || /门店周月汇总|周月汇总/.test(t.name || '');
+}
 /* 项目价目表列顺序：默认取飞书表格字段顺序，后台调整后存 tableIds.priceColumnOrder，全端生效 */
 const priceOrder = ref<string[]>([]);
 const priceFields = ref<string[]>([]);
@@ -747,6 +754,7 @@ async function loadLedgerTables(force = false) {
   try {
     const data = await api.storeTables(bindForm.storeId);
     ledgerTables.value = data.tables || [];
+    summaryTableId.value = String((data as any).summaryTableId || '');
     // 保留旧版自动建议：仅在对账子表为空时补上，其它模块留给各自名称匹配
     if (!bindForm.tableIds.ledger) {
       const hit = (data.tables || []).find((t: any) => t.name.includes('门店每日台账') || t.name.includes('台账') || t.name.includes('对账'));
@@ -768,6 +776,12 @@ function openBinding(row?: any) {
 async function saveBinding() {
   // 有字段才写，避免新建绑定时用空数组覆盖已有配置
   if (priceOrder.value.length) bindForm.tableIds.priceColumnOrder = [...priceOrder.value];
+  // 老绑定里若勾了汇总表，保存时自动剔除（后端也会再兜一层）
+  const targets = bindForm.tableIds.reconcileTargets;
+  if (Array.isArray(targets) && targets.length) {
+    bindForm.tableIds.reconcileTargets = targets.filter((id: string) =>
+      !ledgerTables.value.some((t) => t.tableId === id && isSummaryTable(t)));
+  }
   saveServiceConfigIntoBinding();
   saving.value = true;
   try { await api.saveBinding(bindForm); ElMessage.success('绑定已保存'); bindDialog.value = false; await load(); }
