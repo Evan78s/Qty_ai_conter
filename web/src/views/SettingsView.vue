@@ -362,10 +362,10 @@
               <div class="subtable-label"><b>对账写入目标表（可多选）</b><span>对账 Agent 完成后自动写入这些表；各表按自己的真实列自动分配字段。不选则默认写「每日对账录入」单表</span></div>
               <el-select v-model="bindForm.tableIds.reconcileTargets" multiple style="width:100%" clearable filterable allow-create default-first-option
                 :loading="loadingLedger" @focus="loadLedgerTables()" placeholder="选择要写入的对账目标表（可多选）">
-                <el-option v-for="t in ledgerTables" :key="t.tableId" :disabled="isSummaryTable(t)"
-                  :label="`${t.name}（${t.tableId}）${isSummaryTable(t) ? ' · 由系统重算，不可选' : ''}`" :value="t.tableId" />
+                <el-option v-for="t in ledgerTables" :key="t.tableId"
+                  :label="`${t.name}（${t.tableId}）${isSummaryTable(t) ? ' · 周月汇总表' : ''}`" :value="t.tableId" />
               </el-select>
-              <div class="mini-note" style="color:#B4472E;margin-top:4px">「门店周月汇总」由系统按日表自动重算生成周/月聚合行，不作为对账写入目标表；若之前已勾选，保存绑定时会自动移除。</div>
+              <div class="mini-note" style="color:#B4472E;margin-top:4px">可自由勾选多张表（含 Skill 新增规则后要写入的新表），上限 20 张。<b>注意口径</b>：「门店周月汇总」由系统按日表自动重算生成周/月聚合行，若把它勾进来，对账写入也会往它写「原始字段行」，两类行会混在一张表里；需要按 Skill 写汇总字段时才勾。</div>
             </div>
           </div>
         </el-form-item>
@@ -766,6 +766,16 @@ async function loadLedgerTables(force = false) {
 function openBinding(row?: any) {
   if (row) Object.assign(bindForm, { id: row.id, storeId: row.storeId, appToken: row.appToken, baseUrl: row.baseUrl, credentialId: row.credentialId, tableIds: { ...row.tableIds } });
   else Object.assign(bindForm, { id: '', storeId: '', appToken: '', baseUrl: '', credentialId: '', tableIds: {} });
+  // 老库可能把多选存成逗号串 / JSON 串；多选下拉的 v-model 必须是数组，否则回显与保存会少项
+  const rt = bindForm.tableIds.reconcileTargets;
+  if (rt !== undefined && !Array.isArray(rt)) {
+    let list: any[] = [];
+    if (typeof rt === 'string' && rt.trim()) {
+      try { const p = JSON.parse(rt); list = Array.isArray(p) ? p : [rt]; }
+      catch { list = rt.split(/[,，]/); }
+    }
+    bindForm.tableIds.reconcileTargets = list.filter((x: any) => x !== null && x !== undefined).map((x: any) => String(x).trim()).filter(Boolean);
+  }
   ledgerTables.value = [];
   resetPriceState();
   resetServiceState(row?.tableIds);
@@ -776,15 +786,14 @@ function openBinding(row?: any) {
 async function saveBinding() {
   // 有字段才写，避免新建绑定时用空数组覆盖已有配置
   if (priceOrder.value.length) bindForm.tableIds.priceColumnOrder = [...priceOrder.value];
-  // 老绑定里若勾了汇总表，保存时自动剔除（后端也会再兜一层）
-  const targets = bindForm.tableIds.reconcileTargets;
-  if (Array.isArray(targets) && targets.length) {
-    bindForm.tableIds.reconcileTargets = targets.filter((id: string) =>
-      !ledgerTables.value.some((t) => t.tableId === id && isSummaryTable(t)));
-  }
   saveServiceConfigIntoBinding();
   saving.value = true;
-  try { await api.saveBinding(bindForm); ElMessage.success('绑定已保存'); bindDialog.value = false; await load(); }
+  try {
+    const r: any = await api.saveBinding(bindForm);
+    const saved = Array.isArray(r?.reconcileTargets) ? r.reconcileTargets.length : (bindForm.tableIds.reconcileTargets?.length || 0);
+    ElMessage.success(`绑定已保存（对账写入目标表 ${saved} 张）`);
+    bindDialog.value = false; await load();
+  }
   catch (e: any) { ElMessage.error(e.message || '保存失败'); }
   finally { saving.value = false; }
 }

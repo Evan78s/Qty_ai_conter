@@ -104,18 +104,19 @@ export class SettingsService {
     if (!body.storeId || !body.appToken) throw new BadRequestException('请选择门店并填写多维表格 app_token');
     // 项目价目表列顺序由后台在绑定弹窗里调整；只存字符串数组，避免脏数据进 JSON
     const ids: Record<string, any> = { ...(body.tableIds || {}) };
-    // 对账写入目标表：剔除「门店周月汇总」（该表由 rollup 自动重算，混写原始字段行会造成口径错乱）。
-    // 老绑定里已勾上的，保存一次即自动清掉；运行时 reconcileTargetTables 也会再兜一层。
+    // 对账写入目标表：只做规范化（数组/逗号串/JSON 串统一成数组、去重、去空、限量），
+    // 不再剔除任何表——管理员要能按 Skill 规则增加写入目标表，多选必须完整保存下来。
+    // 口径混用（把汇总表当原始字段行写）的风险由绑定界面的提示承担，不做硬拦截。
     if (ids.reconcileTargets !== undefined) {
       const raw = ids.reconcileTargets;
+      const clean = (arr: any[]) => arr.filter((x) => x !== null && x !== undefined).map((x) => String(x).trim()).filter(Boolean);
       let list: string[] = [];
-      if (Array.isArray(raw)) list = raw.map((x: any) => String(x).trim()).filter(Boolean);
+      if (Array.isArray(raw)) list = clean(raw);
       else if (typeof raw === 'string' && raw.trim()) {
-        try { const p = JSON.parse(raw); list = (Array.isArray(p) ? p : [raw]).map((x: any) => String(x).trim()).filter(Boolean); }
+        try { const p = JSON.parse(raw); list = clean(Array.isArray(p) ? p : [raw]); }
         catch { list = raw.split(/[,，]/).map((x) => x.trim()).filter(Boolean); }
       }
-      const summaryId = String(ids.performance || ids.summary || '').trim();
-      ids.reconcileTargets = [...new Set(list)].filter((x) => x !== summaryId);
+      ids.reconcileTargets = [...new Set(list)].slice(0, 20);
     }
     if (ids.priceColumnOrder !== undefined) {
       ids.priceColumnOrder = Array.isArray(ids.priceColumnOrder)
@@ -159,7 +160,8 @@ export class SettingsService {
     if (body.id) {
       await db.update(schema.storeFeishuBindings).set(data).where(eq(schema.storeFeishuBindings.id, body.id));
       await this.audit.log('update_store_binding', 'system', ctx, 'success', body.id);
-      return { id: body.id, updated: true };
+      // 回传实际落库的目标表，前端保存后明确提示「已保存 N 张」，多选丢表能立刻看出来
+      return { id: body.id, updated: true, reconcileTargets: ids.reconcileTargets || [] };
     }
     const exists = await db.select().from(schema.storeFeishuBindings)
       .where(eq(schema.storeFeishuBindings.storeId, body.storeId)).limit(1);
@@ -170,7 +172,7 @@ export class SettingsService {
       id, ...data, tenantId: tenant?.tenantId || '', createdAt: Date.now(),
     });
     await this.audit.log('create_store_binding', 'system', ctx, 'success', id);
-    return { id, created: true };
+    return { id, created: true, reconcileTargets: ids.reconcileTargets || [] };
   }
 
   async deleteBinding(id: string, user: any, ctx: AuditCtx) {

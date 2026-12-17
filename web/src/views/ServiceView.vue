@@ -365,13 +365,26 @@ function periodParams() {
   else p.month = period.value;
   return p;
 }
+/** 取数序号：只有「最新一次、且仍属于当前页签/门店/期间」的响应才允许写回表格。 */
+let viewSeq = 0;
 async function loadView(reset = true) {
   if (tab.value === 'push') return;
+  const reqTab = tab.value;
+  const reqView = VIEW_OF[reqTab];
+  const reqStore = storeId.value;
+  const reqPeriod = `${period.value}|${customFrom.value}|${customTo.value}`;
+  const seq = ++viewSeq;
+  const stillCurrent = () => seq === viewSeq && tab.value === reqTab
+    && storeId.value === reqStore && `${period.value}|${customFrom.value}|${customTo.value}` === reqPeriod;
   if (reset) { rows.value = []; cursor.value = 0; hasMore.value = false; errorMsg.value = ''; }
   loading.value = true;
   try {
     // 不传 limit：由后端读管理员配的默认条数（20/50/100），五个页签统一
-    const d: any = await api.serviceView(VIEW_OF[tab.value], { ...periodParams(), cursor: cursor.value });
+    const d: any = await api.serviceView(reqView, { ...periodParams(), cursor: cursor.value });
+    // 晚到的旧响应（切页签 / 换门店 / 换期间 / 20 秒缓存过期后别的视图慢请求）一律丢弃，
+    // 否则会把另一张子表的内容覆盖到当前表格上（成交记录「过几分钟自动切表」的根因）。
+    // 后端也返回 view，再校验一次，双保险。
+    if (!stillCurrent() || (d?.view && d.view !== reqView)) return;
     rows.value = reset ? (d?.rows || []) : [...rows.value, ...(d?.rows || [])];
     total.value = Number(d?.total || 0);
     hasMore.value = !!d?.hasMore;
@@ -386,8 +399,8 @@ async function loadView(reset = true) {
     range.value = d?.range || null;
     offline.value = !!d?.offline;
     applyDefaultCols();
-  } catch (e: any) { errorMsg.value = e?.message || '读取飞书数据失败'; }
-  finally { loading.value = false; }
+  } catch (e: any) { if (stillCurrent()) errorMsg.value = e?.message || '读取飞书数据失败'; }
+  finally { if (seq === viewSeq) loading.value = false; }
 }
 async function loadMore() { if (!hasMore.value || loading.value) return; await loadView(false); }
 async function loadKpis() {
@@ -495,6 +508,7 @@ async function sendPush() {
 }
 
 watch(tab, () => {
+  viewSeq++; // 换页签立刻作废旧视图的在途响应
   if (tab.value === 'push') { loadPushConfig(); loadPreview(true); return; }
   // 切页签先清掉上一页签的编辑权限与字段，避免按钮短暂串台
   editModule.value = ''; editable.value = []; canCreate.value = false;
