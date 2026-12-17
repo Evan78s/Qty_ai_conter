@@ -120,6 +120,24 @@ if ! cp -r "$APP_DIR/web/dist/." "$WEB_ROOT/" >>"$LOG_FILE" 2>&1; then
   write_status error "发布前端" "前端发布失败，请查看升级日志" false
   exit 1
 fi
+# 清掉旧版本残留的带哈希静态资源：历史发布是 cp -r 覆盖、不删旧文件，
+# 旧 chunk 会一直留在 WEB_ROOT 并被 PWA「缓存优先」命中，浏览器升级后仍加载旧 JS，
+# 表现就是「修好了但还是老样子」。只删新构建里没有的条目，且放在 cp 成功之后，
+# 前端发布失败时不会把站点清空。
+python3 - "$APP_DIR/web/dist/assets" "$WEB_ROOT/assets" <<'PY'
+import os, sys, shutil
+src, dst = sys.argv[1], sys.argv[2]
+keep = set(os.listdir(src)) if os.path.isdir(src) else set()
+if os.path.isdir(dst):
+    for name in os.listdir(dst):
+        if name in keep:
+            continue
+        path = os.path.join(dst, name)
+        try:
+            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+        except OSError:
+            pass
+PY
 chown -R "$RUN_USER":"$RUN_USER" "$WEB_ROOT" 2>/dev/null || true
 
 # 5. 重启后端（最后一步，重启会让本次 HTTP 连接断开，前端靠轮询感知完成）

@@ -22,7 +22,10 @@
       window.addEventListener('load', function () {
         // 记录加载时是否已被旧 SW 控制：用于区分"首次安装"与"升级接管"。
         var hadController = !!navigator.serviceWorker.controller;
-        navigator.serviceWorker.register('/sw.js').then(function (reg) {
+        // updateViaCache:'none'：sw.js 的更新检查不吃浏览器 HTTP 缓存。
+        // 线上 Nginx 曾给 /sw.js 与 /assets/ 设 max-age=12h，旧 SW 会一直不更新，
+        // 于是「一键升级」后浏览器仍跑旧版 JS（成交记录跳表的修复一直没生效）。
+        navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).then(function (reg) {
           // 每次打开页面主动检查 sw.js 是否更新，保证一键升级后前端能换新版。
           if (reg.update) reg.update();
         }).catch(function () {});

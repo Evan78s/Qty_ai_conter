@@ -165,7 +165,7 @@
         </div>
 
         <div class="card" style="margin-top:14px">
-          <div class="card-h"><h3>{{ titleOf[tab] }}</h3><div style="display:flex;gap:8px;align-items:center"><span class="mini-note" style="margin:0">共 {{ total }} 条 · 已加载 {{ rows.length }} 条</span><el-button v-if="canEdit && canCreate" size="small" type="primary" @click="openCreate">新增预约</el-button><el-button size="small" @click="colDialog = true">列设置</el-button></div></div>
+          <div class="card-h"><h3>{{ titleOf[tab] }}</h3><div style="display:flex;gap:8px;align-items:center"><el-tag size="small" type="info">数据源：{{ sourceLabel || '飞书子表' }} · {{ (viewTables[tab] || '').slice(-6) || '读取中' }}</el-tag><span class="mini-note" style="margin:0">共 {{ total }} 条 · 已加载 {{ rows.length }} 条</span><el-button v-if="canEdit && canCreate" size="small" type="primary" @click="openCreate">新增预约</el-button><el-button size="small" @click="colDialog = true">列设置</el-button></div></div>
           <div v-if="errorMsg" class="mini-note" style="color:#B4472E;margin:12px 16px">{{ errorMsg }}</div>
           <div class="card-b" style="padding:0;overflow-x:auto">
             <table class="sv-table"><thead><tr><th v-for="c in selectedCols" :key="c">{{ c }}</th><th v-if="canEdit">操作</th></tr></thead><tbody>
@@ -246,6 +246,9 @@ const pageLimit = ref(20);
 const columns = ref<{ name: string; type: number; options: string[] }[]>([]);
 const config = ref<{ order: string[]; visible: string[]; link: string[] }>({ order: [], visible: [], link: [] });
 const semantic = ref<any>({});
+/** 数据源指纹：每个页签首次成功读取时记下飞书 tableId，后续响应不一致就丢弃并提示，绝不静默串表。 */
+const viewTables = ref<Record<string, string>>({});
+const sourceLabel = ref('');
 const range = ref<{ start: string; end: string; label: string } | null>(null);
 const loading = ref(false); const errorMsg = ref(''); const offline = ref(false);
 const editModule = ref(''); const editable = ref<string[]>([]); const canCreate = ref(false);
@@ -385,6 +388,17 @@ async function loadView(reset = true) {
     // 否则会把另一张子表的内容覆盖到当前表格上（成交记录「过几分钟自动切表」的根因）。
     // 后端也返回 view，再校验一次，双保险。
     if (!stillCurrent() || (d?.view && d.view !== reqView)) return;
+    // 数据源指纹：同一页签后续响应必须来自同一张飞书子表。
+    // 上一版只挡了「晚到响应」，若浏览器仍跑旧 JS 或有别的覆盖路径，这里再兜一层：
+    // 表 ID 对不上就不动当前表格，并明确告知，而不是悄悄把另一张表的内容显示出来。
+    const tid = String(d?.tableId || '');
+    const known = viewTables.value[reqTab] || '';
+    if (known && tid && tid !== known) {
+      ElMessage.warning(`「${titleOf[reqTab] || reqTab}」的数据源已切换（…${known.slice(-6)} → …${tid.slice(-6)}），本次响应已忽略；点「刷新」重新载入`);
+      return;
+    }
+    if (tid) viewTables.value[reqTab] = tid;
+    sourceLabel.value = String(d?.sourceLabel || '');
     rows.value = reset ? (d?.rows || []) : [...rows.value, ...(d?.rows || [])];
     total.value = Number(d?.total || 0);
     hasMore.value = !!d?.hasMore;
@@ -407,7 +421,11 @@ async function loadKpis() {
   try { kpis.value = await api.serviceKpis(periodParams()); }
   catch { /* KPI 失败不影响页签 */ }
 }
-function reload() { loadView(true); loadKpis(); }
+function reload() {
+  // 显式「刷新」允许数据源变更（管理员可能刚改过绑定），清掉当前页签指纹重新确认一次
+  viewTables.value[tab.value] = '';
+  loadView(true); loadKpis();
+}
 function onPeriodChange() { if (tab.value === 'deals') reload(); }
 
 /* ---------- 飞书推送（仅模式 A · 表驱动；配置页仅公司总管理员可见） ---------- */
@@ -514,7 +532,11 @@ watch(tab, () => {
   editModule.value = ''; editable.value = []; canCreate.value = false;
   applyDefaultCols(); loadView(true);
 });
-watch(() => app.currentStore, () => { if (tab.value === 'push') loadPreview(true); else reload(); });
+watch(() => app.currentStore, () => {
+  // 每店可绑自己的 base，换门店后旧页签的 tableId 指纹全部作废
+  viewTables.value = {}; sourceLabel.value = '';
+  if (tab.value === 'push') loadPreview(true); else reload();
+});
 onMounted(reload);
 </script>
 <style scoped>

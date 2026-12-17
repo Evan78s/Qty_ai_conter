@@ -444,6 +444,9 @@ export class ServiceRemoteController {
     const page = filtered.slice(c, c + l);
     return {
       ok: true, view: v, source: v === 'queue' ? 'replies' : VIEWS[v].key, tableId,
+      // 数据源标识：前端页签头显示「数据源：预约表 · xxxxxx」，跳表当场可见；
+      // 同时前端按 tableId 做指纹校验，响应换了表就不覆盖当前表格。
+      sourceLabel: VIEWS[v].label,
       rows: page,
       // options 供编辑弹窗做下拉；单选/多选只能从飞书真实选项里选，手打会写不进去
       columns: Object.keys(effectiveTypes).map((name) => ({ name, type: effectiveTypes[name], options: meta?.[name]?.options || [] })),
