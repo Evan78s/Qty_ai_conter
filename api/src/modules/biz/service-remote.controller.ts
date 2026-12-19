@@ -44,7 +44,8 @@ type ServiceFields = typeof DEFAULT_SERVICE_FIELDS;
 
 /** 日期列的常见别名：语义字段没配或配错时按这些名字兜底，避免把时间戳当文本显示。 */
 const DATE_ALIASES = ['提交日期', '提交时间', '提交時間', '日期', '创建日期', '创建时间', '創建日期', '創建時間',
-  '咨询日期', '咨询时间', '諮詢日期', '接待日期', '预约日期', '預約日期', 'date', 'Date'];
+  '咨询日期', '咨询时间', '諮詢日期', '接待日期', '预约日期', '預約日期',
+  '预约时间', '預約時間', '登记时间', '登記時間', 'date', 'Date'];
 
 /** 各视图的编辑授权位（与 constants.MODULES / 权限矩阵一致）。 */
 const EDIT_MODULE: Record<ViewName, string> = {
@@ -173,7 +174,12 @@ export class ServiceRemoteController {
 
     if (!has(fields.kbFlag)) fields.kbFlag = guess(/知[识識][库庫]|入[库庫]|kb/i, true);
     fields.date = this.dateField({ fields }, types);
-    if (!has(fields.amount)) fields.amount = guess(/成交[额額]?|[（(]?实收|收款|订单金额|金额|总价|amount|price/i);
+    // 成交总额口径（v2.8.68）：预约表里「第一次消费」才是真实成交金额列，
+    // 精确命中优先于默认「金额」与关键词猜测，避免看板把别的金额列当成成交额。
+    // 老库手填过 serviceFields.amount 也以这一列为准（只要它还在表里）。
+    const exactAmount = names.find((n) => /^(第一次消费|首次消费|首消(金额)?|首单(金额)?)$/.test(String(n).trim()));
+    if (exactAmount) fields.amount = exactAmount;
+    else if (!has(fields.amount)) fields.amount = guess(/成交[额額]?|[（(]?实收|收款|订单金额|金额|总价|amount|price/i);
     return { fields, columns: cfg.columns };
   }
 
@@ -306,7 +312,12 @@ export class ServiceRemoteController {
   private monthRange(month?: string, from?: string, to?: string) {
     const pad = (n: number) => String(n).padStart(2, '0');
     const ok = (s: any) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
-    if (ok(from) || ok(to)) return { start: ok(from) ? from! : '0000-01-01', end: ok(to) ? to! : '9999-12-31', label: '自定义时间段' };
+    if (ok(from) || ok(to)) {
+      return {
+        start: ok(from) ? from! : '0000-01-01', end: ok(to) ? to! : '9999-12-31',
+        label: `${ok(from) ? from : '不限'} ~ ${ok(to) ? to : '不限'}`,
+      };
+    }
     const n = new Date(Date.now() + 8 * 3600 * 1000);
     let shift = 0;
     if (month === 'last') shift = -1;
@@ -351,6 +362,43 @@ export class ServiceRemoteController {
   private readCache = new Map<string, { at: number; data: ReadResult }>();
   private cacheKey(binding: any, tableId: string) { return `${String(binding?.id || '')}:${tableId}`; }
   private clearReadCache(binding: any, tableId: string) { this.readCache.delete(this.cacheKey(binding, tableId)); }
+
+  /**
+   * v2.8.68：写入成功后不再清空缓存，而是把本次写入按列类型转成「显示值」补丁进缓存行，
+   * 并重置缓存时间。这样紧随其后的 view / kpis / 推送预览仍命中内存，不用翻页重拉飞书大表
+   * （AI回复记录曾 2298 行 / 23 页，保存后要等很久）。外部改动最多延迟 20 秒可见，与旧行为一致。
+   * 返回是否命中并打上补丁；没命中就由调用方走 clearReadCache 兜底，绝不留下脏缓存。
+   */
+  private patchReadCache(
+    binding: any, tableId: string, recordId: string,
+    saved: Record<string, string>, types: Record<string, number>,
+    cfg: { fields: ServiceFields; columns: Record<string, any> },
+  ): boolean {
+    if (!recordId) return false;
+    const hit = this.readCache.get(this.cacheKey(binding, tableId));
+    if (!hit) return false;
+    // 已过期的缓存不「复活」：让调用方清掉它，下次读取走飞书实时数据
+    if (Date.now() - hit.at >= ServiceRemoteController.READ_CACHE_MS) return false;
+    const rows = hit.data.rows;
+    let row = rows.find((r) => r.id === recordId);
+    if (!row) {
+      row = { id: recordId, date: '', createdAt: Date.now(), source: 'feishu', payload: { fields: [], date: '' } };
+      rows.push(row);
+    }
+    const fields = row.payload.fields;
+    for (const [label, value] of Object.entries(saved)) {
+      const i = fields.findIndex((f) => f.label === label);
+      if (i >= 0) fields[i] = { label, value };
+      else fields.push({ label, value });
+    }
+    const dateCol = this.dateField({ fields: cfg.fields }, types);
+    if (dateCol && Object.prototype.hasOwnProperty.call(saved, dateCol)) {
+      row.date = /^\d{4}-\d{2}-\d{2}$/.test(saved[dateCol]) ? saved[dateCol] : this.toDate(saved[dateCol]);
+      row.payload.date = row.date;
+    }
+    hit.at = Date.now();
+    return true;
+  }
 
   /** 读某视图的全量原始行；飞书故障时返回最近快照并标 offline。 */
   private async readRows(binding: any, view: ViewName, sid: string, cfg: { fields: ServiceFields; columns: Record<string, any> }): Promise<ReadResult> {
@@ -469,25 +517,34 @@ export class ServiceRemoteController {
   ) {
     const { binding, sid } = await this.binding(storeId);
     const cfg = this.config(binding);
-    const out = { ok: true, pendingCount: 0, dealTotal: 0, repliesCount: 0, kbCount: 0, monthLabel: '', offline: false };
+    // v2.8.68：四个看板统一按所选区间（上月 / 本月 / 自定义日期）汇总，不再只有成交总额按月过滤。
+    const range = this.monthRange(month, from, to);
+    const out = {
+      ok: true, pendingCount: 0, dealTotal: 0, repliesCount: 0, kbCount: 0,
+      monthLabel: range.label, range, amountField: '', offline: false,
+    };
+    /** 整表都没有日期值时退化为全量计数，避免 FAQ 等无日期列的表被区间过滤清零。 */
+    const inRange = (rows: Row[]) => {
+      const dated = rows.filter((r) => !!r.date);
+      if (!dated.length) return rows;
+      return dated.filter((r) => r.date >= range.start && r.date <= range.end);
+    };
     try {
       const rep = await this.readRows(binding, 'replies', sid, cfg);
-      out.repliesCount = rep.rows.length;
-      out.pendingCount = rep.rows.filter((r) => this.cell(r, rep.cfg.fields.status).trim() === rep.cfg.fields.pendingValue).length;
+      const rows = inRange(rep.rows);
+      out.repliesCount = rows.length;
+      out.pendingCount = rows.filter((r) => this.cell(r, rep.cfg.fields.status).trim() === rep.cfg.fields.pendingValue).length;
       out.offline = rep.offline;
     } catch { /* 单表失败不给整页报错，其它卡照常显示 */ }
     try {
       const kb = await this.readRows(binding, 'kb', sid, cfg);
-      out.kbCount = kb.rows.length;
+      out.kbCount = inRange(kb.rows).length;
       out.offline = out.offline || kb.offline;
     } catch { /* 同上 */ }
     try {
       const ap = await this.readRows(binding, 'appointments', sid, cfg);
-      const range = this.monthRange(month, from, to);
-      out.monthLabel = range.label;
-      out.dealTotal = ap.rows
-        .filter((r) => r.date && r.date >= range.start && r.date <= range.end)
-        .reduce((s, r) => s + this.num(r, ap.cfg.fields.amount), 0);
+      out.amountField = ap.cfg.fields.amount;
+      out.dealTotal = inRange(ap.rows).reduce((s, r) => s + this.num(r, ap.cfg.fields.amount), 0);
       out.offline = out.offline || ap.offline;
     } catch { /* 同上 */ }
     return out;
@@ -551,16 +608,22 @@ export class ServiceRemoteController {
     if (!Object.keys(fields).length) {
       throw new BadRequestException(`没有可写入的字段（可编辑列：${allowed.join('、')}；跳过：${skipped.join('、') || '无'}）`);
     }
-    const recordId = String(body.recordId || '').trim();
+    const isCreate = !String(body.recordId || '').trim();
+    let recordId = String(body.recordId || '').trim();
     if (recordId) await this.feishu.updateRecord(binding, tableId, recordId, fields, true);
-    else if (rule.allowCreate) await this.feishu.createRecord(binding, tableId, fields, true);
+    else if (rule.allowCreate) recordId = (await this.feishu.createRecord(binding, tableId, fields, true)) || '';
     else throw new BadRequestException(`「${rule.label}」不支持新增记录`);
-    // 写飞书成功后立刻失效该表缓存，保证保存后刷新看到的是最新数据
-    this.clearReadCache(binding, tableId);
-    await this.audit.log(`${recordId ? '编辑' : '新增'}${rule.label}`, rule.module, {
+    // 飞书写入值（时间戳 / 数组 / 布尔）转成表格展示用的字符串：前端乐观更新与缓存补丁共用同一份口径
+    const saved: Record<string, string> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      saved[k] = Number(types[k]) === 5 ? (this.toDate(v) || this.flat(v)) : this.flat(v);
+    }
+    // 补丁进内存缓存而不是清空：保存后的刷新秒回，不必重拉整张飞书大表
+    if (!this.patchReadCache(binding, tableId, recordId, saved, types, eff)) this.clearReadCache(binding, tableId);
+    await this.audit.log(`${isCreate ? '新增' : '编辑'}${rule.label}`, rule.module, {
       userId: user.id, ip: req.ip, storeId: sid || null, targetId: recordId || undefined,
     });
-    return { ok: true, source: 'feishu', updated: Object.keys(fields).length, skipped, cleared, recordId };
+    return { ok: true, source: 'feishu', updated: Object.keys(fields).length, skipped, cleared, recordId, saved };
   }
 
   /** 待人工接待：可改管理员勾选的列（默认接待状态 + 是否入知识库）。 */

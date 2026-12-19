@@ -13,8 +13,27 @@
     </div>
     <div class="mini-note" style="margin-bottom:12px">四个页签与看板直接读飞书，数字全部由系统算；<b>编辑 / 新增按角色授权位开放</b>（超管默认拥有，其它角色由超管在权限矩阵勾 E 位），具体能改哪些字段由管理员在「系统设置 → 门店表格绑定 → AI 客服接待 · 列顺序与可选列」勾「可编辑」决定。字段显示可用「列设置」勾选，勾选结果只存在本机。</div>
 
+    <div v-if="tab !== 'push'" class="card" style="margin-bottom:14px;padding:12px 16px">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <span style="font-size:13px;color:var(--ink2)">看板统计区间</span>
+        <el-radio-group v-model="period" size="small" @change="onPeriodChange">
+          <el-radio-button value="this">本月</el-radio-button>
+          <el-radio-button value="last">上月</el-radio-button>
+          <el-radio-button value="custom">自定义日期</el-radio-button>
+        </el-radio-group>
+        <template v-if="period === 'custom'">
+          <el-date-picker v-model="customFrom" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" size="small" style="width:150px" />
+          <span>—</span>
+          <el-date-picker v-model="customTo" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" size="small" style="width:150px" />
+          <el-button size="small" type="primary" @click="applyPeriod">应用</el-button>
+        </template>
+        <span v-if="periodLabel" style="font-size:12px;color:var(--ink3)">{{ periodLabel }}</span>
+        <span class="mini-note" style="margin:0">四个看板与「成交记录」按此区间汇总；其它页签仍读最新 {{ pageLimit }} 条</span>
+      </div>
+    </div>
+
     <div class="grid g4">
-      <div v-for="k in kpiCards" :key="k.lb" class="card kpi"><div class="top"><span class="lb">{{ k.lb }}</span><span class="ic">🤖</span></div><div class="val num">{{ k.v }}</div><div class="ft"><span class="chip flat">{{ k.ch }}</span>当前统计</div></div>
+      <div v-for="k in kpiCards" :key="k.lb" class="card kpi"><div class="top"><span class="lb">{{ k.lb }}</span><span class="ic">🤖</span></div><div class="val num">{{ k.v }}</div><div class="ft"><span class="chip flat">{{ k.ch }}</span>{{ periodLabel || '当前统计' }}</div></div>
     </div>
 
     <div style="margin-top:16px">
@@ -145,25 +164,6 @@
       </template>
 
       <template v-else>
-        <div v-if="tab === 'deals'" class="card" style="margin-top:14px;padding:12px 16px">
-          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-            <span style="font-size:13px;color:var(--ink2)">展示区间</span>
-            <el-radio-group v-model="period" size="small" @change="onPeriodChange">
-              <el-radio-button value="this">本月</el-radio-button>
-              <el-radio-button value="last">上月</el-radio-button>
-              <el-radio-button value="next">下月</el-radio-button>
-              <el-radio-button value="custom">指定时间段</el-radio-button>
-            </el-radio-group>
-            <template v-if="period === 'custom'">
-              <el-date-picker v-model="customFrom" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" size="small" style="width:150px" />
-              <span>—</span>
-              <el-date-picker v-model="customTo" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" size="small" style="width:150px" />
-              <el-button size="small" type="primary" @click="reload">应用</el-button>
-            </template>
-            <span v-if="range" style="font-size:12px;color:var(--ink3)">{{ range.start }} ~ {{ range.end }}</span>
-          </div>
-        </div>
-
         <div class="card" style="margin-top:14px">
           <div class="card-h"><h3>{{ titleOf[tab] }}</h3><div style="display:flex;gap:8px;align-items:center"><el-tag size="small" type="info">数据源：{{ sourceLabel || '飞书子表' }} · {{ (viewTables[tab] || '').slice(-6) || '读取中' }}</el-tag><span class="mini-note" style="margin:0">共 {{ total }} 条 · 已加载 {{ rows.length }} 条</span><el-button v-if="canEdit && canCreate" size="small" type="primary" @click="openCreate">新增预约</el-button><el-button size="small" @click="colDialog = true">列设置</el-button></div></div>
           <div v-if="errorMsg" class="mini-note" style="color:#B4472E;margin:12px 16px">{{ errorMsg }}</div>
@@ -253,7 +253,7 @@ const range = ref<{ start: string; end: string; label: string } | null>(null);
 const loading = ref(false); const errorMsg = ref(''); const offline = ref(false);
 const editModule = ref(''); const editable = ref<string[]>([]); const canCreate = ref(false);
 const canEdit = computed(() => !!editModule.value && !!editable.value.length && app.can(editModule.value, 2));
-const kpis = ref<any>({ pendingCount: 0, dealTotal: 0, repliesCount: 0, kbCount: 0, monthLabel: '', offline: false });
+const kpis = ref<any>({ pendingCount: 0, dealTotal: 0, repliesCount: 0, kbCount: 0, monthLabel: '', range: null, amountField: '', offline: false });
 
 const period = ref('this'); const customFrom = ref(''); const customTo = ref('');
 const colDialog = ref(false); const selectedCols = ref<string[]>([]);
@@ -261,11 +261,19 @@ const editDialog = ref(false); const editingId = ref(''); const editForm = ref<R
 const columnPool = computed(() => config.value.order);
 const prefKey = computed(() => `service:${tab.value}:cols`);
 
+/** 当前生效的统计区间（后端 kpis 返回 range；无日期限制时显示「不限」）。 */
+const periodLabel = computed(() => {
+  const r: any = kpis.value.range;
+  if (!r) return '';
+  const s = r.start === '0000-01-01' ? '不限' : r.start;
+  const e = r.end === '9999-12-31' ? '不限' : r.end;
+  return `${s} ~ ${e}`;
+});
 const kpiCards = computed(() => [
-  { lb: '待人工接待', v: String(kpis.value.pendingCount), ch: '实时' },
-  { lb: '成交总额', v: '¥' + formatYuan(kpis.value.dealTotal), ch: kpis.value.monthLabel || '当月' },
-  { lb: '回复记录', v: String(kpis.value.repliesCount), ch: '条' },
-  { lb: '知识条目', v: String(kpis.value.kbCount), ch: '条' },
+  { lb: '待人工接待', v: String(kpis.value.pendingCount), ch: '区间内' },
+  { lb: '成交总额', v: '¥' + formatYuan(kpis.value.dealTotal), ch: kpis.value.amountField || '金额' },
+  { lb: '回复记录', v: String(kpis.value.repliesCount), ch: '区间内' },
+  { lb: '知识条目', v: String(kpis.value.kbCount), ch: '区间内' },
 ]);
 
 function cellOf(r: any, c: string): string {
@@ -318,6 +326,69 @@ function openCreate() {
   }
   editForm.value = f; editDialog.value = true;
 }
+/** 后端已把写入值按列类型转成「显示值」；老版本后端没回 saved 时用表单值兜底。 */
+function displayPatch(d: any, rawFields: Record<string, any>): Record<string, string> {
+  const src = d?.saved && typeof d.saved === 'object' ? d.saved : rawFields;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (Array.isArray(v)) out[k] = v.map(String).join('、');
+    else if (typeof v === 'boolean') out[k] = v ? 'true' : 'false';
+    else out[k] = v === null || v === undefined ? '' : String(v);
+  }
+  return out;
+}
+/**
+ * v2.8.68 乐观更新：保存成功后只改当前行的单元格（或移除 / 插入），
+ * 不再 reload() 全量重拉飞书大表，编辑后立即就能看到结果。
+ * 后端同时把变更补丁进内存缓存，随后的刷新与 KPI 校准都直接命中，不再等翻页。
+ */
+function applyLocalWrite(d: any, rawFields: Record<string, any>, wasCreate: boolean) {
+  const patch = displayPatch(d, rawFields);
+  const id = String(d?.recordId || editingId.value || '');
+  if (wasCreate) {
+    const fields = Object.entries(patch).map(([label, value]) => ({ label, value }));
+    const dateCol = String(semantic.value.date || '');
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(patch[dateCol] || '') ? patch[dateCol] : '';
+    const row = {
+      id: id || `local-${Date.now()}`, date, createdAt: Date.now(), source: 'feishu',
+      payload: { fields, date },
+    };
+    rows.value = [row, ...rows.value];
+    total.value += 1;
+    cursor.value = rows.value.length;
+    return;
+  }
+  const idx = rows.value.findIndex((r) => String(r.id) === id);
+  if (idx < 0) return;
+  const old = rows.value[idx];
+  const fields = (old?.payload?.fields || []).map((f: any) => ({ ...f }));
+  for (const [label, value] of Object.entries(patch)) {
+    const i = fields.findIndex((f: any) => f.label === label);
+    if (i >= 0) fields[i] = { label, value };
+    else fields.push({ label, value });
+  }
+  let date = String(old?.date || '');
+  const dateCol = String(semantic.value.date || '');
+  if (dateCol && Object.prototype.hasOwnProperty.call(patch, dateCol)
+    && /^\d{4}-\d{2}-\d{2}$/.test(patch[dateCol])) date = patch[dateCol];
+  const next = { ...old, date, payload: { ...(old?.payload || {}), fields, date } };
+  // 待人工接待：状态改了就不再属于队列，本行立即消失（与服务端口径一致）
+  const statusCol = String(semantic.value.status || ''), want = String(semantic.value.pendingValue || '待人工处理');
+  const leftQueue = tab.value === 'queue' && statusCol
+    && Object.prototype.hasOwnProperty.call(patch, statusCol)
+    && String(patch[statusCol]).trim() !== want.trim();
+  // 成交记录：日期被改到当前区间外，本行也应消失
+  const rr: any = range.value;
+  const outOfRange = tab.value === 'deals' && rr && date && (date < rr.start || date > rr.end);
+  if (leftQueue || outOfRange) {
+    rows.value = rows.value.filter((_, i) => i !== idx);
+    total.value = Math.max(0, total.value - 1);
+    cursor.value = rows.value.length;
+    if (leftQueue) kpis.value.pendingCount = Math.max(0, Number(kpis.value.pendingCount || 0) - 1);
+  } else {
+    rows.value = rows.value.map((r, i) => i === idx ? next : r);
+  }
+}
 async function submitEdit() {
   if (!editable.value.length) return ElMessage.warning('当前视图没有可编辑字段：请管理员在后台绑定里勾「可编辑」');
   const fields: Record<string, any> = {};
@@ -328,6 +399,7 @@ async function submitEdit() {
     else if (t === 7) fields[c] = !!v;
     else fields[c] = v ?? '';
   }
+  const wasCreate = !editingId.value;
   saving.value = true;
   try {
     const d: any = await api.serviceWrite(WRITE_KIND[tab.value], {
@@ -336,9 +408,10 @@ async function submitEdit() {
     const bits = [`覆盖 ${Number(d?.updated || 0)} 列`];
     if (d?.cleared?.length) bits.push(`清空 ${d.cleared.length} 列`);
     if (d?.skipped?.length) bits.push(`跳过 ${d.skipped.length} 列`);
-    ElMessage.success(`${editingId.value ? '已保存' : '已新增预约'}：${bits.join(' / ')}`);
+    ElMessage.success(`${wasCreate ? '已新增预约' : '已保存'}：${bits.join(' / ')} · 本页已立即更新`);
+    applyLocalWrite(d, fields, wasCreate);
     editDialog.value = false;
-    reload(); // 保存后刷新当前视图与 KPI，queue 状态改了那行自然消失
+    loadKpis(); // 静默校准四个看板，不阻塞界面、不清空当前表格
   } catch (e: any) { ElMessage.error(e?.message || '保存失败'); }
   finally { saving.value = false; }
 }
@@ -417,16 +490,31 @@ async function loadView(reset = true) {
   finally { if (seq === viewSeq) loading.value = false; }
 }
 async function loadMore() { if (!hasMore.value || loading.value) return; await loadView(false); }
+let kpiSeq = 0;
 async function loadKpis() {
-  try { kpis.value = await api.serviceKpis(periodParams()); }
-  catch { /* KPI 失败不影响页签 */ }
+  const seq = ++kpiSeq;
+  const reqStore = storeId.value;
+  const reqPeriod = `${period.value}|${customFrom.value}|${customTo.value}`;
+  try {
+    const d: any = await api.serviceKpis(periodParams());
+    // 晚到或期间 / 门店已变的响应不覆盖当前看板
+    if (seq !== kpiSeq || storeId.value !== reqStore
+      || `${period.value}|${customFrom.value}|${customTo.value}` !== reqPeriod) return;
+    kpis.value = d;
+  } catch { /* KPI 失败不影响页签 */ }
 }
 function reload() {
   // 显式「刷新」允许数据源变更（管理员可能刚改过绑定），清掉当前页签指纹重新确认一次
   viewTables.value[tab.value] = '';
   loadView(true); loadKpis();
 }
-function onPeriodChange() { if (tab.value === 'deals') reload(); }
+/** 切换统计区间：四个看板统一重算；只有成交记录表格按区间过滤，其它页签不重拉（少一次飞书读取）。 */
+function applyPeriod() {
+  loadKpis();
+  if (tab.value === 'deals') loadView(true);
+  else if (tab.value === 'push') loadPreview(true);
+}
+function onPeriodChange() { applyPeriod(); }
 
 /* ---------- 飞书推送（仅模式 A · 表驱动；配置页仅公司总管理员可见） ---------- */
 /** 用户提供的加群邀请链接：只用于「在飞书打开群」跳转，不是读群凭证（link_token 换不出 chat_id）。 */
