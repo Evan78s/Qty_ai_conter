@@ -19,6 +19,8 @@ import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, keyConsoleUrl } from '../../common/openai-url';
 import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, isNoRouteModelError, AI_TIMEOUT_HINT, aiTimeoutDiagnosis } from '../../common/openai-response';
+import { executeTool, parseToolCall, extractToolJson, resolveToolTable, RECONCILE_TOOL_PROMPT } from '../../common/reconcile-agent-tools';
+import type { ToolEnv } from '../../common/reconcile-agent-tools';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
 
@@ -246,6 +248,8 @@ export class ReconcileController {
     let tableInfo = '';
     let ledgerFields: string[] = [];
     let skillTbls: { tableId: string; name: string; columns: string[] }[] = [];
+    // 工具执行环境：表清单 = 当前门店绑定的多维表格下全部子表（后台授权范围），跨表即拒绝。
+    let toolEnv: ToolEnv | null = null;
     try {
       const binding = await this.binding(body.storeId);
       const ctx = await this.tableContext(binding);
@@ -253,7 +257,15 @@ export class ReconcileController {
       tableInfo = lines.join('\n');
       ledgerFields = [...new Set(Object.values(ctx.columns).flat())];
       skillTbls = await this.skillTables(binding, ctx);
-    } catch { /* 飞书读不到时降级：仅依赖后台 Skill 自身要求 */ }
+      toolEnv = {
+        tables: ctx.tables,
+        listRecords: (tid) => this.feishu.listRecords(binding, tid, 500),
+        listFieldTypes: (tid) => this.feishu.listFieldTypes(binding, tid),
+        isWritableFieldType: (t) => this.feishu.isWritableFieldType(t),
+        dateCellToYMD: (v) => this.feishu.dateCellToYMD(v),
+        attachmentColumns: (types) => this.feishu.attachmentColumns(types),
+      };
+    } catch { /* 飞书读不到时降级：仅依赖后台 Skill 自身要求，工具不可用 */ }
     // 门店由系统注入：对账文本里往往没有门店名，让 AI 猜只会得到「未提供」或编造。
     // 这里查当前选中门店名，作为环境事实塞进提示词，AI 只需照抄到需要门店的表的字段里。
     let currentStoreName = '';
@@ -288,6 +300,9 @@ export class ReconcileController {
         `原文没写年份时按此补全：默认用今年 ${bj.getUTCFullYear()}；若该月/日相对今天属于「前几天」（含跨月，如今天 1 月而单据是 12 月），则在今天往前 7 天范围内、按单据月份推断最近且合理的年份，绝不写成未来日期。` +
         `严禁用今天替换业务日期——今天只用于补年份，业务月/日一律照对账原文；确实提取不到日期才写「未提供」。`;
     }
+    // openclaw 式机制：Agent 可自主读取/核对已绑定表里的真实数据，再决定写哪些表、哪些字段。
+    // 工具只在当前门店绑定的子表范围内生效，写入仍由用户看方案后确认。
+    if (toolEnv && toolEnv.tables.length) system += RECONCILE_TOOL_PROMPT;
     // 放在 system 最末（最高遵循度）：把 Skill 文本自己点名的表清单再点一次名。
     // 长 Skill（线上约 1.3 万字）容易让模型只输出一张表的计划，导致「Skill 要写三张、系统只写一张」。
     if (skillTbls.length) {
@@ -296,7 +311,8 @@ export class ReconcileController {
         `上面 ${skillTbls.length} 张表是管理员 Skill 提示词里明确点名要写的表。写入计划里**每一张都要有一项**（「表」写表名或表 ID）：\n` +
         `- 有该表字段就按 Skill 的规则填「字段」；本次确实没有该表字段（例如周月汇总由系统自动重算）就把「字段」写成 {}，并在该项写「跳过原因」，系统不会替你补字段、也不会新增空行。\n` +
         `- Skill 说「有条件才写」的表（如只有出现某类工单行才回写预约表），条件成立就按 Skill 填字段，不成立也要列项并写「字段」:{}。\n` +
-        `- 除清单外 Skill 另外要求写的表也要列项；系统严格按你输出的计划执行，不映射表名、不改字段名、不补列、不限张数。`;
+        `- 除清单外 Skill 另外要求写的表也要列项；系统严格按你输出的计划执行，不映射表名、不改字段名、不补列、不限张数。\n` +
+        `- 清单里「需要核对已有记录再回写」的表，先用 query_records 读真实数据按 Skill 规则匹配，再用 propose_write 提交字段；全部核对完，回答末尾仍必须输出「写入计划」JSON 代码块（含全部该写的表）。`;
     }
     // 与个人 Key 的全局策略一致：优先本人自带 Key，没配才用公司全局；地址/模型仍跟随全局。
     const allCfg = await db.select().from(schema.aiConfigs);
@@ -327,122 +343,172 @@ export class ReconcileController {
     const startedAt = Date.now();
     const trace: string[] = [];
     try {
-      // 与 AI 助手一致：网络抖动 / 5xx 自动重试一次，响应兼容 JSON / SSE / 纯文本。
-      // 有图片时重试仍保留图片、不降级——多模态网关普遍要求标准 system role，降级会丢图。
-      // 关键修复（v2.8.34）：Aiporto 等网关对「带图 + 流式(stream:true)」的桥接会返回 HTTP 200 但空 body，
-      // 此时换模型往往也一样空（网关侧问题），必须再试一次非流式(stream:false)——走网关另一条解析路径，
-      // 实测能拿到标准 JSON。每一次尝试的结果写入 trace，最终报错一并带出，一次定位不再靠猜。
-      let res: any = null;
-      let lastText = '';
-      let netRetried = false;
-      let useStream = true;
-      let triedNonStream = false;
-      const maxAttempts = 5;
-      for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        const degrade = attempt === maxAttempts - 1 && !hasImages && !modelFellBack && useStream;
-        try {
-          res = await fetch(url, {
-            method: 'POST',
-            // 与 AI 助手一致：要求网关回明文，避免网关压缩/二进制字节被误当文本
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
-            body: JSON.stringify({
-              model,
-              stream: useStream,
-              messages: hasImages
-                ? buildVisionMessages(system, baseMessages as any, images, false)
-                : buildChatMessages(system, baseMessages as any, degrade),
-              ...(degrade ? { max_tokens: 2048 } : {}),
-            }),
-            signal: soft.signal,
-          } as any);
-        } catch (netErr: any) {
-          // 网络层瞬时失败（fetch failed / ECONNRESET）第一次自动重试；软超时不重试（否则更久）。
-          if (!netRetried && !isAiTimeout(netErr)) {
-            netRetried = true;
-            trace.push(`${model} / ${useStream ? '流式' : '非流式'}：网络抖动，重试一次`);
-            await new Promise((r) => setTimeout(r, 600));
-            continue;
-          }
-          throw netErr;
-        }
-        lastText = await readAiText(res).catch(() => '');
-        const parsedNow = parseAiResponse(lastText);
-        trace.push(`${model} / ${useStream ? '流式' : '非流式'}：HTTP ${res.status}，正文 ${parsedNow.content.length} 字，原始 ${lastText.length} 字节`);
-        // 自愈①：当前模型在网关无路由（场景绑的模型名在新网关下失效），回退到全局模型重试。
-        if (!res.ok && canFallbackModel && !modelFellBack && isNoRouteModelError(res.status, lastText)) {
-          modelFellBack = true;
-          model = globalModel;
-          trace.push(`该模型在当前网关无路由，已回退全局模型 ${globalModel}`);
-          await new Promise((r) => setTimeout(r, 300));
-          continue;
-        }
-        // 自愈②：HTTP 200 但正文为空 —— 分层兜底（带图是重灾区）
-        if (res.ok && !parsedNow.content) {
-          if (hasImages && useStream) {
-            // 先换全局模型流式（场景单独绑的模型可能带图不稳）
-            if (canFallbackModel && !modelFellBack) {
-              modelFellBack = true;
-              model = globalModel;
-              trace.push('流式返回空内容，已改全局模型重试');
-              await new Promise((r) => setTimeout(r, 300));
+      // 单次模型调用：保留原有的网络重试 / 无路由回退 / 带图空正文兜底链。
+      // 抽成闭包是为了让下面「工具循环」能多轮复用同一套稳定的调用与诊断逻辑。
+      const callOnce = async (msgs: { role: string; content: string }[], withImages: boolean): Promise<string> => {
+        // 与 AI 助手一致：网络抖动 / 5xx 自动重试一次，响应兼容 JSON / SSE / 纯文本。
+        // 有图片时重试仍保留图片、不降级——多模态网关普遍要求标准 system role，降级会丢图。
+        // 关键修复（v2.8.34）：Aiporto 等网关对「带图 + 流式(stream:true)」的桥接会返回 HTTP 200 但空 body，
+        // 此时换模型往往也一样空（网关侧问题），必须再试一次非流式(stream:false)——走网关另一条解析路径，
+        // 实测能拿到标准 JSON。每一次尝试的结果写入 trace，最终报错一并带出，一次定位不再靠猜。
+        let res: any = null;
+        let lastText = '';
+        let netRetried = false;
+        let useStream = true;
+        let triedNonStream = false;
+        const maxAttempts = 5;
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+          const degrade = attempt === maxAttempts - 1 && !withImages && !modelFellBack && useStream;
+          try {
+            res = await fetch(url, {
+              method: 'POST',
+              // 与 AI 助手一致：要求网关回明文，避免网关压缩/二进制字节被误当文本
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, 'Accept-Encoding': 'identity' },
+              body: JSON.stringify({
+                model,
+                stream: useStream,
+                messages: withImages
+                  ? buildVisionMessages(system, msgs as any, images, false)
+                  : buildChatMessages(system, msgs as any, degrade),
+                ...(degrade ? { max_tokens: 2048 } : {}),
+              }),
+              signal: soft.signal,
+            } as any);
+          } catch (netErr: any) {
+            // 网络层瞬时失败（fetch failed / ECONNRESET）第一次自动重试；软超时不重试（否则更久）。
+            if (!netRetried && !isAiTimeout(netErr)) {
+              netRetried = true;
+              trace.push(`${model} / ${useStream ? '流式' : '非流式'}：网络抖动，重试一次`);
+              await new Promise((r) => setTimeout(r, 600));
               continue;
             }
-            // 再试非流式：网关对流式桥接出问题时，这条路径通常能拿到标准 JSON
-            if (!triedNonStream) {
-              triedNonStream = true;
-              useStream = false;
-              trace.push('流式始终空内容，改用非流式(stream:false)重试');
-              await new Promise((r) => setTimeout(r, 300));
-              continue;
-            }
+            throw netErr;
           }
-          // 无图也试一次非流式（部分网关流式支持差）
-          if (!hasImages && useStream && !triedNonStream) {
-            triedNonStream = true;
-            useStream = false;
-            trace.push('流式空内容，改用非流式重试');
+          lastText = await readAiText(res).catch(() => '');
+          const parsedNow = parseAiResponse(lastText);
+          trace.push(`${model} / ${useStream ? '流式' : '非流式'}：HTTP ${res.status}，正文 ${parsedNow.content.length} 字，原始 ${lastText.length} 字节`);
+          // 自愈①：当前模型在网关无路由（场景绑的模型名在新网关下失效），回退到全局模型重试。
+          if (!res.ok && canFallbackModel && !modelFellBack && isNoRouteModelError(res.status, lastText)) {
+            modelFellBack = true;
+            model = globalModel;
+            trace.push(`该模型在当前网关无路由，已回退全局模型 ${globalModel}`);
             await new Promise((r) => setTimeout(r, 300));
             continue;
           }
-          // 流式、非流式都已试过仍空：再试只是空转，直接落到报错
-          if (!useStream) break;
+          // 自愈②：HTTP 200 但正文为空 —— 分层兜底（带图是重灾区）
+          if (res.ok && !parsedNow.content) {
+            if (withImages && useStream) {
+              // 先换全局模型流式（场景单独绑的模型可能带图不稳）
+              if (canFallbackModel && !modelFellBack) {
+                modelFellBack = true;
+                model = globalModel;
+                trace.push('流式返回空内容，已改全局模型重试');
+                await new Promise((r) => setTimeout(r, 300));
+                continue;
+              }
+              // 再试非流式：网关对流式桥接出问题时，这条路径通常能拿到标准 JSON
+              if (!triedNonStream) {
+                triedNonStream = true;
+                useStream = false;
+                trace.push('流式始终空内容，改用非流式(stream:false)重试');
+                await new Promise((r) => setTimeout(r, 300));
+                continue;
+              }
+            }
+            // 无图也试一次非流式（部分网关流式支持差）
+            if (!withImages && useStream && !triedNonStream) {
+              triedNonStream = true;
+              useStream = false;
+              trace.push('流式空内容，改用非流式重试');
+              await new Promise((r) => setTimeout(r, 300));
+              continue;
+            }
+            // 流式、非流式都已试过仍空：再试只是空转，直接落到报错
+            if (!useStream) break;
+          }
+          if (res.ok || res.status < 500 || res.status > 504) break;
+          // 5xx 上游抖动：重试一次（兼容降级）
+          if (!netRetried && attempt < maxAttempts - 1) {
+            netRetried = true;
+            await new Promise((r) => setTimeout(r, 500));
+            continue;
+          }
+          break;
         }
-        if (res.ok || res.status < 500 || res.status > 504) break;
-        // 5xx 上游抖动：重试一次（兼容降级）
-        if (!netRetried && attempt < maxAttempts - 1) {
-          netRetried = true;
-          await new Promise((r) => setTimeout(r, 500));
-          continue;
+        const raw = lastText;
+        const parsed = parseAiResponse(raw);
+        if (!res?.ok) {
+          const detail = raw.slice(0, 200);
+          // 已回退全局模型仍无路由：给出可操作提示（后台改绑或清空场景模型）
+          if (isNoRouteModelError(res?.status || 0, detail)) {
+            throw new Error(`模型「${model}」在当前网关没有路由（no route for model）。系统已自动尝试改用全局模型仍失败。请到「AI 模型与密钥 → 场景模型绑定」把「对账核对」场景的模型清空（跟随全局默认），或改成网关实际支持的模型名后重试。原始错误：${detail.slice(0, 160)}`);
+          }
+          if (res.status === 429 || /quota|daily_credits|insufficient.*(credit|quota)|rate.?limit|额度|超限/i.test(detail)) {
+            throw new Error(`今日 AI 额度已用完（服务商 429 / daily_credits，非系统故障）。等次日额度重置、到 ${keyConsoleUrl(url)} 查看额度/升级套餐，或到「AI 模型与密钥」换有额度的模型/Key 后重试；已保存数据不受影响`);
+          }
+          // 图片解读失败：当前模型不支持视觉是最常见原因（DeepSeek/deepseek-chat 纯文本模型不认 image_url）。
+          if (withImages && (res.status === 400 || res.status === 422 || /image|vision|multimodal|不支持.*图|does not support/i.test(detail))) {
+            throw new Error(`图片发送失败：当前模型「${model}」可能不支持图片识别（纯文本模型会拒绝 image_url）。请到「AI 模型与密钥 → 对账核对场景」把模型改为支持视觉的模型（如 gpt-4o / qwen-vl-plus / doubao-vision 等，具体以你供应商支持的为准），保存后再试。原始错误：${detail.slice(0, 160)}`);
+          }
+          throw new Error(`HTTP ${res.status} ${detail}`);
         }
-        break;
+        const content = parsed.content || (looksLikeGarbage(raw)
+          ? '（网关返回二进制/乱码内容，已尝试 gzip/zstd/deflate/brotli 自动解压；请换通用对话模型名或联系供应商核查该模型的响应格式）'
+          : `⚠️ 网关返回成功但正文为空。系统已自动逐级尝试（流式→全局模型→非流式），仍未能解析出内容：\n${trace.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}\n` +
+            (withImages
+              ? `这通常不是「模型不支持图片」，而是当前网关对「带图 + 流式」的桥接返回了空响应——换模型也常一样空。\n` +
+                `建议按顺序试：①把对账图片内容改成文字粘贴（最稳、最快）；②到「AI 模型与密钥 → 对账核对场景」把模型清空跟随全局，或改绑网关实际支持视觉且带图稳定的模型；③若换模型仍空，联系网关运营方核查带图多模态通道。`
+              : `请重试，或到「AI 模型与密钥」换一个通用对话模型名。`) +
+            `\n网关原始响应（前 160 字）：${(looksLikeGarbage(raw) ? '[二进制/乱码]' : raw).slice(0, 160) || '[空]'}`);
+        return content;
+      };
+
+      // ---- openclaw 式工具循环：Agent 在已绑定表范围内自主读表、核对、提议写入 ----
+      // 只有模型真的输出工具调用 JSON 才会进入下一轮；普通对账仍是单次调用，不被拖慢。
+      let msgs: { role: string; content: string }[] = [...baseMessages];
+      const proposed: any[] = [];
+      const toolTrace: string[] = [];
+      const maxRounds = Math.max(0, Math.min(8, Number(process.env.RECONCILE_TOOL_ROUNDS ?? 4) || 4));
+      let content = '';
+      for (let round = 0; round <= maxRounds; round++) {
+        // 图片只随首轮发送；后续轮带着首轮识别回复与工具结果，避免重复传 base64 拖慢。
+        content = await callOnce(msgs, round === 0 && hasImages);
+        const call = toolEnv ? parseToolCall(content) : null;
+        if (!call || round === maxRounds) break;
+        const out = await executeTool(call, toolEnv!);
+        toolTrace.push(out.label || call.name);
+        trace.push(`工具轮 ${round + 1}：${out.label || call.name}`);
+        if (out.planItem) {
+          const keyOf = (x: any) => {
+            const t = String(x?.['表'] ?? x?.table ?? '').trim();
+            return (toolEnv && resolveToolTable(toolEnv, t)?.tableId) || t;
+          };
+          const i = proposed.findIndex((p) => keyOf(p) === keyOf(out.planItem));
+          if (i >= 0) proposed[i] = out.planItem; else proposed.push(out.planItem);
+        }
+        msgs = [
+          ...msgs,
+          { role: 'assistant', content },
+          { role: 'user', content: `【工具结果｜${call.name}】${JSON.stringify(out.result)}\n${out.result?.['提示'] || '继续核对；全部核对完成后输出覆盖所有该写表的最终「写入计划」JSON 代码块。'}` },
+        ];
       }
-      const raw = lastText;
-      const parsed = parseAiResponse(raw);
-      if (!res?.ok) {
-        const detail = raw.slice(0, 200);
-        // 已回退全局模型仍无路由：给出可操作提示（后台改绑或清空场景模型）
-        if (isNoRouteModelError(res?.status || 0, detail)) {
-          throw new Error(`模型「${model}」在当前网关没有路由（no route for model）。系统已自动尝试改用全局模型仍失败。请到「AI 模型与密钥 → 场景模型绑定」把「对账核对」场景的模型清空（跟随全局默认），或改成网关实际支持的模型名后重试。原始错误：${detail.slice(0, 160)}`);
-        }
-        if (res.status === 429 || /quota|daily_credits|insufficient.*(credit|quota)|rate.?limit|额度|超限/i.test(detail)) {
-          throw new Error(`今日 AI 额度已用完（服务商 429 / daily_credits，非系统故障）。等次日额度重置、到 ${keyConsoleUrl(url)} 查看额度/升级套餐，或到「AI 模型与密钥」换有额度的模型/Key 后重试；已保存数据不受影响`);
-        }
-        // 图片解读失败：当前模型不支持视觉是最常见原因（DeepSeek/deepseek-chat 纯文本模型不认 image_url）。
-        if (hasImages && (res.status === 400 || res.status === 422 || /image|vision|multimodal|不支持.*图|does not support/i.test(detail))) {
-          throw new Error(`图片发送失败：当前模型「${model}」可能不支持图片识别（纯文本模型会拒绝 image_url）。请到「AI 模型与密钥 → 对账核对场景」把模型改为支持视觉的模型（如 gpt-4o / qwen-vl-plus / doubao-vision 等，具体以你供应商支持的为准），保存后再试。原始错误：${detail.slice(0, 160)}`);
-        }
-        throw new Error(`HTTP ${res.status} ${detail}`);
+      // 工具阶段累积的写入计划并入最终回复：Agent 自己输出计划时以其为准并补齐缺表；
+      // 只调了 propose_write 没再输出计划时，按提议项组装（字段完全来自 Agent，系统不造字段）。
+      if (proposed.length) {
+        const obj = extractToolJson(content);
+        const own: any[] = obj && Array.isArray(obj['写入计划']) ? [...obj['写入计划']] : [];
+        const keyOf = (x: any) => {
+          const t = String(x?.['表'] ?? x?.table ?? '').trim();
+          return (toolEnv && resolveToolTable(toolEnv, t)?.tableId) || t;
+        };
+        for (const p of proposed) if (!own.some((x) => keyOf(x) === keyOf(p))) own.push(p);
+        content += `\n\n\`\`\`json\n${JSON.stringify({ 写入计划: own })}\n\`\`\``;
+      } else if (parseToolCall(content)) {
+        // 轮数用尽时模型仍在调工具：不要把工具调用 JSON 当成给用户的回复。
+        content += '\n\n⚠️ 本次工具核对轮数已用尽，尚未给出写入计划。请再发一次对账内容，或到「系统设置 → 对账 Agent 工具轮数」调高上限后重试。';
       }
-      const content = parsed.content || (looksLikeGarbage(raw)
-        ? '（网关返回二进制/乱码内容，已尝试 gzip/zstd/deflate/brotli 自动解压；请换通用对话模型名或联系供应商核查该模型的响应格式）'
-        : `⚠️ 网关返回成功但正文为空。系统已自动逐级尝试（流式→全局模型→非流式），仍未能解析出内容：\n${trace.map((t, i) => `  ${i + 1}. ${t}`).join('\n')}\n` +
-          (hasImages
-            ? `这通常不是「模型不支持图片」，而是当前网关对「带图 + 流式」的桥接返回了空响应——换模型也常一样空。\n` +
-              `建议按顺序试：①把对账图片内容改成文字粘贴（最稳、最快）；②到「AI 模型与密钥 → 对账核对场景」把模型清空跟随全局，或改绑网关实际支持视觉且带图稳定的模型；③若换模型仍空，联系网关运营方核查带图多模态通道。`
-            : `请重试，或到「AI 模型与密钥」换一个通用对话模型名。`) +
-          `\n网关原始响应（前 160 字）：${(looksLikeGarbage(raw) ? '[二进制/乱码]' : raw).slice(0, 160) || '[空]'}`);
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
-      return { ok: true, content, model, ledgerFields };
+      return { ok: true, content, model, ledgerFields, toolTrace };
     } catch (e: any) {
       if (isAiTimeout(e)) throw new BadRequestException(`AI 处理失败：${AI_TIMEOUT_HINT}\n\n${aiTimeoutDiagnosis({
         model, images: images.length, historyRounds: history.length, systemChars: system.length,
