@@ -63,6 +63,8 @@ export interface WriteItem {
   matchKey: string;
   images: boolean;
   imageColumn: string;
+  /** 由管理员 Skill 文本点名、但 AI 本次没列进写入计划，系统补出的骨架项（字段为空、不新增行）。 */
+  fromSkill?: boolean;
 }
 
 const PLAN_KEYS = ['写入计划', '写入表格', '写表计划', 'writePlan', 'writeTables', 'tables'];
@@ -127,6 +129,35 @@ export function parseWritePlan(raw: any): WriteItem[] {
 
 function planHasFieldsKey(it: Record<string, any>): boolean {
   return PLAN_FIELD_KEYS.some((k) => it[k] !== undefined && it[k] !== null);
+}
+
+/**
+ * 从管理员 Skill 提示词里抽出「点名要写的表」：飞书表 ID（tbl...）与中文表名。
+ * 这是读取 Skill 自身的要求，不是后台配置的表限定；解析结果只用于把 AI 漏列的表补进写入计划、
+ * 以及提示词末尾逐表提醒，字段仍完全由 AI 按 Skill 输出。
+ */
+export function skillTableRefs(prompt: string): { id: string; name: string }[] {
+  const text = String(prompt || '');
+  const out: { id: string; name: string }[] = [];
+  const seen = new Set<string>();
+  const add = (id: string, name: string) => {
+    const key = id || name;
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push({ id, name });
+  };
+  for (const m of text.matchAll(/\btbl[A-Za-z0-9]{8,}\b/g)) add(m[0], '');
+  for (const m of text.matchAll(/\*\*([\u4e00-\u9fa5A-Za-z0-9·]{2,24})\*\*/g)) {
+    const n = m[1].trim();
+    if (/(表|台账|汇总|明细|记录)$/.test(n)) add('', n);
+  }
+  // 「固定写 N 张表」这类段落下的列表项（- 门店每日台账：一天一行）
+  for (const m of text.matchAll(/(?:固定写|写入|写)\s*\*{0,2}\s*\d+\s*\*{0,2}\s*张表[\s\S]{0,400}/g)) {
+    for (const l of m[0].matchAll(/^\s*[-*]\s*\*{0,2}([\u4e00-\u9fa5A-Za-z0-9·]{2,24})\*{0,2}\s*[:：]/gm)) {
+      add('', l[1].trim());
+    }
+  }
+  return out;
 }
 
 /** 对账：读取/写入飞书「门店每日台账」，并提供调用管理员配置 Skill 的 Agent 对话。 */
@@ -214,12 +245,14 @@ export class ReconcileController {
     // 写几张表、每张表写哪些字段由管理员 Skill 决定，系统不预设表名/列名/角色。
     let tableInfo = '';
     let ledgerFields: string[] = [];
+    let skillTbls: { tableId: string; name: string; columns: string[] }[] = [];
     try {
       const binding = await this.binding(body.storeId);
       const ctx = await this.tableContext(binding);
       const lines = ctx.tables.map((t) => `- ${t.name}（${t.tableId}）可写列：${ctx.columns[t.tableId]?.join('、') || '（读取失败）'}`);
       tableInfo = lines.join('\n');
       ledgerFields = [...new Set(Object.values(ctx.columns).flat())];
+      skillTbls = await this.skillTables(binding, ctx);
     } catch { /* 飞书读不到时降级：仅依赖后台 Skill 自身要求 */ }
     // 门店由系统注入：对账文本里往往没有门店名，让 AI 猜只会得到「未提供」或编造。
     // 这里查当前选中门店名，作为环境事实塞进提示词，AI 只需照抄到需要门店的表的字段里。
@@ -254,6 +287,16 @@ export class ReconcileController {
         `「日期」先从对账文本/图片提取真实业务月/日，格式 YYYY-MM-DD。` +
         `原文没写年份时按此补全：默认用今年 ${bj.getUTCFullYear()}；若该月/日相对今天属于「前几天」（含跨月，如今天 1 月而单据是 12 月），则在今天往前 7 天范围内、按单据月份推断最近且合理的年份，绝不写成未来日期。` +
         `严禁用今天替换业务日期——今天只用于补年份，业务月/日一律照对账原文；确实提取不到日期才写「未提供」。`;
+    }
+    // 放在 system 最末（最高遵循度）：把 Skill 文本自己点名的表清单再点一次名。
+    // 长 Skill（线上约 1.3 万字）容易让模型只输出一张表的计划，导致「Skill 要写三张、系统只写一张」。
+    if (skillTbls.length) {
+      const list = skillTbls.map((t) => `- ${t.name}（${t.tableId}）可写列：${t.columns.join('、') || '（无）'}`).join('\n');
+      system += `\n\n【Skill 点名的写入表（最高优先级，写入计划里一张都不能漏）】\n${list}\n` +
+        `上面 ${skillTbls.length} 张表是管理员 Skill 提示词里明确点名要写的表。写入计划里**每一张都要有一项**（「表」写表名或表 ID）：\n` +
+        `- 有该表字段就按 Skill 的规则填「字段」；本次确实没有该表字段（例如周月汇总由系统自动重算）就把「字段」写成 {}，并在该项写「跳过原因」，系统不会替你补字段、也不会新增空行。\n` +
+        `- Skill 说「有条件才写」的表（如只有出现某类工单行才回写预约表），条件成立就按 Skill 填字段，不成立也要列项并写「字段」:{}。\n` +
+        `- 除清单外 Skill 另外要求写的表也要列项；系统严格按你输出的计划执行，不映射表名、不改字段名、不补列、不限张数。`;
     }
     // 与个人 Key 的全局策略一致：优先本人自带 Key，没配才用公司全局；地址/模型仍跟随全局。
     const allCfg = await db.select().from(schema.aiConfigs);
@@ -434,6 +477,32 @@ export class ReconcileController {
     return { tables, columns };
   }
 
+  /**
+   * 管理员 Skill 提示词里点名、且当前门店绑定表格里真实存在的表（含可写列）。
+   * 例：Skill 写「固定写 2 张表…只有涉及港行才写第 3 张预约表」并给出 DAILY_TABLE/SUM_TABLE/
+   * RESERVATION_TABLE 三个 ID，这里就解析出这 3 张表。清单来自 Skill 文本本身，不是后台限定。
+   */
+  private async skillTables(binding: any, ctx?: { tables: { tableId: string; name: string }[]; columns: Record<string, string[]> }) {
+    const c = ctx || await this.tableContext(binding);
+    let prompt = '';
+    try {
+      const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, 'reconcile')).limit(1);
+      prompt = String((scene as any)?.systemPrompt || '');
+    } catch { return []; }
+    const out: { tableId: string; name: string; columns: string[] }[] = [];
+    const seen = new Set<string>();
+    for (const ref of skillTableRefs(prompt)) {
+      const hit = c.tables.find((t) => ref.id && t.tableId === ref.id)
+        || c.tables.find((t) => ref.name && (t.name === ref.name || t.name.trim() === ref.name))
+        || c.tables.find((t) => ref.name && (t.name.includes(ref.name) || ref.name.includes(t.name)));
+      if (hit && !seen.has(hit.tableId)) {
+        seen.add(hit.tableId);
+        out.push({ tableId: hit.tableId, name: hit.name, columns: c.columns[hit.tableId] || [] });
+      }
+    }
+    return out;
+  }
+
   /** 把计划里的「匹配」列对齐到该表真实列（精确优先，其次包含匹配）；不做业务列名限定。 */
   private resolveMatchKey(matchKey: string, types: Record<string, number>, dateKey: string): string {
     const k = String(matchKey || '').trim();
@@ -451,7 +520,9 @@ export class ReconcileController {
       const key = String(item.table || '').trim();
       const hit = tables.find((t) => t.tableId === key)
         || tables.find((t) => t.name === key)
-        || tables.find((t) => t.name.trim() === key);
+        || tables.find((t) => t.name.trim() === key)
+        // AI 偶尔把表名写成「门店每日台账（tbl...）」，仍按包含关系认出，不误判成漏表
+        || tables.find((t) => key && (key.includes(t.tableId) || key.includes(t.name) || t.name.includes(key)));
       return { item, tableId: hit?.tableId || '', tableName: hit?.name || '', error: hit ? '' : `写入计划里的表「${key || '未填写表名'}」不在当前门店绑定的多维表格中` };
     });
   }
@@ -509,8 +580,28 @@ export class ReconcileController {
     const imageCount = Math.max(0, Math.min(9, Number(body.imageCount || 0) || 0));
     const fallbackDate = String(body.date || extractDate(body.fields || {}) || '').trim();
     const ctx = await this.tableContext(binding);
-    const items = parseWritePlan(body.plan);
-    const usePlan = items.length > 0;
+    const aiItems = parseWritePlan(body.plan);
+    const usePlan = aiItems.length > 0;
+    // Skill 文本点名的表清单：AI 漏列时补成「骨架计划项」，保证写几张表由 Skill 说了算，
+    // 而不是被 AI 偷懒只列一张就少写。骨架项字段为空，绝不会写入/新增空壳行。
+    const skillTbls = await this.skillTables(binding, ctx);
+    const items = usePlan ? [...aiItems] : [];
+    const missingTables: { tableId: string; name: string }[] = [];
+    if (usePlan) {
+      const covered = new Set<string>();
+      for (const it of aiItems) {
+        const k = String(it.table || '').trim();
+        const hit = ctx.tables.find((t) => t.tableId === k)
+          || ctx.tables.find((t) => t.name === k || t.name.trim() === k)
+          || ctx.tables.find((t) => k && (k.includes(t.tableId) || k.includes(t.name) || t.name.includes(k)));
+        if (hit) covered.add(hit.tableId);
+      }
+      for (const t of skillTbls) {
+        if (covered.has(t.tableId)) continue;
+        missingTables.push({ tableId: t.tableId, name: t.name });
+        items.push({ table: t.tableId, fields: {}, action: 'update', matchKey: '', images: false, imageColumn: '', fromSkill: true });
+      }
+    }
     const plans: any[] = [];
     if (usePlan) {
       for (const r of this.resolvePlanItems(items, ctx.tables)) {
@@ -537,6 +628,15 @@ export class ReconcileController {
             attachColumns: r.item.images ? this.feishu.attachmentColumns(built.types) : [],
             attachSkipReason: r.item.images && !imageCol ? this.feishu.attachmentSkipReason(built.types) : '',
             images: !!r.item.images, imageCount: wantImages && imageCol ? imageCount : 0,
+            fromSkill: !!r.item.fromSkill,
+            // 空字段不写：既防「插入空壳行」，也让 Skill 点名但本次无需写的表（如由系统
+            // 自动重算的周月汇总）明确出现在方案里，用户不会误以为少写了表。
+            skippedWhole: !Object.keys(built.fields).length && !(wantImages && imageCol),
+            reason: !Object.keys(built.fields).length
+              ? (r.item.fromSkill
+                ? 'Skill 点名了这张表，但本次 AI 没有给出该表字段，系统不造字段、不写空行（周月汇总类表由系统自动重算）'
+                : '写入计划里这张表没有有效字段，本次不写入')
+              : '',
           });
         } catch (e: any) {
           plans.push({ tableId: r.tableId, tableName: r.tableName, ok: false, error: e?.message || '读取子表字段失败', item: r.item, fields: {}, skipped: [] });
@@ -560,13 +660,16 @@ export class ReconcileController {
             attachColumns: isAttach ? this.feishu.attachmentColumns(built.types) : [],
             attachSkipReason: isAttach && !built.attachKey ? this.feishu.attachmentSkipReason(built.types) : '',
             images: isAttach, imageCount: wantImages && built.attachKey ? imageCount : 0,
+            fromSkill: false,
+            skippedWhole: !Object.keys(built.fields).length && !(wantImages && built.attachKey),
+            reason: !Object.keys(built.fields).length ? '这张表没有匹配到有效字段，本次不写入' : '',
           });
         } catch (e: any) {
           plans.push({ tableId: tid, tableName: ctx.tables.find((t) => t.tableId === tid)?.name || '', ok: false, error: e?.message || '读取子表字段失败', fields: {}, skipped: [] });
         }
       }
     }
-    return { plans, usePlan, imageCount, fallbackDate, tables: ctx.tables };
+    return { plans, usePlan, imageCount, fallbackDate, tables: ctx.tables, skillTables: skillTbls, missingTables };
   }
 
   /**
@@ -584,7 +687,7 @@ export class ReconcileController {
     const storeId = !body.storeId || body.storeId === 'all' ? '' : body.storeId;
     const binding = await this.binding(storeId);
     const storeLabel = await this.storeName(storeId);
-    const { plans, usePlan } = await this.resolveWritePlans(binding, {
+    const { plans, usePlan, skillTables, missingTables } = await this.resolveWritePlans(binding, {
       plan: body.plan, fields: body.fields, date: body.date, imageCount,
     });
     const imageTable = plans.find((p) => p.images && p.attachKey);
@@ -597,8 +700,12 @@ export class ReconcileController {
         dateKey: p.dateKey || '', matchKey: p.matchKey || '', matchDate: p.matchDate || '',
         attachKey: p.attachKey || '', imageCount: p.imageCount || 0,
         attachColumns: p.attachColumns || [], attachSkipReason: p.attachSkipReason || '',
+        fromSkill: !!p.fromSkill, skippedWhole: !!p.skippedWhole, reason: p.reason || '',
       })),
       skillDriven: usePlan,
+      skillTableCount: skillTables.length,
+      skillTables: skillTables.map((t) => ({ tableId: t.tableId, name: t.name })),
+      missingTables,
       imageAttachTable: imageTable?.tableId || '',
       imageAttachTableName: imageTable?.tableName || '',
       imageAttachMissing: !!imageTable?.images && !imageTable.attachKey,
@@ -681,6 +788,13 @@ export class ReconcileController {
         const skipped: string[] = p.skipped || [];
         try {
           if (!p.ok) throw new Error(p.error || '写入计划解析失败');
+          // Skill 点名但本次没有有效字段的骨架表：不写、不新增空壳行，但在结果里明确列出，
+          // 这样用户看得到「Skill 要求的三张表」各自的状态，不会再以为漏写了。
+          if (p.skippedWhole) {
+            results.push({ tableId: tid, tableName: p.tableName || '', ok: true, recordId: '', action: 'skipped',
+              error: '', reason: p.reason || '本次没有有效字段，按计划不写入', skipped, imageUploaded });
+            continue;
+          }
           const fields: Record<string, any> = { ...(p.fields || {}) };
           // 附件列只在该计划项标注「工单图」时检查/写入，不再逐表报「该表没有附件列」。
           if (p.images && !p.attachKey && images.length) {

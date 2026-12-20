@@ -86,6 +86,8 @@
             <div v-if="previewing" class="wp-tip">正在检查并自动纠错…</div>
             <template v-else-if="writePlans.length">
               <div v-if="skillDriven" class="wp-img">✅ 本次由管理员 Skill 的「写入计划」指定写入 <b>{{ writePlans.length }}</b> 张表；系统不做表名映射、字段别名、固定列或张数限制。</div>
+              <div v-if="skillTableCount" class="wp-img">📋 对账 Skill 点名 <b>{{ skillTableCount }}</b> 张表：{{ skillTables.map(t => t.name).join('、') }}；方案已覆盖 <b>{{ writePlans.length }}</b> 张，其中 <b>{{ planWriteCount }}</b> 张本次真写入、{{ writePlans.length - planWriteCount }} 张本次无字段不写入（周月汇总类表由系统自动重算，不写空行）。</div>
+              <div v-if="missingTables.length" class="wp-img-warn">⚠️ AI 本次漏列了 {{ missingTables.length }} 张 Skill 点名的表（{{ missingTables.map(t => t.name).join('、') }}），系统已按 Skill 把它们补进方案（字段为空、不会写入空壳行）。要让这些表也写入字段，请在 Skill 里明确每张表要填的字段，或让 Agent 重新识别一次。</div>
               <div v-else class="wp-img-warn">⚠️ 本次 Skill 没有输出「写入计划」，已按兼容兜底把扁平字段写入「系统设置 → 门店表格绑定」里勾选的目标表。建议在后台「AI 模型与密钥 → 场景 → 对账核对 Skill」里补上写入计划要求。</div>
               <div v-if="sessionImages.length" class="wp-img">📷 本次会话已收集 <b>{{ sessionImages.length }}</b> 张手抄工单图（仅同一次会话内有效，刷新或切换会话后需重新发图）</div>
               <div v-else class="wp-img-warn">📷 本次会话没有工单图：确认写入时不会上传任何图片。若你刚发过图，请检查是否刷新过页面、切换过会话或新开了会话，然后在同一次会话里重新发图再确认。</div>
@@ -93,10 +95,11 @@
               <div v-for="(p, pi) in writePlans" :key="p.tableId || pi" class="wp-table">
                 <div class="wp-table-h">
                   <span class="wp-table-name">目标表 {{ pi + 1 }}：<b>{{ p.tableName || p.tableId }}</b><span v-if="p.action" class="mini-note" style="margin-left:6px">（{{ p.action === 'update' ? '只更新已有行' : p.action === 'create' ? '总是新增' : '按' + (p.matchKey || '日期') + '覆盖/新增' }}）</span></span>
-                  <span class="tag" :class="p.ok ? (p.fields && Object.keys(p.fields).length ? 'g' : '') : 'r'">{{ p.ok ? (p.fields && Object.keys(p.fields).length ? '可写入' : '无有效字段') : '读取失败' }}</span>
+                  <span class="tag" :class="p.ok ? (p.skippedWhole ? '' : (p.fields && Object.keys(p.fields).length ? 'g' : '')) : 'r'">{{ p.ok ? (p.skippedWhole ? '本次不写入' : (p.fields && Object.keys(p.fields).length ? '可写入' : '无有效字段')) : '读取失败' }}</span>
                 </div>
                 <div v-if="!p.ok" class="wp-err">⚠ {{ p.error }}</div>
                 <template v-else>
+                  <div v-if="p.skippedWhole" class="wp-tip">{{ p.reason || '本次没有有效字段，不写入' }}<span v-if="p.fromSkill"> · 由 Skill 点名表补齐</span></div>
                   <div class="wp-cols"><span v-for="(v, k) in p.fields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
                   <div v-if="p.skipped && p.skipped.length" class="wp-skip">已按飞书真实列类型跳过：{{ p.skipped.join('、') }}</div>
                   <div v-if="p.attachKey" class="wp-img">📎 「{{ p.attachKey }}」：{{ p.imageCount ? `将存入 ${p.imageCount} 张手抄工单图` : '本次无工单图，附件列保持原样' }}</div>
@@ -107,7 +110,7 @@
             </template>
             <div v-else class="wp-tip">识别到字段后会自动生成写入方案，请稍候…</div>
             <el-button type="primary" style="margin-top:12px;width:100%" :loading="saving" :disabled="!writePlans.length" @click="saveReconcile">
-              确认写入 {{ writePlans.filter(p=>p.ok).length }} 张表并保存本地
+              确认写入 {{ planWriteCount }} 张表并保存本地
             </el-button>
             <div class="wp-tip" style="margin-top:6px">确认前可核对上表；系统只做飞书列类型转换，不改字段名、不补固定列、不映射表名；手抄工单图只写入计划里标注的表。</div>
           </div>
@@ -210,6 +213,12 @@ const autoFixNote = ref('');
 // Skill 写入计划：AI 按管理员 Skill 决定写几张表、每张表写哪些字段；后端严格照此执行
 const writePlan = ref<any[] | Record<string, any> | null>(null);
 const skillDriven = ref(false);
+// Skill 提示词里点名的表清单 + 本次计划覆盖情况（后端解析，前端只展示，不做限定）
+const skillTableCount = ref(0);
+const skillTables = ref<{ tableId: string; name: string }[]>([]);
+const missingTables = ref<{ tableId: string; name: string }[]>([]);
+// 本次真正会写入飞书的表数（Skill 点名但本次无字段的骨架表不计入）
+const planWriteCount = computed(() => writePlans.value.filter((p: any) => p.ok && !p.skippedWhole).length);
 // 工单图写入表由计划里标注「工单图」的表决定（无计划时才用后台绑定兜底）
 const imageAttachLabel = ref('');
 const chatBody = ref<HTMLElement | null>(null);
@@ -445,6 +454,7 @@ async function newConversation() {
   lastFields.value = null;
   writePlan.value = null;
   skillDriven.value = false;
+  missingTables.value = [];
   writePlans.value = [];
   autoFixNote.value = '';
   pendingImages.value = [];
@@ -458,6 +468,7 @@ async function openConversation(id: string) {
   lastFields.value = null;
   writePlan.value = null;
   skillDriven.value = false;
+  missingTables.value = [];
   writePlans.value = [];
   autoFixNote.value = '';
   pendingImages.value = [];
@@ -573,7 +584,7 @@ async function onDrop(e: DragEvent) {
 function clearChat() {
   messages.value = []; lastFields.value = null; pendingImages.value = [];
   writePlan.value = null; skillDriven.value = false;
-  writePlans.value = []; autoFixNote.value = '';
+  writePlans.value = []; autoFixNote.value = ''; missingTables.value = [];
 }
 
 // 新会话默认名：本地日期 + 从首条内容自动提取的关键词（纯图片用「图片对账」）。
@@ -686,6 +697,9 @@ async function runPreview() {
     });
     writePlans.value = Array.isArray(res?.plans) ? res.plans : [];
     skillDriven.value = !!res?.skillDriven;
+    skillTableCount.value = Number(res?.skillTableCount || 0);
+    skillTables.value = Array.isArray(res?.skillTables) ? res.skillTables : [];
+    missingTables.value = Array.isArray(res?.missingTables) ? res.missingTables : [];
     imageAttachLabel.value = res?.imageAttachTableName || res?.imageAttachTable || '';
     const skipped = [...new Set(writePlans.value.flatMap((p: any) => p.skipped || []))];
     const notes: string[] = [];
@@ -694,16 +708,22 @@ async function runPreview() {
     autoFixNote.value = notes.join('；');
   } catch (e: any) {
     writePlans.value = [];
+    missingTables.value = [];
     autoFixNote.value = `检查失败：${e?.message || e}`;
   } finally { previewing.value = false; }
 }
 
 async function saveReconcile() {
   if (!lastFields.value && !writePlan.value) return;
-  const okCount = writePlans.value.filter((p: any) => p.ok).length;
+  const okCount = planWriteCount.value;
+  const totalCount = writePlans.value.length;
+  const skipCount = totalCount - okCount;
+  const scopeNote = skillTableCount.value
+    ? `；对账 Skill 点名 ${skillTableCount.value} 张表，本次方案覆盖 ${totalCount} 张${skipCount ? `，其中 ${skipCount} 张本次没有有效字段不写入（不新增空行，周月汇总类表由系统自动重算）` : ''}`
+    : (skipCount ? `；另有 ${skipCount} 张表本次没有有效字段，不写入` : '');
   try {
     await ElMessageBox.confirm(
-      `将严格按对账 Skill 的写入计划写入 ${okCount} 张飞书表（每张表的字段、匹配列、新增/更新方式均由 Skill 指定，系统不做任何映射或限定）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入计划里标注的表${imageAttachLabel.value ? `（${imageAttachLabel.value}）` : ''}` : ''}，` +
+      `将严格按对账 Skill 的写入计划写入 ${okCount} 张飞书表（每张表的字段、匹配列、新增/更新方式均由 Skill 指定，系统不做任何映射或限定${scopeNote}）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入计划里标注的表${imageAttachLabel.value ? `（${imageAttachLabel.value}）` : ''}` : ''}，` +
       `并自动重算「${(dateFromFields(lastFields.value as any) || date.value).slice(0, 7)}」所在月的周/月汇总（只更新该月周期，不动其它月份），同时在本地留痕。确认无误？`,
       '确认写入', { type: 'info', confirmButtonText: '确认写入', cancelButtonText: '再看看' },
     );
@@ -736,7 +756,7 @@ async function saveReconcile() {
     const results = Array.isArray(res?.results) ? res.results : [];
     const okN = results.filter((r: any) => r.ok && r.action !== 'skipped').length;
     const skippedN = results.filter((r: any) => r.action === 'skipped').length;
-    const skipNote = skippedN ? `，跳过 ${skippedN} 张表（按计划只更新已有行但未找到匹配行）` : '';
+    const skipNote = skippedN ? `，另有 ${skippedN} 张表本次未写入（本次没有有效字段，或按计划只更新已有行但未找到匹配行）` : '';
     const imgNote = res?.imageCount ? `，工单图 ${res.imageUploaded ?? 0}/${res.imageCount} 张已存入「${imageAttachLabel.value || '计划里标注的表'}」` : '';
     const ru = res?.rollup;
     const rollNote = ru
