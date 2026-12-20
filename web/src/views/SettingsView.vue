@@ -359,21 +359,21 @@
               </el-select>
             </div>
             <div class="subtable-row" style="border-top:1px dashed var(--line2);padding-top:10px;margin-top:6px">
-              <div class="subtable-label"><b>对账写入目标表（可多选）</b><span>对账 Agent 完成后自动写入这些表；各表按自己的真实列自动分配字段。不选则默认写「每日对账录入」单表</span></div>
+              <div class="subtable-label"><b>对账写入目标表（兼容兜底，可多选）</b><span>仅在 Skill 没输出「写入计划」时，把扁平字段按真实列名写入这些表；不选则默认写「每日对账录入」单表</span></div>
               <el-select v-model="bindForm.tableIds.reconcileTargets" multiple style="width:100%" clearable filterable allow-create default-first-option
-                :loading="loadingLedger" @focus="loadLedgerTables()" placeholder="选择要写入的对账目标表（可多选）">
+                :loading="loadingLedger" @focus="loadLedgerTables()" placeholder="选择兼容兜底的目标表（可多选）">
                 <el-option v-for="t in ledgerTables" :key="t.tableId"
                   :label="`${t.name}（${t.tableId}）${isSummaryTable(t) ? ' · 周月汇总表' : ''}`" :value="t.tableId" />
               </el-select>
-              <div class="mini-note" style="color:#B4472E;margin-top:4px">可自由勾选多张表（含 Skill 新增规则后要写入的新表），上限 20 张。<b>注意口径</b>：「门店周月汇总」由系统按日表自动重算生成周/月聚合行，若把它勾进来，对账写入也会往它写「原始字段行」，两类行会混在一张表里；需要按 Skill 写汇总字段时才勾。</div>
+              <div class="mini-note" style="color:#B4472E;margin-top:4px"><b>v2.8.70 起写入范围由对账 Skill 的「写入计划」决定</b>：Skill 要写几张表就写几张，字段严格按该表真实列名，系统不做表名映射、别名、固定列或张数限制；这里勾选的表只作无写入计划时的兜底（上限 20 张）。「门店周月汇总」的周/月聚合行仍由系统按日表自动重算生成。</div>
             </div>
             <div class="subtable-row" style="border-top:1px dashed var(--line2);padding-top:10px;margin-top:6px">
-              <div class="subtable-label"><b>工单图写入表（附件列所在表）</b><span>按对账 Skill 的分表口径，手抄工单图只写这一张表的「原始工单图」附件列；留空默认「门店每日台账」</span></div>
+              <div class="subtable-label"><b>工单图写入表（兼容兜底）</b><span>仅在 Skill 没输出写入计划时生效：手抄工单图写这一张表的「原始工单图」附件列；留空默认「门店每日台账」</span></div>
               <el-select v-model="bindForm.tableIds.imageAttachTable" style="width:100%" clearable filterable
                 :loading="loadingLedger" @focus="loadLedgerTables()" placeholder="留空 = 门店每日台账（推荐）">
                 <el-option v-for="t in ledgerTables" :key="t.tableId" :label="`${t.name}（${t.tableId}）`" :value="t.tableId" />
               </el-select>
-              <div class="mini-note">其它目标表不再检查附件列，也不会再提示「该表没有附件列」。以后对账 Skill 加规则要让工单图写到别的表，在这里改选；选中的表必须同时勾在上方「对账写入目标表」里。</div>
+              <div class="mini-note">有写入计划时，工单图按计划里标注「工单图: true」的表写入（可用「附件列」指定列名），此处选择不生效；其它表不再检查附件列，也不会提示「该表没有附件列」。</div>
             </div>
           </div>
         </el-form-item>
@@ -614,7 +614,7 @@ const bindDialog = ref(false);
 const bindForm = reactive<any>({ id: '', storeId: '', appToken: '', baseUrl: '', credentialId: '', tableIds: {} });
 const ledgerTables = ref<{ tableId: string; name: string }[]>([]);
 const loadingLedger = ref(false);
-/* 汇总表由系统自动重算生成聚合行，禁止勾进「对账写入目标表」 */
+/* 汇总表标记：仅在下拉里提示该表由系统重算生成聚合行，不再禁止勾选（写入范围由 Skill 决定） */
 const summaryTableId = ref('');
 function isSummaryTable(t: { tableId: string; name: string }) {
   return (!!summaryTableId.value && t.tableId === summaryTableId.value) || /门店周月汇总|周月汇总/.test(t.name || '');

@@ -77,29 +77,30 @@
         <div v-if="lastFields" class="result-box">
           <b>Agent 识别字段</b>
           <div class="field-chips"><span v-for="(v, k) in lastFields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
-          <!-- 全自动纠错 + 反馈确认：写入前展示每张目标表将要写入的真实列，用户点头才写入 -->
+          <!-- 反馈确认：写入前展示 Skill 写入计划里每张表将要写入的字段，用户点头才写入 -->
           <div class="write-plan">
             <div class="wp-head">
-              <b>写入方案（已自动对齐列名 / 日期 / 门店）</b>
+              <b>写入方案（严格按 Skill 写入计划）</b>
               <el-button size="small" :loading="previewing" @click="runPreview">重新检查</el-button>
             </div>
             <div v-if="previewing" class="wp-tip">正在检查并自动纠错…</div>
             <template v-else-if="writePlans.length">
+              <div v-if="skillDriven" class="wp-img">✅ 本次由管理员 Skill 的「写入计划」指定写入 <b>{{ writePlans.length }}</b> 张表；系统不做表名映射、字段别名、固定列或张数限制。</div>
+              <div v-else class="wp-img-warn">⚠️ 本次 Skill 没有输出「写入计划」，已按兼容兜底把扁平字段写入「系统设置 → 门店表格绑定」里勾选的目标表。建议在后台「AI 模型与密钥 → 场景 → 对账核对 Skill」里补上写入计划要求。</div>
               <div v-if="sessionImages.length" class="wp-img">📷 本次会话已收集 <b>{{ sessionImages.length }}</b> 张手抄工单图（仅同一次会话内有效，刷新或切换会话后需重新发图）</div>
               <div v-else class="wp-img-warn">📷 本次会话没有工单图：确认写入时不会上传任何图片。若你刚发过图，请检查是否刷新过页面、切换过会话或新开了会话，然后在同一次会话里重新发图再确认。</div>
-              <div v-if="imageAttachLabel" class="wp-img">📷 工单图写入表：<b>{{ imageAttachLabel }}</b>（按对账 Skill 的分表口径，手抄工单图只写这张表的「原始工单图」附件列，其它目标表不存图）</div>
-              <div v-for="(p, pi) in writePlans" :key="p.tableId" class="wp-table">
+              <div v-if="imageAttachLabel" class="wp-img">📷 工单图写入表：<b>{{ imageAttachLabel }}</b>（由 Skill 写入计划里标注「工单图」的表决定）</div>
+              <div v-for="(p, pi) in writePlans" :key="p.tableId || pi" class="wp-table">
                 <div class="wp-table-h">
-                  <span class="wp-table-name">目标表 {{ pi + 1 }}：<b>{{ p.tableName || p.tableId }}</b><span v-if="p.role" class="mini-note" style="margin-left:6px">（{{ p.role === 'primary' ? '每日台账 · 主表' : '分表写入' }}）</span></span>
-                  <span class="tag" :class="p.ok ? (p.skippedWhole ? '' : 'g') : 'r'">{{ p.ok ? (p.skippedWhole ? '本次不写入' : (p.fields && Object.keys(p.fields).length ? '可写入' : '无匹配字段')) : '读取失败' }}</span>
+                  <span class="wp-table-name">目标表 {{ pi + 1 }}：<b>{{ p.tableName || p.tableId }}</b><span v-if="p.action" class="mini-note" style="margin-left:6px">（{{ p.action === 'update' ? '只更新已有行' : p.action === 'create' ? '总是新增' : '按' + (p.matchKey || '日期') + '覆盖/新增' }}）</span></span>
+                  <span class="tag" :class="p.ok ? (p.fields && Object.keys(p.fields).length ? 'g' : '') : 'r'">{{ p.ok ? (p.fields && Object.keys(p.fields).length ? '可写入' : '无有效字段') : '读取失败' }}</span>
                 </div>
                 <div v-if="!p.ok" class="wp-err">⚠ {{ p.error }}</div>
                 <template v-else>
-                  <div v-if="p.skippedWhole" class="wp-tip">{{ p.reason || '按分表口径本表没有专属字段，本次不写入' }}</div>
                   <div class="wp-cols"><span v-for="(v, k) in p.fields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
-                  <div v-if="p.skipped && p.skipped.length" class="wp-skip">已自动跳过不可写/无对应列/不属本表口径：{{ p.skipped.join('、') }}</div>
+                  <div v-if="p.skipped && p.skipped.length" class="wp-skip">已按飞书真实列类型跳过：{{ p.skipped.join('、') }}</div>
                   <div v-if="p.attachKey" class="wp-img">📎 「{{ p.attachKey }}」：{{ p.imageCount ? `将存入 ${p.imageCount} 张手抄工单图` : '本次无工单图，附件列保持原样' }}</div>
-                  <div v-else-if="p.attachSkipReason && sessionImages.length" class="wp-img-warn">⚠️ 工单图未写入「{{ p.tableName || p.tableId }}」：{{ p.attachSkipReason }}<span v-if="p.attachColumns && p.attachColumns.length">（该表附件列：{{ p.attachColumns.join('、') }}）</span><br/>请确认该列在飞书里的字段类型是「附件」而不是文本/超链接；若要让工单图写到别的表，到「系统设置 → 门店表格绑定 → 工单图写入表」改选。</div>
+                  <div v-else-if="p.attachSkipReason && sessionImages.length" class="wp-img-warn">⚠️ 工单图未写入「{{ p.tableName || p.tableId }}」：{{ p.attachSkipReason }}<span v-if="p.attachColumns && p.attachColumns.length">（该表附件列：{{ p.attachColumns.join('、') }}）</span><br/>请确认该列在飞书里的字段类型是「附件」而不是文本/超链接；或按 Skill 要求把「工单图」标到有附件列的表。</div>
                 </template>
               </div>
               <div v-if="autoFixNote" class="wp-fix">🔧 {{ autoFixNote }}</div>
@@ -108,7 +109,7 @@
             <el-button type="primary" style="margin-top:12px;width:100%" :loading="saving" :disabled="!writePlans.length" @click="saveReconcile">
               确认写入 {{ writePlans.filter(p=>p.ok).length }} 张表并保存本地
             </el-button>
-            <div class="wp-tip" style="margin-top:6px">确认前可核对上表；日期、门店以系统识别为准，公式/关联等列不会写入；手抄工单图仅写入「原始工单图」附件列。</div>
+            <div class="wp-tip" style="margin-top:6px">确认前可核对上表；系统只做飞书列类型转换，不改字段名、不补固定列、不映射表名；手抄工单图只写入计划里标注的表。</div>
           </div>
         </div>
         <div v-else class="hint-box">在左侧把对账单发给 Agent，识别后系统自动生成写入方案，确认后写入对账目标表、自动重算当月周月汇总并保存本地，无需再点重算按钮。</div>
@@ -206,7 +207,10 @@ const saving = ref(false);
 const writePlans = ref<any[]>([]);
 const previewing = ref(false);
 const autoFixNote = ref('');
-// 工单图按 Skill 分表口径只写这张表（留空=每日台账，管理员可在绑定里改）
+// Skill 写入计划：AI 按管理员 Skill 决定写几张表、每张表写哪些字段；后端严格照此执行
+const writePlan = ref<any[] | Record<string, any> | null>(null);
+const skillDriven = ref(false);
+// 工单图写入表由计划里标注「工单图」的表决定（无计划时才用后台绑定兜底）
 const imageAttachLabel = ref('');
 const chatBody = ref<HTMLElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -248,21 +252,70 @@ const sessionImages = computed(() => {
   return out.slice(0, 9);
 });
 const LEDGER_KEYS = ['日期', '门店', '总营业额', '营业额', '耗卡', '充值', '核对结果', '备注', 'date', 'store', 'revenue'];
+// 写入计划的各种键名写法（与后端 parseWritePlan 对齐）
+const PLAN_KEYS = ['写入计划', '写入表格', '写表计划', 'writePlan', 'writeTables', 'tables'];
+const PLAN_PROTOCOL_KEYS = ['表', '表名', '表格', '子表', '表ID', 'table', 'tableId', 'table_id', 'tableName',
+  '操作', '动作', 'action', 'mode', '匹配', '匹配列', '按', 'match', 'matchKey',
+  '工单图', '附件', '图片', 'images', 'image', 'attachment', '附件列', '图片列', 'imageColumn', 'attachColumn',
+  '字段', '列', 'fields', 'columns'];
 
 function scrollChat() { nextTick(() => { if (chatBody.value) chatBody.value.scrollTop = chatBody.value.scrollHeight; }); }
 
-/** 从 Agent 回复里取最后一个 JSON 对象作为可写回台账的字段。 */
-function extractFields(content: string): Record<string, any> | null {
+/** 从 Agent 回复里取最后一个 JSON 对象。 */
+function extractAgentJson(content: string): Record<string, any> | null {
   const block = content.match(/```json\s*([\s\S]*?)```/i);
   const plain = content.match(/\{[\s\S]*\}/);
   const raw = block?.[1] || plain?.[0];
   if (!raw) return null;
   try {
     const obj = JSON.parse(raw);
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-    const keys = Object.keys(obj);
-    return keys.some((k) => LEDGER_KEYS.includes(k)) ? obj : null;
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
   } catch { return null; }
+}
+
+/** 取 Skill 写入计划（数组或「表名 → 字段」对象）。 */
+function extractPlan(obj: Record<string, any> | null): any[] | Record<string, any> | null {
+  if (!obj) return null;
+  for (const k of PLAN_KEYS) if (obj[k] !== undefined && obj[k] !== null) return obj[k];
+  return null;
+}
+
+/** 把写入计划里各表的字段合并成一份扁平对象，仅用于日期提取与气泡展示。 */
+function planFlatFields(plan: any): Record<string, any> {
+  const out: Record<string, any> = {};
+  const items: any[] = Array.isArray(plan) ? plan
+    : Object.entries(plan || {}).map(([table, v]) => ({ 表: table, ...(v && typeof v === 'object' && !Array.isArray(v) ? v : {}) }));
+  for (const it of items) {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+    const f = it['字段'] ?? it['fields'];
+    if (f && typeof f === 'object' && !Array.isArray(f)) Object.assign(out, f);
+    else for (const [k, v] of Object.entries(it)) if (!PLAN_PROTOCOL_KEYS.includes(k)) out[k] = v;
+  }
+  return out;
+}
+
+/** 旧版扁平 JSON 兼容识别：只有包含台账字段的 JSON 才视为可写回台账。 */
+function extractFields(content: string): Record<string, any> | null {
+  const obj = extractAgentJson(content);
+  if (!obj) return null;
+  return Object.keys(obj).some((k) => LEDGER_KEYS.includes(k)) ? obj : null;
+}
+
+/** 应用一次 Agent 回复：取 Skill 写入计划 + 扁平字段（用于日期/气泡），并同步日期框。 */
+function applyAgentResult(content: string): Record<string, any> | null {
+  const obj = extractAgentJson(content);
+  const plan = extractPlan(obj);
+  writePlan.value = Array.isArray(plan) || (plan && typeof plan === 'object') ? plan : null;
+  const flat = obj
+    ? (Object.keys(obj).some((k) => LEDGER_KEYS.includes(k)) ? obj : (writePlan.value ? planFlatFields(writePlan.value) : obj))
+    : null;
+  const fields = flat ? mapFieldsToLedger(flat, ledgerFields.value) : null;
+  if (fields) {
+    lastFields.value = fields;
+    const aiDate = dateFromFields(fields);
+    if (aiDate) date.value = aiDate;
+  }
+  return fields;
 }
 
 function fmtTime(ts: number) { return ts ? new Date(ts).toLocaleString('zh-CN', { hour12: false }) : '—'; }
@@ -390,6 +443,8 @@ async function newConversation() {
   localStorage.removeItem(lastConvKey.value);
   messages.value = [];
   lastFields.value = null;
+  writePlan.value = null;
+  skillDriven.value = false;
   writePlans.value = [];
   autoFixNote.value = '';
   pendingImages.value = [];
@@ -401,20 +456,21 @@ async function openConversation(id: string) {
   localStorage.setItem(lastConvKey.value, id);
   messages.value = [];
   lastFields.value = null;
+  writePlan.value = null;
+  skillDriven.value = false;
   writePlans.value = [];
   autoFixNote.value = '';
   pendingImages.value = [];
   try {
     const data = await api.aiMessages(id);
     messages.value = Array.isArray(data) ? data : [];
-    // 回看历史时把最近一条识别到的字段恢复到右侧，方便继续写入
+    // 回看历史时把最近一条识别到的字段/写入计划恢复到右侧，方便继续写入
     for (let i = messages.value.length - 1; i >= 0; i--) {
-      const f = extractFields(messages.value[i].content || '');
-      if (f) {
-        const mapped = mapFieldsToLedger(f, ledgerFields.value);
-        lastFields.value = mapped;
-        const aiDate = dateFromFields(mapped);
-        if (aiDate) date.value = aiDate;
+      const content = messages.value[i].content || '';
+      const f = extractFields(content);
+      const plan = extractPlan(extractAgentJson(content));
+      if (f || plan) {
+        applyAgentResult(content);
         await runPreview(); // 回看历史也生成写入方案
         break;
       }
@@ -516,6 +572,7 @@ async function onDrop(e: DragEvent) {
 }
 function clearChat() {
   messages.value = []; lastFields.value = null; pendingImages.value = [];
+  writePlan.value = null; skillDriven.value = false;
   writePlans.value = []; autoFixNote.value = '';
 }
 
@@ -577,15 +634,10 @@ async function sendAgent() {
       images,
     });
     if (Array.isArray((data as any)?.ledgerFields)) ledgerFields.value = (data as any).ledgerFields;
-    const parsedFields = extractFields(data.content || '');
-    const fields = parsedFields ? mapFieldsToLedger(parsedFields, ledgerFields.value) : null;
+    const fields = applyAgentResult(data.content || '');
     messages.value.push({ role: 'assistant', content: data.content || '（无返回）', fields: fields || undefined });
-    if (fields) {
-      lastFields.value = fields;
-      // 对账日期以 AI 从原始单据里识别出的业务日期为准，自动切换右侧日期框
-      const aiDate = dateFromFields(fields);
-      if (aiDate) date.value = aiDate;
-      // 全自动纠错：自动把字段对齐到各目标表真实列、转日期戳、剔除不可写列，生成写入方案供确认
+    if (fields || writePlan.value) {
+      // 严格按 Skill 写入计划生成写入方案（无计划时才走扁平字段兼容兜底）
       await runPreview();
     }
     pendingImages.value = [];
@@ -612,9 +664,9 @@ async function sendAgent() {
   }
 }
 
-/** 全自动纠错：调后端 preview 把 AI 字段规整成各目标表的写入方案，供用户确认。 */
+/** 写入前检查：把 Skill 写入计划（或旧格式字段）规整成各表真实列，供用户确认。 */
 async function runPreview() {
-  if (!lastFields.value) return;
+  if (!lastFields.value && !writePlan.value) return;
   previewing.value = true;
   autoFixNote.value = '';
   try {
@@ -627,19 +679,18 @@ async function runPreview() {
       date: finalDate,
       revenue: f['总营业额'] ?? f['营业额'] ?? f['总营业额(元)'] ?? '',
       fields: f,
+      plan: writePlan.value || undefined,
       result: f['核对结果'] || '通过',
       text: messages.value.map((m) => m.content).join('\n').slice(0, 2000),
       imageCount: sessionImages.value.length,
     });
     writePlans.value = Array.isArray(res?.plans) ? res.plans : [];
+    skillDriven.value = !!res?.skillDriven;
     imageAttachLabel.value = res?.imageAttachTableName || res?.imageAttachTable || '';
-    // 自动纠错说明：汇总被跳过的列，让用户知道系统做了什么
     const skipped = [...new Set(writePlans.value.flatMap((p: any) => p.skipped || []))];
-    const fixed = [...new Set(writePlans.value.flatMap((p: any) => p.matched || []))];
     const notes: string[] = [];
-    if (fixed.length) notes.push(`已自动对齐 ${fixed.length} 个字段到真实列名`);
-    if (skipped.length) notes.push(`跳过 ${skipped.length} 个无对应列/不可写/无有效值的字段（${skipped.slice(0, 4).join('、')}${skipped.length > 4 ? '…' : ''}）`);
-    notes.push('日期已按对账业务日期、门店已按当前选择自动填写');
+    if (skipped.length) notes.push(`按飞书真实列类型跳过 ${skipped.length} 个无效字段（${skipped.slice(0, 4).join('、')}${skipped.length > 4 ? '…' : ''}）`);
+    notes.push(skillDriven.value ? '写入表与字段严格按 Skill 写入计划，系统未做任何映射或补充' : '未识别到写入计划，按绑定目标表兼容写入');
     autoFixNote.value = notes.join('；');
   } catch (e: any) {
     writePlans.value = [];
@@ -648,12 +699,11 @@ async function runPreview() {
 }
 
 async function saveReconcile() {
-  if (!lastFields.value) return;
-  const okCount = writePlans.value.filter((p: any) => p.ok && !p.skippedWhole).length;
-  const skipCount = writePlans.value.filter((p: any) => p.skippedWhole).length;
+  if (!lastFields.value && !writePlan.value) return;
+  const okCount = writePlans.value.filter((p: any) => p.ok).length;
   try {
     await ElMessageBox.confirm(
-      `将按对账 Skill 的分表口径写入 ${okCount} 张飞书表（台账收全量字段，其它表只收自己的专属字段${skipCount ? `，${skipCount} 张表本次无专属字段会跳过` : ''}）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入「${imageAttachLabel.value || '每日台账'}」的「原始工单图」附件列` : ''}，` +
+      `将严格按对账 Skill 的写入计划写入 ${okCount} 张飞书表（每张表的字段、匹配列、新增/更新方式均由 Skill 指定，系统不做任何映射或限定）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入计划里标注的表${imageAttachLabel.value ? `（${imageAttachLabel.value}）` : ''}` : ''}，` +
       `并自动重算「${(dateFromFields(lastFields.value as any) || date.value).slice(0, 7)}」所在月的周/月汇总（只更新该月周期，不动其它月份），同时在本地留痕。确认无误？`,
       '确认写入', { type: 'info', confirmButtonText: '确认写入', cancelButtonText: '再看看' },
     );
@@ -676,6 +726,7 @@ async function saveReconcile() {
       date: finalDate,
       revenue,
       fields: f,
+      plan: writePlan.value || undefined,
       result: f['核对结果'] || '通过',
       text: messages.value.map((m) => `${m.role === 'user' ? '输入' : 'Agent'}：${m.content}`).join('\n').slice(0, 20000),
       hasImage: hasImage.value,
@@ -685,8 +736,8 @@ async function saveReconcile() {
     const results = Array.isArray(res?.results) ? res.results : [];
     const okN = results.filter((r: any) => r.ok && r.action !== 'skipped').length;
     const skippedN = results.filter((r: any) => r.action === 'skipped').length;
-    const skipNote = skippedN ? `，按分表口径跳过 ${skippedN} 张表（无专属字段或没有对应日期的已有行）` : '';
-    const imgNote = res?.imageCount ? `，工单图 ${res.imageUploaded ?? 0}/${res.imageCount} 张已存入「${imageAttachLabel.value || '附件表'}」` : '';
+    const skipNote = skippedN ? `，跳过 ${skippedN} 张表（按计划只更新已有行但未找到匹配行）` : '';
+    const imgNote = res?.imageCount ? `，工单图 ${res.imageUploaded ?? 0}/${res.imageCount} 张已存入「${imageAttachLabel.value || '计划里标注的表'}」` : '';
     const ru = res?.rollup;
     const rollNote = ru
       ? (ru.ok ? `；${ru.month || '当月'}周月汇总已自动重算（覆盖 ${ru.updated} / 新增 ${ru.created} 行）` : `；当月汇总重算未成功：${ru.error || '可在下方「故障排查」手动补做'}`)

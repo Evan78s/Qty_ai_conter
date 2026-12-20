@@ -51,6 +51,84 @@ function extractDate(fields: Record<string, any>): string {
   return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : '';
 }
 
+/**
+ * Skill 驱动的「写入计划」：AI 按管理员 Skill 提示词决定写几张表、每张表写哪些字段。
+ * 系统只按这份计划执行，不做任何表名映射、字段别名、固定列、角色区分或张数限制。
+ * 兼容多种键名写法（中文/英文），既接受数组也接受「表名 → 字段」对象。
+ */
+export interface WriteItem {
+  table: string;
+  fields: Record<string, any>;
+  action: 'upsert' | 'update' | 'create';
+  matchKey: string;
+  images: boolean;
+  imageColumn: string;
+}
+
+const PLAN_KEYS = ['写入计划', '写入表格', '写表计划', 'writePlan', 'writeTables', 'tables'];
+const PLAN_TABLE_KEYS = ['表', '表名', '表格', '子表', '表ID', 'table', 'tableId', 'table_id', 'tableName'];
+const PLAN_FIELD_KEYS = ['字段', '列', 'fields', 'columns'];
+const PLAN_ACTION_KEYS = ['操作', '动作', 'action', 'mode'];
+const PLAN_MATCH_KEYS = ['匹配', '匹配列', '按', 'match', 'matchKey'];
+const PLAN_IMAGE_KEYS = ['工单图', '附件', '图片', 'images', 'image', 'attachment'];
+const PLAN_IMAGE_COL_KEYS = ['附件列', '图片列', 'imageColumn', 'attachColumn'];
+
+function pickKey(obj: Record<string, any>, keys: string[]): any {
+  for (const k of keys) if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k];
+  return undefined;
+}
+
+/** 从 Agent 输出的 JSON 里抽出写入计划；没有计划返回空数组（走旧格式兼容兜底）。 */
+export function parseWritePlan(raw: any): WriteItem[] {
+  if (!raw || (typeof raw !== 'object' && !Array.isArray(raw))) return [];
+  // 既接受「整个 Agent JSON」里的写入计划，也接受前端直接传来的计划数组/对象。
+  let plan: any = raw;
+  if (!Array.isArray(raw)) {
+    const embedded = pickKey(raw, PLAN_KEYS);
+    if (embedded !== undefined) plan = embedded;
+    else if (PLAN_TABLE_KEYS.some((k) => raw[k] !== undefined) || PLAN_FIELD_KEYS.some((k) => raw[k] !== undefined)) plan = [raw]; // 单个计划项
+    else {
+      // 「表名 → 字段」对象才当计划；旧版扁平 JSON（标量值）不能被误认成计划。
+      const values = Object.values(raw);
+      if (!values.length || !values.every((v) => v && typeof v === 'object' && !Array.isArray(v))) return [];
+    }
+  }
+  if (plan === undefined) return [];
+  const rawItems: any[] = Array.isArray(plan)
+    ? plan
+    : Object.entries(plan).map(([table, v]) => ({ 表: table, ...(v && typeof v === 'object' && !Array.isArray(v) ? v : { 字段: v }) }));
+  const out: WriteItem[] = [];
+  for (const it of rawItems) {
+    if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+    const table = String(pickKey(it, PLAN_TABLE_KEYS) || '').trim();
+    const f = pickKey(it, PLAN_FIELD_KEYS);
+    const fields: Record<string, any> = f && typeof f === 'object' && !Array.isArray(f) ? { ...f } : {};
+    // 「表 → 字段」对象里，未写「字段」键时把除协议键以外的键都当作字段
+    if (!Object.keys(fields).length && !planHasFieldsKey(it)) {
+      for (const [k, v] of Object.entries(it)) {
+        if (![...PLAN_TABLE_KEYS, ...PLAN_ACTION_KEYS, ...PLAN_MATCH_KEYS, ...PLAN_IMAGE_KEYS, ...PLAN_IMAGE_COL_KEYS].includes(k)) fields[k] = v;
+      }
+    }
+    const a = String(pickKey(it, PLAN_ACTION_KEYS) || '').trim().toLowerCase();
+    const action: WriteItem['action'] = a === 'update' || a === '只更新' || a === '更新' ? 'update'
+      : a === 'create' || a === '新增' || a === '总是新增' ? 'create' : 'upsert';
+    out.push({
+      table, fields, action,
+      matchKey: String(pickKey(it, PLAN_MATCH_KEYS) || '').trim(),
+      images: (() => {
+        const v = pickKey(it, PLAN_IMAGE_KEYS);
+        return v === true || v === 'true' || v === '是' || v === 1 || v === '1';
+      })(),
+      imageColumn: String(pickKey(it, PLAN_IMAGE_COL_KEYS) || '').trim(),
+    });
+  }
+  return out;
+}
+
+function planHasFieldsKey(it: Record<string, any>): boolean {
+  return PLAN_FIELD_KEYS.some((k) => it[k] !== undefined && it[k] !== null);
+}
+
 /** 对账：读取/写入飞书「门店每日台账」，并提供调用管理员配置 Skill 的 Agent 对话。 */
 @Controller('api/reconcile')
 @UseGuards(AuthGuard)
@@ -132,46 +210,40 @@ export class ReconcileController {
     const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, 'reconcile')).limit(1);
     let system = (scene as any)?.systemPrompt || DEFAULT_SKILL;
 
-    // 读取台账真实列名，作为「标准输出格式」的硬约束追加到提示词末尾。
-    // 用户后台 Skill 常只列了「耗卡/充值」等简称，与台账真实列（卡扣金额/充值金额…）对不上，
-    // 导致 createRecord 过滤掉不匹配字段 → 写入不完整。这里把真实列名强塞给 AI，并随响应
-    // 返回给前端做别名映射。失败时降级：仅用后台 Skill，不阻断对话。
+    // 把「当前门店绑定多维表格的全部子表 + 各表真实可写列」作为环境信息注入提示词。
+    // 写几张表、每张表写哪些字段由管理员 Skill 决定，系统不预设表名/列名/角色。
+    let tableInfo = '';
     let ledgerFields: string[] = [];
     try {
       const binding = await this.binding(body.storeId);
-      // 对账可能写入多张目标表：合并所有目标表的可写列并去重，让 AI 一次输出覆盖全部表。
-      const targetIds = await this.feishu.reconcileTargetTables(binding);
-      const allTypes: Record<string, number> = {};
-      for (const tid of targetIds) {
-        try { Object.assign(allTypes, await this.feishu.listFieldTypes(binding, tid)); } catch { /* 单表读不到不影响其它表 */ }
-      }
-      // 只把"可写"列交给 AI：附件(17)/关联/公式/创建时间等列写文字会触发
-      // AttachFieldConvFail(1254069) 等错误，且这些列本就不该由对账文本填充。
-      ledgerFields = Object.keys(allTypes).filter((k) => this.feishu.isWritableFieldType(allTypes[k]));
-    } catch { /* 台账读不到时降级：仅依赖后台 Skill 的格式要求 */ }
+      const ctx = await this.tableContext(binding);
+      const lines = ctx.tables.map((t) => `- ${t.name}（${t.tableId}）可写列：${ctx.columns[t.tableId]?.join('、') || '（读取失败）'}`);
+      tableInfo = lines.join('\n');
+      ledgerFields = [...new Set(Object.values(ctx.columns).flat())];
+    } catch { /* 飞书读不到时降级：仅依赖后台 Skill 自身要求 */ }
     // 门店由系统注入：对账文本里往往没有门店名，让 AI 猜只会得到「未提供」或编造。
-    // 这里查当前选中门店名，作为硬约束塞进提示词，AI 只需照抄到 JSON 的门店字段。
+    // 这里查当前选中门店名，作为环境事实塞进提示词，AI 只需照抄到需要门店的表的字段里。
     let currentStoreName = '';
     if (body.storeId && body.storeId !== 'all') {
       try {
         const [s] = await db.select().from(schema.stores).where(eq(schema.stores.id, body.storeId)).limit(1);
         currentStoreName = String((s as any)?.name || '').trim();
-      } catch { /* 门店名读不到时不注入，交由写入层兜底 */ }
+      } catch { /* 门店名读不到时不注入 */ }
     }
-    if (ledgerFields.length) {
-      const cols = ledgerFields.join('、');
-      system += `\n\n【输出格式硬性要求（写入台账，必须严格遵守）】\n` +
-        `回答末尾必须输出一个 \`\`\`json 代码块，键名严格使用台账实际列名：${cols}。\n` +
-        `- 这是【当前所选门店】绑定的表格字段；不同分店字段可能不同，务必只用上面这些列，不要套用其它门店的字段、不要自造列名。\n` +
-        `- 若下方管理员 Skill 明确指定了要统计/写入的字段，以 Skill 的字段要求为准，但仍须对齐到上面列出的真实列名。\n` +
-        `- 只输出上面这些列名作为键；能识别到的字段全部输出，确实没有的该键写 null，禁止写「未提供」「待补」「未知」等文字（数字列尤其不能填文字）。\n` +
-        `- 周月汇总类列（周期/类型/开始日期/结束日期/营业天数/各合计/日均）识别不到就写 null，系统会在确认写入后按台账自动重算，不要编造数字。\n` +
-        `- 「日期」从对账文本/图片提取真实月/日，格式 YYYY-MM-DD，年份按末尾「日期与年份」规则补全，不要留空。\n` +
-        `- 金额只填数字（不带 ¥ 和千分位）；门店、核对结果按原文填写。\n` +
-        `- JSON 必须是语法完整、可被解析的对象，不要有注释或多余文字。`;
+    if (tableInfo) {
+      system += `\n\n【可写表格环境（系统提供，写哪几张表由管理员 Skill 决定）】\n${tableInfo}\n` +
+        `\n【写入计划（必须输出，系统严格照此执行）】\n` +
+        `回答末尾输出一个 \`\`\`json 代码块，形如：\n` +
+        `\`\`\`json\n{"写入计划":[{"表":"门店每日台账","字段":{"日期":"2026-12-18","总营业额":1372},"匹配":"日期","操作":"upsert","工单图":true},{"表":"表ID或表名","字段":{"实际消费":3375.7},"匹配":"预约日期","操作":"update"}]}\n\`\`\`\n` +
+        `- **要写几张表就列几项**：只列管理员 Skill 要求写入的表，系统不做表名映射、字段别名、固定列、角色区分或张数限制。\n` +
+        `- 「表」写表名或表 ID；「字段」只写该表真实存在的可写列名（见上面环境清单），系统只做飞书列类型转换（数字列收数字、日期列收 YYYY-MM-DD 或时间戳），不改名、不补列、不删列。\n` +
+        `- 「匹配」= 按哪列找已有行（不写则用该表的日期列）；「操作」可填 upsert（找到就覆盖、没有就新增，默认）/ update（只更新已有行）/ create（总是新增）。\n` +
+        `- 「工单图」为 true 时，把本次会话的手抄工单图存到该表的「原始工单图」等附件列（可用「附件列」指定列名）；Skill 说只保存一张图就只标一张表。\n` +
+        `- Skill 明确要求写某表的字段时，即使与其它表同名，也只在指定的表里写；Skill 没要求的字段一律不要输出，禁止把 AI 回复文本、核对说明等整段内容塞进「备注」列。\n` +
+        `- 金额只填数字（不带 ¥ 和千分位）；识别不到的字段直接不写，不要用「未提供」「待补」「未知」占位。JSON 必须语法完整、可被解析。`;
     }
     if (currentStoreName) {
-      system += `\n\n【门店硬约束】本次对账的门店是「${currentStoreName}」。JSON 里的「门店」字段必须固定填写「${currentStoreName}」，不要从对账文本里猜测、不要改写、不要写「未提供」。门店由系统按当前选择自动提供，你只需原样填入。`;
+      system += `\n\n【门店硬约束】本次对账的门店是「${currentStoreName}」。写入计划里需要「门店」列的表，该列固定填写「${currentStoreName}」，不要从对账文本里猜测、不要改写、不要写「未提供」。门店由系统按当前选择自动提供，你只需原样填入。`;
     }
     // 日期与年份由系统注入：大模型内置的「当前时间」多是训练时间（如 2024），
     // 只靠后台 Skill 说「按发送当天补年份」会被它带偏，补成训练年份。这里明确告诉它真实今天。
@@ -346,127 +418,199 @@ export class ReconcileController {
     return (s as any)?.name || '全部门店';
   }
 
+  /** 当前门店绑定多维表格的全部子表与可写真实列：Skill 决定写哪几张表，系统只提供环境信息。 */
+  private async tableContext(binding: any): Promise<{
+    tables: { tableId: string; name: string }[];
+    columns: Record<string, string[]>;
+  }> {
+    const tables = await this.feishu.listTables(binding);
+    const columns: Record<string, string[]> = {};
+    for (const t of tables) {
+      try {
+        const types = await this.feishu.listFieldTypes(binding, t.tableId);
+        columns[t.tableId] = Object.keys(types).filter((k) => this.feishu.isWritableFieldType(types[k]));
+      } catch { columns[t.tableId] = []; }
+    }
+    return { tables, columns };
+  }
+
+  /** 把计划里的「匹配」列对齐到该表真实列（精确优先，其次包含匹配）；不做业务列名限定。 */
+  private resolveMatchKey(matchKey: string, types: Record<string, number>, dateKey: string): string {
+    const k = String(matchKey || '').trim();
+    if (!k) return dateKey;
+    const names = Object.keys(types);
+    if (names.includes(k)) return k;
+    const trimmed = names.find((n) => n.trim() === k);
+    if (trimmed) return trimmed;
+    return names.find((n) => n.includes(k) || k.includes(n)) || dateKey;
+  }
+
+  /** 把计划里的「表」按表 ID / 表名解析成真实子表；不做任何张数或白名单限制。 */
+  private resolvePlanItems(items: WriteItem[], tables: { tableId: string; name: string }[]) {
+    return items.map((item) => {
+      const key = String(item.table || '').trim();
+      const hit = tables.find((t) => t.tableId === key)
+        || tables.find((t) => t.name === key)
+        || tables.find((t) => t.name.trim() === key);
+      return { item, tableId: hit?.tableId || '', tableName: hit?.name || '', error: hit ? '' : `写入计划里的表「${key || '未填写表名'}」不在当前门店绑定的多维表格中` };
+    });
+  }
+
+  /** 从计划项字段里取业务日期（日期列可能叫「预约日期」「开始日期」等，不做列名限定）。 */
+  private planDate(fields: Record<string, any>, fallback: string): string {
+    for (const v of Object.values(fields || {})) {
+      if (typeof v !== 'string' && typeof v !== 'number') continue;
+      const s = String(v).trim();
+      if (/^\d{10,13}$/.test(s)) { const d = this.feishu.dateCellToYMD(s); if (d) return d; continue; }
+      const d = extractDate({ 日期: s });
+      if (d) return d;
+    }
+    return fallback || '';
+  }
+
   /**
    * 生成某张目标表真正可写的 fields：预览与确认写入共用同一口径，避免两处漂移。
    *
-   * 关键：飞书只按列类型收货，AI 输出的 JSON 常混入周月汇总列、把数字列写成
-   * 「未提供」、把文本列写成数字 12、把日期列写成 'YYYY-MM-DD'，会分别触发
-   * TextFieldConvFail(1254060) / DatetimeFieldConvFail(1254064) 等错误。
-   * 这里在 prepareReconcileFields 对齐列名之后，再按真实列类型归一化一次。
+   * 只做飞书列类型转换（数字列收数字、文本列收字符串、日期列收时间戳、占位值跳过），
+   * **不改字段名、不补固定列、不做别名映射、不强制写门店/日期、不按角色挑表**——
+   * 写哪张表、写哪些字段全部由管理员 Skill 输出的「写入计划」决定。
    */
-  private async buildReconcileFields(
-    binding: any, tid: string, rawFields: Record<string, any>,
-    date: string, storeLabel: string,
-    extras: { revenue?: string | number; result?: string; text?: string },
-    role: 'primary' | 'secondary' = 'primary',
-  ) {
+  private async normalizeTableFields(binding: any, tid: string, rawFields: Record<string, any>) {
     const [types, sampleRows] = await Promise.all([
       this.feishu.listFieldTypes(binding, tid),
       this.feishu.listRecords(binding, tid, 500),
     ]);
-    // 对账 Skill 是「分表格写入」：一张扁平 JSON 里同时含台账字段、汇总字段、预约回写字段。
-    // primary(每日台账) 收全量字段；secondary(其它目标表) 只收「本表真实存在、精确同名、有值」
-    // 的字段，禁用别名跨表命中与固定列覆盖，避免把台账口径串到别的表。
-    // 不做台账列差集：Skill 的港客回写字段（如「充值金额」）本来就在两张表都有同名列。
-    const isPrimary = role === 'primary';
-    const scoped = isPrimary ? (rawFields || {}) : Object.fromEntries(
-      Object.entries(rawFields || {}).filter(([k, v]) => k in types && v !== undefined && v !== null && v !== ''),
-    );
-    // secondary 不走别名（别名会跨表命中）、不强制写日期/门店（那是台账口径）。
-    const p = this.feishu.prepareReconcileFields(scoped, types,
-      isPrimary ? date : '', isPrimary ? storeLabel : '', isPrimary ? FIELD_ALIASES : {});
-    // 日期列用现有记录的秒/毫秒写法（老表用 10 位秒），读不到样本默认毫秒。
-    const sample = sampleRows.find((r: any) => r?.fields?.[p.dateKey] !== undefined)?.fields?.[p.dateKey];
-    const dateSeconds = typeof sample === 'number' && /^\d{10}$/.test(String(sample).trim());
-    if (isPrimary && p.dateKey && types[p.dateKey] === 5) {
-      const ts = this.feishu.dateToTimestamp(date, dateSeconds);
-      if (!Number.isNaN(ts)) p.fields[p.dateKey] = ts;
+    // 老表日期列用 10 位秒戳、新表用 13 位毫秒：读样本判断，读不到默认毫秒。
+    const dateSamples: any[] = [];
+    for (const r of sampleRows.slice(0, 20)) {
+      for (const [k, v] of Object.entries(r?.fields || {})) {
+        if (types[k] === 5 && typeof v === 'number') dateSamples.push(v);
+      }
     }
-    // 固定列只补给 primary：旧版对每张有同名列的表都覆盖，导致 AI 的完整回复文本
-    // 通过 extras.text 被写进预约表的「备注」列。
-    const extra: Record<string, any> = {};
-    if (isPrimary) {
-      if ('总营业额' in types && this.feishu.isWritableFieldType(types['总营业额']) && extras.revenue) extra['总营业额'] = extras.revenue;
-      if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = extras.result || '通过';
-      if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && extras.text) extra['备注'] = String(extras.text).slice(0, 2000);
-    }
-    // 归一化：数字列收数字、文本列收字符串、所有日期列收时间戳、非数值占位跳过；
-    // 空值只跳过不清空（避免自动写入误清已有单元格）；附件列由调用方在之后单独挂 file_token。
-    const norm = normalizeFeishuFields(this.feishu, { ...p.fields, ...extra }, types, null,
+    const dateSeconds = dateSamples.some((v) => /^\d{10}$/.test(String(v).trim()));
+    const norm = normalizeFeishuFields(this.feishu, rawFields || {}, types, null,
       { seconds: dateSeconds, skipEmpty: true });
     return {
-      types, fields: norm.fields,
-      dateKey: isPrimary ? p.dateKey : (['日期', 'date', '对账日期', '开始日期'].find((k) => k in types) || ''),
-      storeKey: p.storeKey,
-      matched: p.matched, skipped: [...p.skipped, ...norm.skipped],
-      // 附件列本身按真实类型识别，是否使用由调用方按 imageAttachTable 定向
-      // （管理员可把工单图写入表改到非台账表）。
+      types, fields: norm.fields, skipped: norm.skipped,
+      dateKey: (['日期', 'date', '对账日期', '开始日期'].find((k) => k in types) || '')
+        || Object.keys(types).find((k) => Number(types[k]) === 5) || '',
       attachKey: this.feishu.attachmentColumn(types),
     };
   }
 
   /**
-   * 写入前预览：拼出每张目标表将要写入的 fields、对齐到的真实列、跳过的列。
-   * 供前端「反馈确认」展示——全自动纠错后先给用户看一眼，确认才真正写入。
+   * 预览与真正写入共用的唯一口径：
+   * - 有写入计划（Skill 驱动）：严格按计划逐表执行，计划的张数、字段、匹配列、操作、工单图全部照办；
+   * - 没有计划（旧 Skill 兼容）：扁平字段按真实列名写已绑定目标表，同样不做别名/固定列/角色限定。
+   */
+  private async resolveWritePlans(binding: any, body: {
+    plan?: any; fields?: Record<string, any>; date?: string; imageCount?: number;
+  }) {
+    const imageCount = Math.max(0, Math.min(9, Number(body.imageCount || 0) || 0));
+    const fallbackDate = String(body.date || extractDate(body.fields || {}) || '').trim();
+    const ctx = await this.tableContext(binding);
+    const items = parseWritePlan(body.plan);
+    const usePlan = items.length > 0;
+    const plans: any[] = [];
+    if (usePlan) {
+      for (const r of this.resolvePlanItems(items, ctx.tables)) {
+        if (r.error) {
+          plans.push({ tableId: '', tableName: r.item.table, ok: false, error: r.error, item: r.item, fields: {}, skipped: [] });
+          continue;
+        }
+        try {
+          const built = await this.normalizeTableFields(binding, r.tableId, r.item.fields);
+          const attachNames = this.feishu.attachmentColumns(built.types);
+          const wanted = String(r.item.imageColumn || '').trim();
+          const imageCol = wanted
+            ? (attachNames.find((n) => n === wanted) || attachNames.find((n) => n.includes(wanted)) || built.attachKey)
+            : built.attachKey;
+          const wantImages = !!r.item.images && imageCount > 0;
+          plans.push({
+            tableId: r.tableId, tableName: r.tableName, ok: true,
+            action: r.item.action, item: r.item,
+            fields: built.fields, types: built.types, skipped: built.skipped, matched: [],
+            dateKey: built.dateKey,
+            matchKey: this.resolveMatchKey(r.item.matchKey, built.types, built.dateKey),
+            matchDate: this.planDate(r.item.fields, fallbackDate),
+            attachKey: wantImages ? imageCol : '',
+            attachColumns: r.item.images ? this.feishu.attachmentColumns(built.types) : [],
+            attachSkipReason: r.item.images && !imageCol ? this.feishu.attachmentSkipReason(built.types) : '',
+            images: !!r.item.images, imageCount: wantImages && imageCol ? imageCount : 0,
+          });
+        } catch (e: any) {
+          plans.push({ tableId: r.tableId, tableName: r.tableName, ok: false, error: e?.message || '读取子表字段失败', item: r.item, fields: {}, skipped: [] });
+        }
+      }
+    } else {
+      const targetIds = await this.feishu.reconcileTargetTables(binding);
+      const ledgerId = await this.feishu.resolveLedgerTable(binding).catch(() => '');
+      const attachTable = this.feishu.imageAttachTable(binding, targetIds, ledgerId);
+      for (const tid of targetIds) {
+        try {
+          const built = await this.normalizeTableFields(binding, tid, body.fields || {});
+          const isAttach = tid === attachTable;
+          const wantImages = isAttach && imageCount > 0;
+          plans.push({
+            tableId: tid, tableName: ctx.tables.find((t) => t.tableId === tid)?.name || '', ok: true,
+            action: 'upsert', item: null,
+            fields: built.fields, types: built.types, skipped: built.skipped, matched: [],
+            dateKey: built.dateKey, matchKey: built.dateKey, matchDate: fallbackDate,
+            attachKey: wantImages ? built.attachKey : '',
+            attachColumns: isAttach ? this.feishu.attachmentColumns(built.types) : [],
+            attachSkipReason: isAttach && !built.attachKey ? this.feishu.attachmentSkipReason(built.types) : '',
+            images: isAttach, imageCount: wantImages && built.attachKey ? imageCount : 0,
+          });
+        } catch (e: any) {
+          plans.push({ tableId: tid, tableName: ctx.tables.find((t) => t.tableId === tid)?.name || '', ok: false, error: e?.message || '读取子表字段失败', fields: {}, skipped: [] });
+        }
+      }
+    }
+    return { plans, usePlan, imageCount, fallbackDate, tables: ctx.tables };
+  }
+
+  /**
+   * 写入前预览：把 Skill 写入计划（或旧格式字段）规整成每张表真正要写的 fields。
+   * 供前端「反馈确认」展示——先给用户看一眼，确认才真正写入。
    */
   @Post('preview')
   @RequirePerm('reconcile', PERM.EDIT)
   async preview(@Req() req: Request, @Body() body: {
     storeId?: string; date: string; revenue?: string | number;
-    fields?: Record<string, any>; result?: string; text?: string; images?: string[]; imageCount?: number;
+    fields?: Record<string, any>; plan?: any; result?: string; text?: string;
+    images?: string[]; imageCount?: number;
   }) {
     const imageCount = Math.max(0, Math.min(9, Number(body.imageCount ?? (Array.isArray(body.images) ? body.images.length : 0)) || 0));
     const storeId = !body.storeId || body.storeId === 'all' ? '' : body.storeId;
     const binding = await this.binding(storeId);
-    const targetIds = await this.feishu.reconcileTargetTables(binding);
-    const date = body.date || extractDate(body.fields || {});
     const storeLabel = await this.storeName(storeId);
-    // 取子表名称映射，供"反馈确认"里显示可读的表名
-    let tableNameById: Record<string, string> = {};
-    try {
-      const tables = await this.feishu.listTables(binding);
-      tableNameById = Object.fromEntries(tables.map((t) => [t.tableId, t.name]));
-    } catch { /* 读不到表名就显示 tableId */ }
-    const ledgerId = await this.feishu.resolveLedgerTable(binding).catch(() => '');
-    const attachTable = this.feishu.imageAttachTable(binding, targetIds, ledgerId);
-    const plans: any[] = [];
-    for (const tid of targetIds) {
-      try {
-        const role = tid === ledgerId ? 'primary' : 'secondary';
-        const built = await this.buildReconcileFields(binding, tid, body.fields || {}, date, storeLabel,
-          { revenue: body.revenue, result: body.result, text: body.text }, role);
-        const { types } = built;
-        // 工单图按 Skill 只写「附件目标表」，其它表不检查、不提示缺附件列。
-        const isAttach = tid === attachTable;
-        const attachKey = isAttach ? built.attachKey : '';
-        plans.push({
-          tableId: tid, tableName: tableNameById[tid] || '', ok: true, role, fields: built.fields,
-          matched: built.matched, skipped: built.skipped, dateKey: built.dateKey, storeKey: built.storeKey,
-          attachKey, imageCount: attachKey ? imageCount : 0,
-          attachColumns: isAttach ? this.feishu.attachmentColumns(types) : [],
-          attachSkipReason: isAttach && !attachKey ? this.feishu.attachmentSkipReason(types) : '',
-          // secondary 没有任何专属字段时不写这张表（避免插入空壳行）
-          skippedWhole: role === 'secondary' && !Object.keys(built.fields).length,
-          reason: role === 'secondary' && !Object.keys(built.fields).length
-            ? '按分表口径本表没有专属字段（台账字段不跨表写入），本次不写入' : '',
-        });
-      } catch (e: any) {
-        plans.push({ tableId: tid, tableName: tableNameById[tid] || '', ok: false, error: e?.message || '读取子表字段失败' });
-      }
-    }
+    const { plans, usePlan } = await this.resolveWritePlans(binding, {
+      plan: body.plan, fields: body.fields, date: body.date, imageCount,
+    });
+    const imageTable = plans.find((p) => p.images && p.attachKey);
     return {
-      ok: true, date, storeName: storeLabel, plans,
-      imageAttachTable: attachTable, imageAttachTableName: tableNameById[attachTable] || '',
-      imageAttachMissing: !!attachTable && !plans.find((p) => p.tableId === attachTable)?.attachKey,
+      ok: true, date: body.date || extractDate(body.fields || {}), storeName: storeLabel,
+      // 前端只展示必要字段，不把 types/大对象带回浏览器
+      plans: plans.map((p: any) => ({
+        tableId: p.tableId, tableName: p.tableName, ok: p.ok, error: p.error || '',
+        action: p.action || 'upsert', fields: p.fields, matched: p.matched || [], skipped: p.skipped || [],
+        dateKey: p.dateKey || '', matchKey: p.matchKey || '', matchDate: p.matchDate || '',
+        attachKey: p.attachKey || '', imageCount: p.imageCount || 0,
+        attachColumns: p.attachColumns || [], attachSkipReason: p.attachSkipReason || '',
+      })),
+      skillDriven: usePlan,
+      imageAttachTable: imageTable?.tableId || '',
+      imageAttachTableName: imageTable?.tableName || '',
+      imageAttachMissing: !!imageTable?.images && !imageTable.attachKey,
     };
   }
 
-  /** 确认保存：写本地 MySQL + 按预览方案写入全部目标表；同一日期覆盖而非叠加。 */
+  /** 确认保存：写本地 MySQL + 严格按 Skill 写入计划写入表；同一日期覆盖而非叠加。 */
   @Post('sync')
   @RequirePerm('reconcile', PERM.EDIT)
   async sync(@Req() req: Request, @Body() body: {
     storeId?: string; date: string; revenue?: string | number;
-    fields?: Record<string, any>; result?: string; text?: string; hasImage?: boolean;
+    fields?: Record<string, any>; plan?: any; result?: string; text?: string; hasImage?: boolean;
     images?: string[]; autoRollup?: boolean;
   }) {
     const user = (req as any).authUser as AuthUser;
@@ -477,6 +621,7 @@ export class ReconcileController {
       date: body.date,
       revenue: body.revenue || '',
       fields: body.fields || {},
+      plan: body.plan || null,
       result: body.result || '通过',
       text: (body.text || '').slice(0, 20000),
       hasImage: !!body.hasImage,
@@ -509,8 +654,7 @@ export class ReconcileController {
 
     const results: any[] = [];
     let syncError = '';
-    // 本次对账上传的手抄工单图：base64 dataURL，只上传一次并只挂到「附件目标表」的
-    // 「原始工单图」列；对账 Skill 的分表口径里，预约表 / 周月汇总表不存图。
+    // 本次对账上传的手抄工单图：base64 dataURL，只上传一次，token 复用到计划里标注「工单图」的表。
     const images = Array.isArray(body.images) ? body.images.slice(0, 9) : [];
     let imageTokens: { file_token: string }[] | null = null;
     let imageErrors: string[] = [];
@@ -519,40 +663,30 @@ export class ReconcileController {
     let imageAttachTable = '';
     try {
       const binding = await this.binding(storeId);
-      const targetIds = await this.feishu.reconcileTargetTables(binding);
-      const storeLabel = await this.storeName(storeId);
-      const ledgerId = await this.feishu.resolveLedgerTable(binding).catch(() => '');
-      imageAttachTable = this.feishu.imageAttachTable(binding, targetIds, ledgerId);
-      // 附件目标表未勾进写入目标表：一条明确原因，不再逐表报「缺附件列」
-      if (!imageAttachTable && images.length) {
-        attachSkipReasons.push('工单图未写入：附件目标表（默认「门店每日台账」）不在「对账写入目标表」里，请到「系统设置 → 门店表格绑定」勾选，或改「工单图写入表」。');
+      const { plans, usePlan } = await this.resolveWritePlans(binding, {
+        plan: body.plan, fields: body.fields, date: body.date, imageCount: images.length,
+      });
+      imageAttachTable = plans.find((p) => p.images && p.attachKey)?.tableId || '';
+      if (images.length && !plans.some((p) => p.images)) {
+        attachSkipReasons.push(usePlan
+          ? '工单图未写入：本次 Skill 写入计划里没有任何一项标注「工单图: true」，请在对账 Skill 里明确写图要存到哪张表。'
+          : '工单图未写入：附件目标表（默认「门店每日台账」）不在「对账写入目标表」里，请到「系统设置 → 门店表格绑定」勾选，或改「工单图写入表」。');
       }
-      for (const tid of targetIds) {
+      for (const p of plans) {
+        const tid = p.tableId;
         let recordId = '';
         let action = '';
         let error = '';
         let reason = '';
-        let skipped: string[] = [];
+        const skipped: string[] = p.skipped || [];
         try {
-          // 与预览共用同一套字段生成（含按真实列类型归一化 + 分表角色），避免预览说能写、真写却写乱。
-          const role = tid === ledgerId ? 'primary' : 'secondary';
-          const built = await this.buildReconcileFields(binding, tid, body.fields || {}, body.date, storeLabel,
-            { revenue: body.revenue, result: body.result, text: body.text }, role);
-          const fields: Record<string, any> = built.fields;
-          skipped = built.skipped;
-          // secondary 没有专属字段：不写入，也不插入空壳行
-          if (role === 'secondary' && !Object.keys(fields).length) {
-            action = 'skipped';
-            reason = '按分表口径本表没有专属字段（台账字段不跨表写入），本次不写入';
-            results.push({ tableId: tid, ok: true, recordId: '', action, error: '', reason, skipped, imageUploaded });
-            continue;
+          if (!p.ok) throw new Error(p.error || '写入计划解析失败');
+          const fields: Record<string, any> = { ...(p.fields || {}) };
+          // 附件列只在该计划项标注「工单图」时检查/写入，不再逐表报「该表没有附件列」。
+          if (p.images && !p.attachKey && images.length) {
+            attachSkipReasons.push(`【${p.tableName || tid}】${p.attachSkipReason || '没有可用于存工单图的附件列'}`);
           }
-          // 附件只在这一张表检查/写入，其它表不再产生「该表没有附件列」的误报
-          const attachKey = tid === imageAttachTable ? built.attachKey : '';
-          if (tid === imageAttachTable && !attachKey && images.length) {
-            attachSkipReasons.push(`【${tid}】${this.feishu.attachmentSkipReason(built.types)}`);
-          }
-          if (attachKey && images.length) {
+          if (p.attachKey && images.length) {
             if (imageTokens === null) {
               const up = await this.feishu.uploadReconcileImages(binding, images);
               imageTokens = up.tokens;
@@ -560,29 +694,30 @@ export class ReconcileController {
               imageErrors = up.errors;
               if (imageErrors.length) console.warn('[reconcile] 工单图上传部分失败：', imageErrors.join('；'));
             }
-            if (imageTokens.length) fields[attachKey] = imageTokens;
+            if (imageTokens.length) fields[p.attachKey] = imageTokens;
           }
-          // 幂等核心：同一日期覆盖原行。primary 找不到才新增；
-          // secondary 只允许更新已有行，绝不新增（否则预约表会被插入一条带备注全文的空壳行）。
-          const existId = await this.feishu.findRecordIdByDate(binding, tid, built.dateKey, ymd);
+          // 幂等：按计划指定的「匹配」列找已有行；有就更新，没有就按计划操作新增/跳过。
+          // 不再按「台账/非台账」角色限制谁能新增——Skill 要写几张表就写几张。
+          const matchDate = p.matchDate || ymd;
+          const existId = p.action === 'create' ? '' : await this.feishu.findRecordIdByDate(binding, tid, p.matchKey, matchDate);
           if (existId) {
             await this.feishu.updateRecord(binding, tid, existId, fields);
             recordId = existId;
             action = 'updated';
-          } else if (role === 'primary') {
+          } else if (p.action === 'update') {
+            action = 'skipped';
+            reason = `按 Skill 写入计划只更新已有行，但没在「${p.matchKey || '匹配列'}」里找到 ${matchDate} 对应的行`;
+          } else {
             recordId = await this.feishu.createRecord(binding, tid, fields);
             action = 'created';
-          } else {
-            action = 'skipped';
-            reason = `按分表口径有 ${Object.keys(fields).length} 个专属字段可写，但没找到对账日期对应的已有行；为防插入空壳行已跳过（可先在飞书里补好该行）`;
           }
         } catch (e: any) {
           error = e?.message || '写入失败';
         }
-        results.push({ tableId: tid, ok: !!recordId || action === 'updated' || action === 'skipped', recordId, action, error, reason, skipped, imageUploaded });
+        results.push({ tableId: tid, tableName: p.tableName || '', ok: !!recordId || action === 'updated' || action === 'skipped', recordId, action, error, reason, skipped, imageUploaded });
       }
       if (results.some((r) => !r.ok)) {
-        syncError = results.filter((r) => !r.ok).map((r) => `${r.tableId}：${r.error}`).join('；');
+        syncError = results.filter((r) => !r.ok).map((r) => `${r.tableName || r.tableId}：${r.error}`).join('；');
       }
     } catch (e: any) {
       syncError = e?.message || '飞书写入失败';
