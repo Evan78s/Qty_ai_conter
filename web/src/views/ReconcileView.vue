@@ -89,7 +89,7 @@
               <div v-if="skillTableCount" class="wp-img">📋 对账 Skill 点名 <b>{{ skillTableCount }}</b> 张表：{{ skillTables.map(t => t.name).join('、') }}；方案已覆盖 <b>{{ writePlans.length }}</b> 张，其中 <b>{{ planWriteCount }}</b> 张本次真写入、{{ writePlans.length - planWriteCount }} 张本次无字段不写入（周月汇总类表由系统自动重算，不写空行）。</div>
               <div v-if="missingTables.length" class="wp-img-warn">⚠️ AI 本次漏列了 {{ missingTables.length }} 张 Skill 点名的表（{{ missingTables.map(t => t.name).join('、') }}），系统已按 Skill 把它们补进方案（字段为空、不会写入空壳行）。要让这些表也写入字段，请在 Skill 里明确每张表要填的字段，或让 Agent 重新识别一次。</div>
               <div v-if="!skillDriven" class="wp-img-warn">⚠️ 本次 Skill 没有输出「写入计划」，已按兼容兜底把扁平字段写入「系统设置 → 门店表格绑定」里勾选的目标表。建议在后台「AI 模型与密钥 → 场景 → 对账核对 Skill」里补上写入计划要求。</div>
-              <div v-if="toolTrace.length" class="wp-img">🔎 Agent 已按后台绑定的表自主核对：{{ toolTrace.join(' → ') }}</div>
+              <div v-if="toolTrace.length" class="wp-img">🔎 已按后台绑定的表核对（Agent 自主查表 / 系统自动读表复核）：{{ toolTrace.join(' → ') }}</div>
               <div v-if="sessionImages.length" class="wp-img">📷 本次会话已收集 <b>{{ sessionImages.length }}</b> 张手抄工单图（仅同一次会话内有效，刷新或切换会话后需重新发图）</div>
               <div v-else class="wp-img-warn">📷 本次会话没有工单图：确认写入时不会上传任何图片。若你刚发过图，请检查是否刷新过页面、切换过会话或新开了会话，然后在同一次会话里重新发图再确认。</div>
               <div v-if="imageAttachLabel" class="wp-img">📷 工单图写入表：<b>{{ imageAttachLabel }}</b>（由 Skill 写入计划里标注「工单图」的表决定）</div>
@@ -100,7 +100,7 @@
                 </div>
                 <div v-if="!p.ok" class="wp-err">⚠ {{ p.error }}</div>
                 <template v-else>
-                  <div v-if="p.skippedWhole" class="wp-tip">{{ p.reason || '本次没有有效字段，不写入' }}<span v-if="p.fromSkill"> · 由 Skill 点名表补齐</span></div>
+                  <div v-if="p.skippedWhole" class="wp-tip">{{ p.skipReason ? `Agent 判定：${p.skipReason}` : (p.reason || '本次没有有效字段，不写入') }}<span v-if="p.fromSkill"> · 由 Skill 点名表补齐</span><span v-if="p.skipReason">（系统已自动读表复核；若判定有误，可让 Agent 重新识别一次）</span></div>
                   <div class="wp-cols"><span v-for="(v, k) in p.fields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
                   <div v-if="p.skipped && p.skipped.length" class="wp-skip">已按飞书真实列类型跳过：{{ p.skipped.join('、') }}</div>
                   <div v-if="p.attachKey" class="wp-img">📎 「{{ p.attachKey }}」：{{ p.imageCount ? `将存入 ${p.imageCount} 张手抄工单图` : '本次无工单图，附件列保持原样' }}</div>
@@ -762,8 +762,10 @@ async function saveReconcile() {
     });
     const results = Array.isArray(res?.results) ? res.results : [];
     const okN = results.filter((r: any) => r.ok && r.action !== 'skipped').length;
-    const skippedN = results.filter((r: any) => r.action === 'skipped').length;
-    const skipNote = skippedN ? `，另有 ${skippedN} 张表本次未写入（本次没有有效字段，或按计划只更新已有行但未找到匹配行）` : '';
+    const skippedRows = results.filter((r: any) => r.action === 'skipped');
+    const skippedN = skippedRows.length;
+    const skipReasonText = skippedRows.map((r: any) => `${r.tableName || r.tableId}：${r.reason || '本次没有有效字段'}`).join('\n');
+    const skipNote = skippedN ? `，另有 ${skippedN} 张表本次未写入（${String(skipReasonText.split('\n')[0]).slice(0, 120)}${skippedN > 1 ? '…' : ''}）` : '';
     const imgNote = res?.imageCount ? `，工单图 ${res.imageUploaded ?? 0}/${res.imageCount} 张已存入「${imageAttachLabel.value || '计划里标注的表'}」` : '';
     const ru = res?.rollup;
     const rollNote = ru
@@ -773,6 +775,10 @@ async function saveReconcile() {
     else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录${skipNote}${imgNote}${rollNote}`);
     if (ru && !ru.ok) ElMessage.warning(`周月汇总未自动重算：${ru.error || '未知原因'}，可展开下方「故障排查」手动补做`);
     if (Array.isArray(res?.imageErrors) && res.imageErrors.length) ElMessage.warning(`工单图上传部分失败：${res.imageErrors.slice(0, 2).join('；')}`);
+    // 未写入的表逐张列出原因（Agent 的跳过原因 / 没找到匹配行），避免只看到「另有 1 张表未写入」却不知道为什么
+    if (skippedN) {
+      ElMessageBox.alert(skipReasonText, `${skippedN} 张表本次未写入`, { type: 'warning', confirmButtonText: '知道了' }).catch(() => {});
+    }
     // 附件列没找到时给出可操作原因（弹窗，避免一闪而过看不清）
     const skipReasons = Array.isArray(res?.attachSkipReasons) ? res.attachSkipReasons : [];
     if (skipReasons.length) {

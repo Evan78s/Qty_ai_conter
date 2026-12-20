@@ -230,6 +230,90 @@ export async function executeTool(call: ToolCall, env: ToolEnv): Promise<ToolOut
   return { ok: false, label: `未知工具 ${name}`, result: { 错误: `未知工具「${name}」` } };
 }
 
+export interface SnapshotOpts {
+  /** 业务日期（YYYY-MM-DD）：有值时只取该月记录，避免把整张大表灌进提示词。 */
+  hintDate?: string;
+  maxRowsPerTable?: number;
+  maxChars?: number;
+}
+
+/**
+ * 系统**主动**读取已绑定子表的真实记录，作为环境事实注入提示词。
+ *
+ * v2.8.72 只提供「模型主动调工具」这条路，但线上模型在 1.3 万字 Skill 下会走最省事的
+ * 路径：直接给最终写入计划，把需要核对的表写成「字段」:{} +「跳过原因：当日无数据」，
+ * 于是工具循环一轮都没进、Agent 依然看不到表里的行。这里把「读表」改成系统每次自动做，
+ * 不依赖模型是否输出工具调用 JSON；表清单来自 Skill 点名表 / 后台绑定表，不是后台限定写入。
+ */
+export async function buildTableSnapshot(
+  env: ToolEnv,
+  tables: ToolTable[] = [],
+  opts: SnapshotOpts = {},
+): Promise<string> {
+  const hintDate = String(opts.hintDate || '').trim();
+  const month = /^\d{4}-\d{2}-\d{2}$/.test(hintDate) ? hintDate.slice(0, 7) : '';
+  const maxRows = Math.max(1, Math.min(60, Number(opts.maxRowsPerTable || 30) || 30));
+  const maxChars = Math.max(1000, Math.min(30000, Number(opts.maxChars || 12000) || 12000));
+  const targets = (tables.length ? tables : env.tables).slice(0, 8);
+  const sections: string[] = [];
+  let used = 0;
+  // 每张表独立预算：防止第一张（台账列多、行多）把额度吃光，导致真正需要核对的表
+  // （Skill 里往往排在后面，如预约表）完全没进入提示词。前面表没用完的额度可顺延。
+  const perTable = Math.max(800, Math.floor(maxChars / Math.max(1, targets.length)));
+  let carry = 0;
+  for (const t of targets) {
+    if (used >= maxChars) break;
+    const budget = Math.min(maxChars - used, perTable + carry);
+    try {
+      const [rows, types] = await Promise.all([env.listRecords(t.tableId), env.listFieldTypes(t.tableId)]);
+      const dateCol = Object.keys(types).find((k) => Number(types[k]) === 5) || '';
+      const cols = Object.keys(types).filter((k) => env.isWritableFieldType(Number(types[k])) || k === dateCol);
+      const picked: { record_id: string; 字段: Record<string, string> }[] = [];
+      for (const r of rows) {
+        const f: Record<string, any> = r?.fields || {};
+        if (month && dateCol) {
+          const ymd = env.dateCellToYMD(cellOf(f, dateCol));
+          if (!ymd || ymd.slice(0, 7) !== month) continue;
+        }
+        const fields: Record<string, string> = {};
+        for (const k of cols) {
+          const v = cellOf(f, k);
+          if (v === undefined) continue;
+          const s = (k === dateCol ? (env.dateCellToYMD(v) || '') : flatCell(v).slice(0, 100));
+          if (s) fields[k] = s.slice(0, 100);
+        }
+        picked.push({ record_id: String(r?.record_id || ''), 字段: fields });
+      }
+      if (dateCol) picked.sort((a, b) => String(b.字段[dateCol] || '').localeCompare(String(a.字段[dateCol] || '')));
+      const headBase = `【${t.name}（${t.tableId}）真实记录`;
+      const headTail = `${dateCol ? `｜日期列：${dateCol}` : ''}${month ? `｜范围 ${month}` : ''}】`;
+      let outRows = picked.slice(0, maxRows);
+      if (!outRows.length) {
+        // 空表也要明确写「0 行」：Agent 才能确认这张表在范围内确实没数据，
+        // 而不是因为看不到该表段落而误以为表不存在/没读到。
+        const empty = `${headBase} 0 行${headTail}\n（该表在范围内没有任何记录）`;
+        if (empty.length <= budget) {
+          sections.push(empty);
+          used += empty.length + 2;
+          carry += Math.max(0, budget - empty.length);
+        }
+        continue;
+      }
+      const head = `${headBase} ${outRows.length} 行${headTail}`;
+      let text = `${head}\n${JSON.stringify(outRows)}`;
+      while (text.length > budget && outRows.length > 1) {
+        outRows = outRows.slice(0, -1);
+        text = `${head.replace(/真实记录 \d+ 行/, `真实记录 ${outRows.length} 行`)}\n${JSON.stringify(outRows)}`;
+      }
+      if (text.length > budget) continue;
+      sections.push(text);
+      used += text.length + 2;
+      carry += Math.max(0, budget - text.length);
+    } catch { /* 单表读不到不影响其它表 */ }
+  }
+  return sections.join('\n\n');
+}
+
 /** 注入 system 的工具协议文本（模型据此自主决定查哪张表、核对什么、写哪些字段）。 */
 export const RECONCILE_TOOL_PROMPT = `
 

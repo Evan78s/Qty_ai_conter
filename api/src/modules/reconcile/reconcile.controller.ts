@@ -19,7 +19,7 @@ import { AuditService } from '../../common/audit.service';
 import { getDefaultSkill } from '../../common/skill-presets';
 import { openAiUrl, keyConsoleUrl } from '../../common/openai-url';
 import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, isNoRouteModelError, AI_TIMEOUT_HINT, aiTimeoutDiagnosis } from '../../common/openai-response';
-import { executeTool, parseToolCall, extractToolJson, resolveToolTable, RECONCILE_TOOL_PROMPT } from '../../common/reconcile-agent-tools';
+import { executeTool, parseToolCall, extractToolJson, resolveToolTable, buildTableSnapshot, RECONCILE_TOOL_PROMPT } from '../../common/reconcile-agent-tools';
 import type { ToolEnv } from '../../common/reconcile-agent-tools';
 
 const DEFAULT_SKILL = getDefaultSkill('reconcile');
@@ -67,6 +67,8 @@ export interface WriteItem {
   imageColumn: string;
   /** 由管理员 Skill 文本点名、但 AI 本次没列进写入计划，系统补出的骨架项（字段为空、不新增行）。 */
   fromSkill?: boolean;
+  /** AI 在计划项里自述的「跳过原因」，透传到方案页与写入留痕，便于用户判断为何没写这张表。 */
+  skipReason?: string;
 }
 
 const PLAN_KEYS = ['写入计划', '写入表格', '写表计划', 'writePlan', 'writeTables', 'tables'];
@@ -76,6 +78,7 @@ const PLAN_ACTION_KEYS = ['操作', '动作', 'action', 'mode'];
 const PLAN_MATCH_KEYS = ['匹配', '匹配列', '按', 'match', 'matchKey'];
 const PLAN_IMAGE_KEYS = ['工单图', '附件', '图片', 'images', 'image', 'attachment'];
 const PLAN_IMAGE_COL_KEYS = ['附件列', '图片列', 'imageColumn', 'attachColumn'];
+const PLAN_SKIP_KEYS = ['跳过原因', '原因', '备注说明', 'skipReason', 'reason', 'note'];
 
 function pickKey(obj: Record<string, any>, keys: string[]): any {
   for (const k of keys) if (obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k];
@@ -110,7 +113,7 @@ export function parseWritePlan(raw: any): WriteItem[] {
     // 「表 → 字段」对象里，未写「字段」键时把除协议键以外的键都当作字段
     if (!Object.keys(fields).length && !planHasFieldsKey(it)) {
       for (const [k, v] of Object.entries(it)) {
-        if (![...PLAN_TABLE_KEYS, ...PLAN_ACTION_KEYS, ...PLAN_MATCH_KEYS, ...PLAN_IMAGE_KEYS, ...PLAN_IMAGE_COL_KEYS].includes(k)) fields[k] = v;
+        if (![...PLAN_TABLE_KEYS, ...PLAN_ACTION_KEYS, ...PLAN_MATCH_KEYS, ...PLAN_IMAGE_KEYS, ...PLAN_IMAGE_COL_KEYS, ...PLAN_SKIP_KEYS].includes(k)) fields[k] = v;
       }
     }
     const a = String(pickKey(it, PLAN_ACTION_KEYS) || '').trim().toLowerCase();
@@ -124,6 +127,7 @@ export function parseWritePlan(raw: any): WriteItem[] {
         return v === true || v === 'true' || v === '是' || v === 1 || v === '1';
       })(),
       imageColumn: String(pickKey(it, PLAN_IMAGE_COL_KEYS) || '').trim(),
+      skipReason: String(pickKey(it, PLAN_SKIP_KEYS) || '').trim().slice(0, 300),
     });
   }
   return out;
@@ -314,6 +318,29 @@ export class ReconcileController {
         `- 除清单外 Skill 另外要求写的表也要列项；系统严格按你输出的计划执行，不映射表名、不改字段名、不补列、不限张数。\n` +
         `- 清单里「需要核对已有记录再回写」的表，先用 query_records 读真实数据按 Skill 规则匹配，再用 propose_write 提交字段；全部核对完，回答末尾仍必须输出「写入计划」JSON 代码块（含全部该写的表）。`;
     }
+    // openclaw 式机制的关键一步：系统**主动**把后台绑定表里的真实行读出来交给 Agent。
+    // v2.8.72 只留了「模型主动调工具」这条路，线上模型在 1.3 万字 Skill 下会走最省事的
+    // 路径——直接给最终计划、把需要核对的表写成「字段」:{} +「跳过原因：当日无数据」，
+    // 工具循环一轮都没进，Agent 依然看不到表里的数据。这里让「读表」不依赖模型自觉。
+    let dataSnapshot = '';
+    let hintDate = '';
+    if (toolEnv && toolEnv.tables.length) {
+      try {
+        const bj = new Date(Date.now() + 8 * 3600 * 1000);
+        const m = text.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/);
+        hintDate = extractDate({ 日期: text })
+          || (m ? `${bj.getUTCFullYear()}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}` : '');
+        dataSnapshot = await buildTableSnapshot(toolEnv,
+          skillTbls.map((t) => ({ tableId: t.tableId, name: t.name })), { hintDate, maxChars: 12000 });
+      } catch { /* 读不到快照不阻断对话，仍可走工具循环 */ }
+    }
+    if (dataSnapshot) {
+      system += `\n\n【已绑定子表真实记录（系统自动读取，只读，最高优先级事实）】\n${dataSnapshot}\n` +
+        `上面是后台已授权表格里的真实行（含 record_id）。判断「有没有某类数据 / 该回写哪一行」必须基于这些记录，` +
+        `禁止在没核对记录的情况下写「无数据 / 无需写入」，也不要再以「看不到表数据」为由留空。\n` +
+        `- 按 Skill 规则匹配到记录，就在写入计划里给该表填「字段」；确实匹配不到或条件不成立，才写「字段」:{} 并在「跳过原因」里引用上面的记录写明依据。\n` +
+        `- 需要看更多行/列仍可调用 query_records；但上面的记录已足够判断本次对账日期附近的数据。`;
+    }
     // 与个人 Key 的全局策略一致：优先本人自带 Key，没配才用公司全局；地址/模型仍跟随全局。
     const allCfg = await db.select().from(schema.aiConfigs);
     const globalCfg = allCfg.find((c: any) => c.scope === 'platform' && c.apiKeyEnc)
@@ -464,33 +491,63 @@ export class ReconcileController {
       };
 
       // ---- openclaw 式工具循环：Agent 在已绑定表范围内自主读表、核对、提议写入 ----
-      // 只有模型真的输出工具调用 JSON 才会进入下一轮；普通对账仍是单次调用，不被拖慢。
+      // 普通对账仍是单次调用；只有模型真的输出工具调用 JSON、或系统发现「点名表被留空需要复核」才进下一轮。
       let msgs: { role: string; content: string }[] = [...baseMessages];
       const proposed: any[] = [];
       const toolTrace: string[] = [];
       const maxRounds = Math.max(0, Math.min(8, Number(process.env.RECONCILE_TOOL_ROUNDS ?? 4) || 4));
+      const reviewFrom = hintDate ? `${hintDate.slice(0, 7)}-01` : '';
+      const reviewTo = hintDate ? `${hintDate.slice(0, 7)}-31` : '';
+      let reviewRounds = 0;
       let content = '';
       for (let round = 0; round <= maxRounds; round++) {
         // 图片只随首轮发送；后续轮带着首轮识别回复与工具结果，避免重复传 base64 拖慢。
         content = await callOnce(msgs, round === 0 && hasImages);
         const call = toolEnv ? parseToolCall(content) : null;
-        if (!call || round === maxRounds) break;
-        const out = await executeTool(call, toolEnv!);
-        toolTrace.push(out.label || call.name);
-        trace.push(`工具轮 ${round + 1}：${out.label || call.name}`);
-        if (out.planItem) {
-          const keyOf = (x: any) => {
-            const t = String(x?.['表'] ?? x?.table ?? '').trim();
-            return (toolEnv && resolveToolTable(toolEnv, t)?.tableId) || t;
-          };
-          const i = proposed.findIndex((p) => keyOf(p) === keyOf(out.planItem));
-          if (i >= 0) proposed[i] = out.planItem; else proposed.push(out.planItem);
+        if (call && round < maxRounds) {
+          const out = await executeTool(call, toolEnv!);
+          toolTrace.push(out.label || call.name);
+          trace.push(`工具轮 ${round + 1}：${out.label || call.name}`);
+          if (out.planItem) {
+            const keyOf = (x: any) => {
+              const t = String(x?.['表'] ?? x?.table ?? '').trim();
+              return (toolEnv && resolveToolTable(toolEnv, t)?.tableId) || t;
+            };
+            const i = proposed.findIndex((p) => keyOf(p) === keyOf(out.planItem));
+            if (i >= 0) proposed[i] = out.planItem; else proposed.push(out.planItem);
+          }
+          msgs = [
+            ...msgs,
+            { role: 'assistant', content },
+            { role: 'user', content: `【工具结果｜${call.name}】${JSON.stringify(out.result)}\n${out.result?.['提示'] || '继续核对；全部核对完成后输出覆盖所有该写表的最终「写入计划」JSON 代码块。'}` },
+          ];
+          continue;
         }
-        msgs = [
-          ...msgs,
-          { role: 'assistant', content },
-          { role: 'user', content: `【工具结果｜${call.name}】${JSON.stringify(out.result)}\n${out.result?.['提示'] || '继续核对；全部核对完成后输出覆盖所有该写表的最终「写入计划」JSON 代码块。'}` },
-        ];
+        // 模型直接给了最终计划、却把 Skill 点名的表留空（线上真实表现：写「跳过原因：当日无数据」）：
+        // 系统按后台绑定权限主动读一次这些表的真实记录回灌，再给模型一轮复核机会。
+        // 字段仍完全由 Agent 按 Skill 决定，系统不造字段、不改计划结构。
+        if (!call && toolEnv && skillTbls.length && round < maxRounds && reviewRounds < 1) {
+          const need = this.tablesNeedingReview(content, skillTbls, toolEnv);
+          if (need.length) {
+            reviewRounds++;
+            const parts: string[] = [];
+            for (const t of need.slice(0, 2)) {
+              const args: Record<string, any> = { 表: t.tableId, 上限: 30 };
+              if (reviewFrom && reviewTo) { args['日期从'] = reviewFrom; args['日期到'] = reviewTo; }
+              const out = await executeTool({ name: 'query_records', args }, toolEnv!);
+              toolTrace.push(out.label || `自动复核 ${t.name}`);
+              trace.push(`复核轮 ${reviewRounds}：${out.label || t.name}`);
+              parts.push(`【${t.name}（${t.tableId}）真实记录】${JSON.stringify(out.result)}`);
+            }
+            msgs = [
+              ...msgs,
+              { role: 'assistant', content },
+              { role: 'user', content: `【系统自动读表复核】上一轮写入计划把下面这些 Skill 点名的表留空了，系统已按后台绑定权限读出真实记录：\n${parts.join('\n')}\n请按管理员 Skill 的规则重新核对：匹配到记录就在写入计划里给该表填「字段」（只填该表真实可写列、严格按 Skill 要求）；确实条件不成立才写「字段」:{}，并在「跳过原因」里引用上面的记录写明依据。回答末尾输出覆盖全部该写表的完整「写入计划」JSON 代码块。` },
+            ];
+            continue;
+          }
+        }
+        break;
       }
       // 工具阶段累积的写入计划并入最终回复：Agent 自己输出计划时以其为准并补齐缺表；
       // 只调了 propose_write 没再输出计划时，按提议项组装（字段完全来自 Agent，系统不造字段）。
@@ -567,6 +624,26 @@ export class ReconcileController {
       }
     }
     return out;
+  }
+
+  /**
+   * 找出最终回复的写入计划里被「留空 / 漏列」的 Skill 点名表。
+   * 只用于触发系统自动读表复核，不替 Agent 决定写什么字段，也不改写入计划。
+   */
+  private tablesNeedingReview(
+    content: string,
+    skillTbls: { tableId: string; name: string }[],
+    env: ToolEnv,
+  ): { tableId: string; name: string }[] {
+    let items: WriteItem[] = [];
+    try { items = parseWritePlan(extractToolJson(content) || {}); } catch { return []; }
+    const withFields = new Set<string>();
+    for (const it of items) {
+      if (!Object.keys(it.fields || {}).length) continue;
+      const hit = resolveToolTable(env, it.table);
+      if (hit) withFields.add(hit.tableId);
+    }
+    return skillTbls.filter((t) => !withFields.has(t.tableId));
   }
 
   /** 把计划里的「匹配」列对齐到该表真实列（精确优先，其次包含匹配）；不做业务列名限定。 */
@@ -698,10 +775,13 @@ export class ReconcileController {
             // 空字段不写：既防「插入空壳行」，也让 Skill 点名但本次无需写的表（如由系统
             // 自动重算的周月汇总）明确出现在方案里，用户不会误以为少写了表。
             skippedWhole: !Object.keys(built.fields).length && !(wantImages && imageCol),
+            skipReason: r.item.skipReason || '',
             reason: !Object.keys(built.fields).length
-              ? (r.item.fromSkill
-                ? 'Skill 点名了这张表，但本次 AI 没有给出该表字段，系统不造字段、不写空行（周月汇总类表由系统自动重算）'
-                : '写入计划里这张表没有有效字段，本次不写入')
+              // AI 自己在计划项里写的「跳过原因」优先展示，用户能直接看到它判断的依据。
+              ? (r.item.skipReason
+                || (r.item.fromSkill
+                  ? 'Skill 点名了这张表，但本次 AI 没有给出该表字段，系统不造字段、不写空行（周月汇总类表由系统自动重算）'
+                  : '写入计划里这张表没有有效字段，本次不写入'))
               : '',
           });
         } catch (e: any) {
@@ -766,7 +846,7 @@ export class ReconcileController {
         dateKey: p.dateKey || '', matchKey: p.matchKey || '', matchDate: p.matchDate || '',
         attachKey: p.attachKey || '', imageCount: p.imageCount || 0,
         attachColumns: p.attachColumns || [], attachSkipReason: p.attachSkipReason || '',
-        fromSkill: !!p.fromSkill, skippedWhole: !!p.skippedWhole, reason: p.reason || '',
+        fromSkill: !!p.fromSkill, skippedWhole: !!p.skippedWhole, reason: p.reason || '', skipReason: p.skipReason || '',
       })),
       skillDriven: usePlan,
       skillTableCount: skillTables.length,
