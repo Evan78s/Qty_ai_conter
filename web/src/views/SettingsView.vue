@@ -367,6 +367,14 @@
               </el-select>
               <div class="mini-note" style="color:#B4472E;margin-top:4px">可自由勾选多张表（含 Skill 新增规则后要写入的新表），上限 20 张。<b>注意口径</b>：「门店周月汇总」由系统按日表自动重算生成周/月聚合行，若把它勾进来，对账写入也会往它写「原始字段行」，两类行会混在一张表里；需要按 Skill 写汇总字段时才勾。</div>
             </div>
+            <div class="subtable-row" style="border-top:1px dashed var(--line2);padding-top:10px;margin-top:6px">
+              <div class="subtable-label"><b>工单图写入表（附件列所在表）</b><span>按对账 Skill 的分表口径，手抄工单图只写这一张表的「原始工单图」附件列；留空默认「门店每日台账」</span></div>
+              <el-select v-model="bindForm.tableIds.imageAttachTable" style="width:100%" clearable filterable
+                :loading="loadingLedger" @focus="loadLedgerTables()" placeholder="留空 = 门店每日台账（推荐）">
+                <el-option v-for="t in ledgerTables" :key="t.tableId" :label="`${t.name}（${t.tableId}）`" :value="t.tableId" />
+              </el-select>
+              <div class="mini-note">其它目标表不再检查附件列，也不会再提示「该表没有附件列」。以后对账 Skill 加规则要让工单图写到别的表，在这里改选；选中的表必须同时勾在上方「对账写入目标表」里。</div>
+            </div>
           </div>
         </el-form-item>
         <el-form-item label="项目价目表 · 列顺序（后台调整，全端生效）">

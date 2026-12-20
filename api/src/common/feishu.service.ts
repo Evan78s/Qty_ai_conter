@@ -441,6 +441,22 @@ export class FeishuService {
     return [...new Set(picked)].slice(0, 20);
   }
 
+  /**
+   * 工单图（「原始工单图」附件列）应该写到哪一张目标表。
+   * 对账 Skill 的分表口径：手抄工单图只属于「门店每日台账」，预约表 / 周月汇总表不存图；
+   * 管理员可用 table_ids.imageAttachTable 显式改到别的表（Skill 新增规则时扩展）。
+   * 返回 '' 表示指定的表不在本次目标表里 —— 调用方据此给出「未勾选」提示，而不是逐表报「缺附件列」。
+   */
+  imageAttachTable(binding: any, targetIds: string[], ledgerId = ''): string {
+    const ids = this.tableIds(binding);
+    const list = (targetIds || []).map((x) => String(x).trim()).filter(Boolean);
+    const explicit = String(ids.imageAttachTable || '').trim();
+    const chosen = explicit || String(ledgerId || ids.ledger || ids.reconcile || '').trim();
+    if (chosen) return list.includes(chosen) ? chosen : '';
+    // 老库既没绑 ledger 也没显式指定时，退到第一张目标表，保证仍有一处可写
+    return list[0] || '';
+  }
+
   /** 每日对账台账：兼容旧配置键 reconcile 与旧名称匹配。 */
   async resolveLedgerTable(binding: any): Promise<string> {
     const ids = this.tableIds(binding);

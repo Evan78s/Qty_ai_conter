@@ -118,6 +118,12 @@ export class SettingsService {
       }
       ids.reconcileTargets = [...new Set(list)].slice(0, 20);
     }
+    // 工单图写入表（附件列所在表）：留空=每日台账；只存合法的 tableId 字符串。
+    if (ids.imageAttachTable !== undefined) {
+      const v = String(ids.imageAttachTable || '').trim().slice(0, 64);
+      if (v) ids.imageAttachTable = v;
+      else delete ids.imageAttachTable;
+    }
     if (ids.priceColumnOrder !== undefined) {
       ids.priceColumnOrder = Array.isArray(ids.priceColumnOrder)
         ? [...new Set(ids.priceColumnOrder.map((x: any) => String(x).trim()).filter(Boolean))]

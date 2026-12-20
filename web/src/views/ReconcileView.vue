@@ -87,17 +87,19 @@
             <template v-else-if="writePlans.length">
               <div v-if="sessionImages.length" class="wp-img">📷 本次会话已收集 <b>{{ sessionImages.length }}</b> 张手抄工单图（仅同一次会话内有效，刷新或切换会话后需重新发图）</div>
               <div v-else class="wp-img-warn">📷 本次会话没有工单图：确认写入时不会上传任何图片。若你刚发过图，请检查是否刷新过页面、切换过会话或新开了会话，然后在同一次会话里重新发图再确认。</div>
+              <div v-if="imageAttachLabel" class="wp-img">📷 工单图写入表：<b>{{ imageAttachLabel }}</b>（按对账 Skill 的分表口径，手抄工单图只写这张表的「原始工单图」附件列，其它目标表不存图）</div>
               <div v-for="(p, pi) in writePlans" :key="p.tableId" class="wp-table">
                 <div class="wp-table-h">
-                  <span class="wp-table-name">目标表 {{ pi + 1 }}：<b>{{ p.tableName || p.tableId }}</b></span>
-                  <span class="tag" :class="p.ok ? 'g' : 'r'">{{ p.ok ? (p.fields && Object.keys(p.fields).length ? '可写入' : '无匹配字段') : '读取失败' }}</span>
+                  <span class="wp-table-name">目标表 {{ pi + 1 }}：<b>{{ p.tableName || p.tableId }}</b><span v-if="p.role" class="mini-note" style="margin-left:6px">（{{ p.role === 'primary' ? '每日台账 · 主表' : '分表写入' }}）</span></span>
+                  <span class="tag" :class="p.ok ? (p.skippedWhole ? '' : 'g') : 'r'">{{ p.ok ? (p.skippedWhole ? '本次不写入' : (p.fields && Object.keys(p.fields).length ? '可写入' : '无匹配字段')) : '读取失败' }}</span>
                 </div>
                 <div v-if="!p.ok" class="wp-err">⚠ {{ p.error }}</div>
                 <template v-else>
+                  <div v-if="p.skippedWhole" class="wp-tip">{{ p.reason || '按分表口径本表没有专属字段，本次不写入' }}</div>
                   <div class="wp-cols"><span v-for="(v, k) in p.fields" :key="k" class="chip flat">{{ k }}：{{ v }}</span></div>
-                  <div v-if="p.skipped && p.skipped.length" class="wp-skip">已自动跳过不可写/无对应列：{{ p.skipped.join('、') }}</div>
+                  <div v-if="p.skipped && p.skipped.length" class="wp-skip">已自动跳过不可写/无对应列/不属本表口径：{{ p.skipped.join('、') }}</div>
                   <div v-if="p.attachKey" class="wp-img">📎 「{{ p.attachKey }}」：{{ p.imageCount ? `将存入 ${p.imageCount} 张手抄工单图` : '本次无工单图，附件列保持原样' }}</div>
-                  <div v-else-if="sessionImages.length" class="wp-img-warn">⚠️ 工单图不会写入本表：{{ p.attachSkipReason || '未找到「原始工单图」附件列' }}<span v-if="p.attachColumns && p.attachColumns.length">（该表附件列：{{ p.attachColumns.join('、') }}）</span><br/>若「原始工单图」列在别的表里，请到「系统设置 → 门店表格绑定 → 对账写入目标表」把那张表勾选上（当前共 {{ writePlans.length }} 张目标表）。另外确认该列在飞书里的字段类型是「附件」，不是文本/超链接。</div>
+                  <div v-else-if="p.attachSkipReason && sessionImages.length" class="wp-img-warn">⚠️ 工单图未写入「{{ p.tableName || p.tableId }}」：{{ p.attachSkipReason }}<span v-if="p.attachColumns && p.attachColumns.length">（该表附件列：{{ p.attachColumns.join('、') }}）</span><br/>请确认该列在飞书里的字段类型是「附件」而不是文本/超链接；若要让工单图写到别的表，到「系统设置 → 门店表格绑定 → 工单图写入表」改选。</div>
                 </template>
               </div>
               <div v-if="autoFixNote" class="wp-fix">🔧 {{ autoFixNote }}</div>
@@ -204,6 +206,8 @@ const saving = ref(false);
 const writePlans = ref<any[]>([]);
 const previewing = ref(false);
 const autoFixNote = ref('');
+// 工单图按 Skill 分表口径只写这张表（留空=每日台账，管理员可在绑定里改）
+const imageAttachLabel = ref('');
 const chatBody = ref<HTMLElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 const fileName = ref('');
@@ -628,6 +632,7 @@ async function runPreview() {
       imageCount: sessionImages.value.length,
     });
     writePlans.value = Array.isArray(res?.plans) ? res.plans : [];
+    imageAttachLabel.value = res?.imageAttachTableName || res?.imageAttachTable || '';
     // 自动纠错说明：汇总被跳过的列，让用户知道系统做了什么
     const skipped = [...new Set(writePlans.value.flatMap((p: any) => p.skipped || []))];
     const fixed = [...new Set(writePlans.value.flatMap((p: any) => p.matched || []))];
@@ -644,10 +649,11 @@ async function runPreview() {
 
 async function saveReconcile() {
   if (!lastFields.value) return;
-  const okCount = writePlans.value.filter((p: any) => p.ok).length;
+  const okCount = writePlans.value.filter((p: any) => p.ok && !p.skippedWhole).length;
+  const skipCount = writePlans.value.filter((p: any) => p.skippedWhole).length;
   try {
     await ElMessageBox.confirm(
-      `将把本次对账结果写入 ${okCount} 张飞书表（列名/日期/门店已自动对齐，见上方方案）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入「原始工单图」附件列` : ''}，` +
+      `将按对账 Skill 的分表口径写入 ${okCount} 张飞书表（台账收全量字段，其它表只收自己的专属字段${skipCount ? `，${skipCount} 张表本次无专属字段会跳过` : ''}）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入「${imageAttachLabel.value || '每日台账'}」的「原始工单图」附件列` : ''}，` +
       `并自动重算「${(dateFromFields(lastFields.value as any) || date.value).slice(0, 7)}」所在月的周/月汇总（只更新该月周期，不动其它月份），同时在本地留痕。确认无误？`,
       '确认写入', { type: 'info', confirmButtonText: '确认写入', cancelButtonText: '再看看' },
     );
@@ -677,20 +683,22 @@ async function saveReconcile() {
       autoRollup: true,
     });
     const results = Array.isArray(res?.results) ? res.results : [];
-    const okN = results.filter((r: any) => r.ok).length;
-    const imgNote = res?.imageCount ? `，工单图 ${res.imageUploaded ?? 0}/${res.imageCount} 张已存入附件列` : '';
+    const okN = results.filter((r: any) => r.ok && r.action !== 'skipped').length;
+    const skippedN = results.filter((r: any) => r.action === 'skipped').length;
+    const skipNote = skippedN ? `，按分表口径跳过 ${skippedN} 张表（无专属字段或没有对应日期的已有行）` : '';
+    const imgNote = res?.imageCount ? `，工单图 ${res.imageUploaded ?? 0}/${res.imageCount} 张已存入「${imageAttachLabel.value || '附件表'}」` : '';
     const ru = res?.rollup;
     const rollNote = ru
       ? (ru.ok ? `；${ru.month || '当月'}周月汇总已自动重算（覆盖 ${ru.updated} / 新增 ${ru.created} 行）` : `；当月汇总重算未成功：${ru.error || '可在下方「故障排查」手动补做'}`)
       : '';
-    if (res.syncError) ElMessage.warning(`本地已保存；${okN}/${results.length || okCount} 张表写入成功${imgNote}${rollNote}，失败：${res.syncError}`);
-    else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录${imgNote}${rollNote}`);
+    if (res.syncError) ElMessage.warning(`本地已保存；${okN}/${results.length || okCount} 张表写入成功${skipNote}${imgNote}${rollNote}，失败：${res.syncError}`);
+    else ElMessage.success(`已写入 ${okN || okCount} 张飞书表并保存本地记录${skipNote}${imgNote}${rollNote}`);
     if (ru && !ru.ok) ElMessage.warning(`周月汇总未自动重算：${ru.error || '未知原因'}，可展开下方「故障排查」手动补做`);
     if (Array.isArray(res?.imageErrors) && res.imageErrors.length) ElMessage.warning(`工单图上传部分失败：${res.imageErrors.slice(0, 2).join('；')}`);
     // 附件列没找到时给出可操作原因（弹窗，避免一闪而过看不清）
     const skipReasons = Array.isArray(res?.attachSkipReasons) ? res.attachSkipReasons : [];
     if (skipReasons.length) {
-      ElMessageBox.alert(skipReasons.join('\n\n'), '工单图未写入：目标表缺少可识别的附件列', {
+      ElMessageBox.alert(skipReasons.join('\n\n'), `工单图未写入「${imageAttachLabel.value || '附件目标表'}」`, {
         type: 'warning', confirmButtonText: '知道了',
       }).catch(() => {});
     }

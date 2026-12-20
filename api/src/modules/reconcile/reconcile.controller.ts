@@ -358,31 +358,49 @@ export class ReconcileController {
     binding: any, tid: string, rawFields: Record<string, any>,
     date: string, storeLabel: string,
     extras: { revenue?: string | number; result?: string; text?: string },
+    role: 'primary' | 'secondary' = 'primary',
   ) {
     const [types, sampleRows] = await Promise.all([
       this.feishu.listFieldTypes(binding, tid),
       this.feishu.listRecords(binding, tid, 500),
     ]);
-    const p = this.feishu.prepareReconcileFields(rawFields, types, date, storeLabel, FIELD_ALIASES);
+    // 对账 Skill 是「分表格写入」：一张扁平 JSON 里同时含台账字段、汇总字段、预约回写字段。
+    // primary(每日台账) 收全量字段；secondary(其它目标表) 只收「本表真实存在、精确同名、有值」
+    // 的字段，禁用别名跨表命中与固定列覆盖，避免把台账口径串到别的表。
+    // 不做台账列差集：Skill 的港客回写字段（如「充值金额」）本来就在两张表都有同名列。
+    const isPrimary = role === 'primary';
+    const scoped = isPrimary ? (rawFields || {}) : Object.fromEntries(
+      Object.entries(rawFields || {}).filter(([k, v]) => k in types && v !== undefined && v !== null && v !== ''),
+    );
+    // secondary 不走别名（别名会跨表命中）、不强制写日期/门店（那是台账口径）。
+    const p = this.feishu.prepareReconcileFields(scoped, types,
+      isPrimary ? date : '', isPrimary ? storeLabel : '', isPrimary ? FIELD_ALIASES : {});
     // 日期列用现有记录的秒/毫秒写法（老表用 10 位秒），读不到样本默认毫秒。
     const sample = sampleRows.find((r: any) => r?.fields?.[p.dateKey] !== undefined)?.fields?.[p.dateKey];
     const dateSeconds = typeof sample === 'number' && /^\d{10}$/.test(String(sample).trim());
-    if (p.dateKey && types[p.dateKey] === 5) {
+    if (isPrimary && p.dateKey && types[p.dateKey] === 5) {
       const ts = this.feishu.dateToTimestamp(date, dateSeconds);
       if (!Number.isNaN(ts)) p.fields[p.dateKey] = ts;
     }
-    // 补上固定列（总营业额/核对结果/备注）：仅当目标表确有该可写列时才覆盖。
+    // 固定列只补给 primary：旧版对每张有同名列的表都覆盖，导致 AI 的完整回复文本
+    // 通过 extras.text 被写进预约表的「备注」列。
     const extra: Record<string, any> = {};
-    if ('总营业额' in types && this.feishu.isWritableFieldType(types['总营业额']) && extras.revenue) extra['总营业额'] = extras.revenue;
-    if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = extras.result || '通过';
-    if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && extras.text) extra['备注'] = String(extras.text).slice(0, 2000);
+    if (isPrimary) {
+      if ('总营业额' in types && this.feishu.isWritableFieldType(types['总营业额']) && extras.revenue) extra['总营业额'] = extras.revenue;
+      if ('核对结果' in types && this.feishu.isWritableFieldType(types['核对结果'])) extra['核对结果'] = extras.result || '通过';
+      if ('备注' in types && this.feishu.isWritableFieldType(types['备注']) && extras.text) extra['备注'] = String(extras.text).slice(0, 2000);
+    }
     // 归一化：数字列收数字、文本列收字符串、所有日期列收时间戳、非数值占位跳过；
     // 空值只跳过不清空（避免自动写入误清已有单元格）；附件列由调用方在之后单独挂 file_token。
     const norm = normalizeFeishuFields(this.feishu, { ...p.fields, ...extra }, types, null,
       { seconds: dateSeconds, skipEmpty: true });
     return {
-      types, fields: norm.fields, dateKey: p.dateKey, storeKey: p.storeKey,
+      types, fields: norm.fields,
+      dateKey: isPrimary ? p.dateKey : (['日期', 'date', '对账日期', '开始日期'].find((k) => k in types) || ''),
+      storeKey: p.storeKey,
       matched: p.matched, skipped: [...p.skipped, ...norm.skipped],
+      // 附件列本身按真实类型识别，是否使用由调用方按 imageAttachTable 定向
+      // （管理员可把工单图写入表改到非台账表）。
       attachKey: this.feishu.attachmentColumn(types),
     };
   }
@@ -409,25 +427,38 @@ export class ReconcileController {
       const tables = await this.feishu.listTables(binding);
       tableNameById = Object.fromEntries(tables.map((t) => [t.tableId, t.name]));
     } catch { /* 读不到表名就显示 tableId */ }
+    const ledgerId = await this.feishu.resolveLedgerTable(binding).catch(() => '');
+    const attachTable = this.feishu.imageAttachTable(binding, targetIds, ledgerId);
     const plans: any[] = [];
     for (const tid of targetIds) {
       try {
+        const role = tid === ledgerId ? 'primary' : 'secondary';
         const built = await this.buildReconcileFields(binding, tid, body.fields || {}, date, storeLabel,
-          { revenue: body.revenue, result: body.result, text: body.text });
-        const { types, attachKey } = built;
-        // 预览里标出该表是否有「原始工单图」附件列、本次将写入几张图（真正上传在 sync 时做）。
+          { revenue: body.revenue, result: body.result, text: body.text }, role);
+        const { types } = built;
+        // 工单图按 Skill 只写「附件目标表」，其它表不检查、不提示缺附件列。
+        const isAttach = tid === attachTable;
+        const attachKey = isAttach ? built.attachKey : '';
         plans.push({
-          tableId: tid, tableName: tableNameById[tid] || '', ok: true, fields: built.fields,
+          tableId: tid, tableName: tableNameById[tid] || '', ok: true, role, fields: built.fields,
           matched: built.matched, skipped: built.skipped, dateKey: built.dateKey, storeKey: built.storeKey,
           attachKey, imageCount: attachKey ? imageCount : 0,
-          attachColumns: this.feishu.attachmentColumns(types),
-          attachSkipReason: attachKey ? '' : this.feishu.attachmentSkipReason(types),
+          attachColumns: isAttach ? this.feishu.attachmentColumns(types) : [],
+          attachSkipReason: isAttach && !attachKey ? this.feishu.attachmentSkipReason(types) : '',
+          // secondary 没有任何专属字段时不写这张表（避免插入空壳行）
+          skippedWhole: role === 'secondary' && !Object.keys(built.fields).length,
+          reason: role === 'secondary' && !Object.keys(built.fields).length
+            ? '按分表口径本表没有专属字段（台账字段不跨表写入），本次不写入' : '',
         });
       } catch (e: any) {
         plans.push({ tableId: tid, tableName: tableNameById[tid] || '', ok: false, error: e?.message || '读取子表字段失败' });
       }
     }
-    return { ok: true, date, storeName: storeLabel, plans };
+    return {
+      ok: true, date, storeName: storeLabel, plans,
+      imageAttachTable: attachTable, imageAttachTableName: tableNameById[attachTable] || '',
+      imageAttachMissing: !!attachTable && !plans.find((p) => p.tableId === attachTable)?.attachKey,
+    };
   }
 
   /** 确认保存：写本地 MySQL + 按预览方案写入全部目标表；同一日期覆盖而非叠加。 */
@@ -478,37 +509,48 @@ export class ReconcileController {
 
     const results: any[] = [];
     let syncError = '';
-    // 本次对账上传的手抄工单图：base64 dataURL，只在遇到「原始工单图」附件列时上传一次，
-    // 拿到的 file_token 数组复用到所有目标表，避免每张表重复上传同一批图。
+    // 本次对账上传的手抄工单图：base64 dataURL，只上传一次并只挂到「附件目标表」的
+    // 「原始工单图」列；对账 Skill 的分表口径里，预约表 / 周月汇总表不存图。
     const images = Array.isArray(body.images) ? body.images.slice(0, 9) : [];
     let imageTokens: { file_token: string }[] | null = null;
     let imageErrors: string[] = [];
     let imageUploaded = 0;
     const attachSkipReasons: string[] = [];
+    let imageAttachTable = '';
     try {
       const binding = await this.binding(storeId);
       const targetIds = await this.feishu.reconcileTargetTables(binding);
       const storeLabel = await this.storeName(storeId);
+      const ledgerId = await this.feishu.resolveLedgerTable(binding).catch(() => '');
+      imageAttachTable = this.feishu.imageAttachTable(binding, targetIds, ledgerId);
+      // 附件目标表未勾进写入目标表：一条明确原因，不再逐表报「缺附件列」
+      if (!imageAttachTable && images.length) {
+        attachSkipReasons.push('工单图未写入：附件目标表（默认「门店每日台账」）不在「对账写入目标表」里，请到「系统设置 → 门店表格绑定」勾选，或改「工单图写入表」。');
+      }
       for (const tid of targetIds) {
         let recordId = '';
         let action = '';
         let error = '';
+        let reason = '';
         let skipped: string[] = [];
         try {
-          // 与预览共用同一套字段生成（含按真实列类型归一化），避免预览说能写、真写却报转换错。
+          // 与预览共用同一套字段生成（含按真实列类型归一化 + 分表角色），避免预览说能写、真写却写乱。
+          const role = tid === ledgerId ? 'primary' : 'secondary';
           const built = await this.buildReconcileFields(binding, tid, body.fields || {}, body.date, storeLabel,
-            { revenue: body.revenue, result: body.result, text: body.text });
-          const { types } = built;
+            { revenue: body.revenue, result: body.result, text: body.text }, role);
           const fields: Record<string, any> = built.fields;
           skipped = built.skipped;
-          // 「原始工单图」附件列：飞书附件不能直接写文本，先上传素材换 file_token。
-          // 同一批图只上传一次（imageTokens 缓存），多张目标表共用同一组 token。
-          // 附件列不可写，必须在归一化之后单独挂上去。
-          const attachKey = built.attachKey;
-          // 找不到附件列时记录可操作原因，返回给前端提示，避免图片静默丢失
-          if (!attachKey && images.length) {
-            const reason = `【${tid}】${this.feishu.attachmentSkipReason(types)}`;
-            if (!attachSkipReasons.includes(reason)) attachSkipReasons.push(reason);
+          // secondary 没有专属字段：不写入，也不插入空壳行
+          if (role === 'secondary' && !Object.keys(fields).length) {
+            action = 'skipped';
+            reason = '按分表口径本表没有专属字段（台账字段不跨表写入），本次不写入';
+            results.push({ tableId: tid, ok: true, recordId: '', action, error: '', reason, skipped, imageUploaded });
+            continue;
+          }
+          // 附件只在这一张表检查/写入，其它表不再产生「该表没有附件列」的误报
+          const attachKey = tid === imageAttachTable ? built.attachKey : '';
+          if (tid === imageAttachTable && !attachKey && images.length) {
+            attachSkipReasons.push(`【${tid}】${this.feishu.attachmentSkipReason(built.types)}`);
           }
           if (attachKey && images.length) {
             if (imageTokens === null) {
@@ -520,20 +562,24 @@ export class ReconcileController {
             }
             if (imageTokens.length) fields[attachKey] = imageTokens;
           }
-          // 幂等核心：同一日期覆盖原行，不新增。先按日期列找已存在记录。
+          // 幂等核心：同一日期覆盖原行。primary 找不到才新增；
+          // secondary 只允许更新已有行，绝不新增（否则预约表会被插入一条带备注全文的空壳行）。
           const existId = await this.feishu.findRecordIdByDate(binding, tid, built.dateKey, ymd);
           if (existId) {
             await this.feishu.updateRecord(binding, tid, existId, fields);
             recordId = existId;
             action = 'updated';
-          } else {
+          } else if (role === 'primary') {
             recordId = await this.feishu.createRecord(binding, tid, fields);
             action = 'created';
+          } else {
+            action = 'skipped';
+            reason = `按分表口径有 ${Object.keys(fields).length} 个专属字段可写，但没找到对账日期对应的已有行；为防插入空壳行已跳过（可先在飞书里补好该行）`;
           }
         } catch (e: any) {
           error = e?.message || '写入失败';
         }
-        results.push({ tableId: tid, ok: !!recordId || action === 'updated', recordId, action, error, skipped, imageUploaded });
+        results.push({ tableId: tid, ok: !!recordId || action === 'updated' || action === 'skipped', recordId, action, error, reason, skipped, imageUploaded });
       }
       if (results.some((r) => !r.ok)) {
         syncError = results.filter((r) => !r.ok).map((r) => `${r.tableId}：${r.error}`).join('；');
@@ -565,11 +611,12 @@ export class ReconcileController {
     payload.imageUploaded = imageUploaded;
     payload.imageErrors = imageErrors;
     payload.attachSkipReasons = attachSkipReasons;
+    payload.imageAttachTable = imageAttachTable;
     await db.update(schema.bizRecords).set({ payload: JSON.stringify(payload) }).where(eq(schema.bizRecords.id, id));
     await this.audit.log('保存对账并同步飞书', 'reconcile', { userId: user.id, storeId, ip: req.ip }, syncError ? 'failed' : 'success', id);
     return {
       ok: true, id, results, feishuRecordId: results.find((r) => r.ok)?.recordId || '', syncError,
-      imageCount: images.length, imageUploaded, imageErrors, attachSkipReasons,
+      imageCount: images.length, imageUploaded, imageErrors, attachSkipReasons, imageAttachTable,
       rollup: rollupResult ? {
         ok: rollupResult.ok !== false, month: rollupResult.month || '', created: rollupResult.created || 0,
         updated: rollupResult.updated || 0, total: rollupResult.total || 0,
