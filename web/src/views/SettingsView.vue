@@ -277,6 +277,52 @@
         </div>
       </el-tab-pane>
 
+      <!-- Google Ads 投流 -->
+      <el-tab-pane label="Google Ads 投流" name="google">
+        <div class="panel">
+          <h3>Google Ads 广告数据对接</h3>
+          <p class="hint">配一次 OAuth 刷新令牌 + 开发者令牌，境外推广看板即可自动拉取 Google Ads 数据；令牌还没批下来时可先用看板里的「导入 CSV」。</p>
+          <el-form label-position="top" style="max-width:620px">
+            <el-form-item label="开发者令牌（Developer Token）">
+              <el-input v-model="googleForm.developerToken" type="password" show-password :placeholder="googleInfo?.developerTokenMasked ? ('已配置 ' + googleInfo.developerTokenMasked + '，留空保持') : 'Google Ads 后台 → 管理 → API 中心'" />
+            </el-form-item>
+            <div class="grid g2">
+              <el-form-item label="OAuth Client ID"><el-input v-model="googleForm.clientId" placeholder="xxx.apps.googleusercontent.com" /></el-form-item>
+              <el-form-item label="OAuth Client Secret"><el-input v-model="googleForm.clientSecret" type="password" show-password :placeholder="googleInfo?.clientSecretMasked ? ('已配置 ' + googleInfo.clientSecretMasked + '，留空保持') : 'Google Cloud 桌面应用客户端密钥'" /></el-form-item>
+            </div>
+            <el-form-item label="Refresh Token（刷新令牌，只显示一次，务必保存）">
+              <el-input v-model="googleForm.refreshToken" type="password" show-password :placeholder="googleInfo?.refreshTokenMasked ? ('已配置 ' + googleInfo.refreshTokenMasked + '，留空保持') : '1//0gxxxx…'" />
+            </el-form-item>
+            <div class="grid g2">
+              <el-form-item label="客户 ID（10 位数字，去横杠）"><el-input v-model="googleForm.customerId" placeholder="1234567890" /></el-form-item>
+              <el-form-item label="登录客户 ID / MCC（可选）"><el-input v-model="googleForm.loginCustomerId" placeholder="用经理账号访问子账号时填" /></el-form-item>
+            </div>
+            <el-form-item label="外币→人民币汇率">
+              <el-input-number v-model="googleForm.exchangeRate" :min="0.01" :step="0.01" :precision="4" style="width:100%" />
+              <div style="font-size:12px;color:#8a9487;line-height:1.6;margin-top:4px">系统自动读取广告账户结算币种：<b style="color:#d97706">人民币(CNY)账户按 1:1 直接统计，不换算</b>；只有美元等外币账户才用它换算成人民币。Google Ads 的花费是 <code>cost_micros</code>，系统会自动除以 1,000,000。</div>
+            </el-form-item>
+          </el-form>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <el-button type="primary" :loading="googleSaving" @click="saveGoogle">保存配置</el-button>
+            <el-button :loading="googleTesting" :disabled="!googleInfo?.configured" @click="testGoogle">测试连接</el-button>
+            <el-tag v-if="googleInfo?.configured" type="success" size="small">已配置</el-tag>
+            <el-tag v-else type="warning" size="small">未配置</el-tag>
+          </div>
+          <div v-if="googleTestResult" class="help-box">连接正常：{{ googleTestResult.name || 'Google Ads 账户' }} · 客户 ID {{ googleTestResult.customerId }} · 币种 {{ googleTestResult.currency }}（{{ googleTestResult.currency === 'CNY' ? '人民币结算，花费按 1:1 直接统计' : '外币结算，花费按上方汇率换算成人民币' }}） · API {{ googleTestResult.apiVersion }}</div>
+          <div class="help-box">
+            <b>怎么拿到这五项（约 15 分钟，只需一次）</b>
+            <ol>
+              <li>登录 <b>Google Ads 经理账号（MCC）</b> →「管理 / 工具 → API 中心」，申请并复制<b>开发者令牌</b>。刚申请是「待批准」状态：可立刻用于<b>测试账号</b>，读正式广告账号需等 Google 审批（也可能需要补「最低功能要求」）。</li>
+              <li>到 <code>console.cloud.google.com</code> 建项目 →「API 和服务 → OAuth 同意屏幕」，应用类型选外部、状态「测试」时把自己的 Google 邮箱加进<b>测试用户</b>。</li>
+              <li>「凭据 → 创建凭据 → OAuth 客户端 ID」→ 应用类型选<b>桌面应用</b>，复制 <b>Client ID / Client Secret</b>。</li>
+              <li>打开 <code>developers.google.com/oauthplayground</code> → 右上齿轮勾选「Use your own OAuth credentials」填入上一步的 ID/Secret → 左侧「Input your own scopes」填 <code>https://www.googleapis.com/auth/adwords</code> → 授权 API（用有 Google Ads 权限的账号登录）→ 第 2 步点「Exchange authorization code for tokens」，复制 <b>Refresh token</b>。</li>
+              <li>客户 ID 是 Google Ads 右上角那串 <code>123-456-7890</code> 去掉横杠；若上面用 MCC 授权、要读的是其下子账号，登录客户 ID 填 MCC 的 ID。</li>
+            </ol>
+            <p>五项凭证加密存在服务器，只回传掩码；系统每次同步自动用 Refresh Token 换临时 Access Token，不用手动续期。开发者令牌未获批期间，可在境外推广看板用「导入 CSV」把 Google Ads 后台导出的报表贴进来，数据口径完全一致。</p>
+          </div>
+        </div>
+      </el-tab-pane>
+
       <!-- 系统升级 -->
       <el-tab-pane label="系统升级" name="upgrade">
         <div class="panel narrow">
@@ -449,6 +495,9 @@ const dbInfo = ref<any>(null);
 const metaForm = reactive<any>({ accessToken: '', accountId: '', businessId: '', exchangeRate: 7.2, conversionAction: '', aov: 400 });
 const metaInfo = ref<any>(null);
 const metaSaving = ref(false); const metaTesting = ref(false); const metaTestResult = ref<any>(null);
+const googleForm = reactive<any>({ developerToken: '', clientId: '', clientSecret: '', refreshToken: '', customerId: '', loginCustomerId: '', exchangeRate: 7.2 });
+const googleInfo = ref<any>(null);
+const googleSaving = ref(false); const googleTesting = ref(false); const googleTestResult = ref<any>(null);
 const recoveryForm = reactive<any>({
   mail: { host: '', port: 587, user: '', pass: '', passMasked: '', from: '', fromName: '', secure: false, configured: false },
   sms: { accessKeyId: '', accessKeySecret: '', accessKeySecretMasked: '', signName: '', templateCode: '', regionId: 'cn-hangzhou', configured: false },
@@ -474,13 +523,15 @@ const subModules = [
 async function load() {
   loading.value = true;
   try {
-    const [c, b, s, br, d, m, rec] = await Promise.all([
+    const [c, b, s, br, d, m, rec, g] = await Promise.all([
       api.feishuCredentials(), api.bindings(), api.settingStores(), api.brand(), api.dbStatus(), api.metaConfig(), api.recoveryConfig(),
+      api.googleConfig().catch(() => null),
     ]);
     credentials.value = c; bindings.value = b; storeList.value = s;
     Object.assign(brandForm, br);
     dbInfo.value = d;
     metaInfo.value = m;
+    googleInfo.value = g;
     // 凭证留空回传掩码；保留用户正在输入的密码框为空，提交时留空即沿用旧值
     Object.assign(recoveryForm.mail, rec?.mail || {});
     Object.assign(recoveryForm.sms, rec?.sms || {});
@@ -490,6 +541,10 @@ async function load() {
       accountId: m?.accountId || '', businessId: m?.businessId || '',
       exchangeRate: m?.exchangeRate || 7.2, conversionAction: m?.conversionAction || '',
       aov: m?.aov || 400,
+    });
+    if (g) Object.assign(googleForm, {
+      clientId: g.clientId || '', customerId: g.customerId || '',
+      loginCustomerId: g.loginCustomerId || '', exchangeRate: g.exchangeRate || 7.2,
     });
   } catch (e: any) { ElMessage.error(e.message || '加载失败'); }
   finally { loading.value = false; }
@@ -588,6 +643,26 @@ async function testMeta() {
     ElMessage.success('Meta 连接正常');
   } catch (e: any) { metaTestResult.value = null; ElMessage.error(e.message || '连接失败'); }
   finally { metaTesting.value = false; }
+}
+
+/* Google Ads 投流配置 */
+async function saveGoogle() {
+  googleSaving.value = true;
+  try {
+    googleInfo.value = await api.saveGoogleConfig({ ...googleForm });
+    googleForm.developerToken = ''; googleForm.clientSecret = ''; googleForm.refreshToken = '';
+    googleTestResult.value = null;
+    ElMessage.success('Google Ads 配置已保存');
+  } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
+  finally { googleSaving.value = false; }
+}
+async function testGoogle() {
+  googleTesting.value = true;
+  try {
+    googleTestResult.value = await api.googleTest();
+    ElMessage.success('Google Ads 连接正常');
+  } catch (e: any) { googleTestResult.value = null; ElMessage.error(e.message || '连接失败'); }
+  finally { googleTesting.value = false; }
 }
 
 /* 凭证 */

@@ -80,6 +80,12 @@ function demoResponse(path: string, method: string, body?: any): any {
     ];
     return { skills: demoSkills, canManageGlobal: true, defaultId: 'skl_demo_1' };
   }
+  if (path.startsWith('/google-ads')) {
+    if (path.endsWith('/config') && isGet) return { ok: true, configured: false, apiVersion: 'v26', customerId: '', loginCustomerId: '', exchangeRate: 7.2 };
+    if (path.endsWith('/campaigns')) return { ok: true, campaigns: [], message: '演示模式无 Google Ads 数据' };
+    if (path.endsWith('/sync')) return { ok: true, added: 0, updated: 0, rawRows: 0 };
+    return { ok: true };
+  }
   if (path.includes('/biz/')) return isGet ? [] : { ok: true, id: 'demo' };
   if (path.startsWith('/service-remote/push')) {
     const demoCfg = { webhookUrl: '', hasSecret: false, chatLink: '', maxItems: 5, linkField: '' };
@@ -330,6 +336,14 @@ export const api = {
   metaSync: (body: { since?: string; until?: string } = {}) => raw('/meta/sync', { method: 'POST', body: JSON.stringify(body) }),
   metaCampaigns: (body: { since?: string; until?: string } = {}) => raw('/meta/campaigns', { method: 'POST', body: JSON.stringify(body) }),
   metaImportCsv: (body: { csv: string; exchangeRate?: number }) => raw('/meta/import', { method: 'POST', body: JSON.stringify(body) }),
+  // Google Ads 投流：OAuth 刷新令牌 + 开发者令牌，GAQL 官方 API 同步 + CSV 兜底
+  googleConfig: () => raw('/google-ads/config'),
+  saveGoogleConfig: (body: any) => raw('/google-ads/config', { method: 'POST', body: JSON.stringify(body) }),
+  googleTest: () => raw('/google-ads/test', { method: 'POST', body: '{}' }),
+  googleProbe: () => raw('/google-ads/probe', { method: 'POST', body: '{}' }),
+  googleSync: (body: { since?: string; until?: string } = {}) => raw('/google-ads/sync', { method: 'POST', body: JSON.stringify(body) }),
+  googleCampaigns: (body: { since?: string; until?: string } = {}) => raw('/google-ads/campaigns', { method: 'POST', body: JSON.stringify(body) }),
+  googleImportCsv: (body: { csv: string; exchangeRate?: number }) => raw('/google-ads/import', { method: 'POST', body: JSON.stringify(body) }),
   // 每日对账：飞书「门店每日台账」+ Agent 核对
   // 门店表格子表：后台逐模块选择 + 业务按模块直读飞书
   storeTables: (storeId = 'all') => raw(`/settings/store-tables?storeId=${encodeURIComponent(storeId)}`),

@@ -16,6 +16,7 @@ import { AiConfigModule } from './modules/ai-config/ai-config.module';
 import { UpgradeModule } from './modules/upgrade/upgrade.module';
 import { ReconcileModule } from './modules/reconcile/reconcile.module';
 import { MetaModule } from './modules/meta/meta.module';
+import { GoogleAdsModule } from './modules/google-ads/google-ads.module';
 import { AiAssistantModule } from './modules/ai-assistant/ai-assistant.module';
 import { AgentSkillsModule } from './modules/agent-skills/agent-skills.module';
 import { AiMediaModule } from './modules/ai-media/ai-media.module';
@@ -31,7 +32,7 @@ import './db/index'; // 初始化数据库连接池（未安装时用占位配�
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
-    SetupModule, SettingsModule, AuthModule, StoresModule, UsersModule, HealthModule, AuditModule, BizModule, AiConfigModule, UpgradeModule, ReconcileModule, MetaModule, AiAssistantModule, AgentSkillsModule, AiMediaModule,
+    SetupModule, SettingsModule, AuthModule, StoresModule, UsersModule, HealthModule, AuditModule, BizModule, AiConfigModule, UpgradeModule, ReconcileModule, MetaModule, GoogleAdsModule, AiAssistantModule, AgentSkillsModule, AiMediaModule,
   ],
 })
 class AppModule {}

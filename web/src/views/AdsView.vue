@@ -2,10 +2,16 @@
   <div>
     <div class="page-head">
       <div><div class="page-title">境外推广看板</div><div class="page-desc">Meta 与 Google Ads 投流数据 · 选日期范围即时筛选下方看板，点同步则按该范围拉取</div></div>
-      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><el-radio-group v-model="platform"><el-radio-button value="meta">Meta</el-radio-button><el-radio-button value="google">Google Ads</el-radio-button></el-radio-group><template v-if="platform==='meta'">
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><el-radio-group v-model="platform"><el-radio-button value="meta">Meta</el-radio-button><el-radio-button value="google">Google Ads</el-radio-button></el-radio-group>
         <el-date-picker v-model="syncRange" type="daterange" value-format="YYYY-MM-DD" range-separator="至" start-placeholder="开始日期" end-placeholder="结束日期" size="default" style="width:250px" />
         <el-button size="small" text @click="resetRange">看全部</el-button>
-        <el-button :loading="syncing" @click="openSync">从 Meta 同步</el-button><el-button :loading="campaignLoading" @click="loadCampaigns">广告系列</el-button><el-button @click="csvDialog=true">导入 CSV</el-button><el-button :loading="probeLoading" @click="probeMeta">诊断 Meta</el-button></template><el-button @click="entryDialog=true">+ 录入数据</el-button><el-button type="primary" @click="runAi"><el-icon><Sparkles /></el-icon>AI 分析</el-button></div>
+        <template v-if="platform==='meta'">
+          <el-button :loading="syncing" @click="openSync">从 Meta 同步</el-button><el-button :loading="campaignLoading" @click="loadCampaigns">广告系列</el-button><el-button @click="csvDialog=true">导入 CSV</el-button><el-button :loading="probeLoading" @click="probeMeta">诊断 Meta</el-button>
+        </template>
+        <template v-else>
+          <el-button :loading="syncing" @click="openSync">从 Google 同步</el-button><el-button :loading="campaignLoading" @click="loadCampaigns">广告系列</el-button><el-button @click="csvDialog=true">导入 CSV</el-button><el-button :loading="probeLoading" @click="probeMeta">诊断 Google</el-button>
+        </template>
+        <el-button @click="entryDialog=true">+ 录入数据</el-button><el-button type="primary" @click="runAi"><el-icon><Sparkles /></el-icon>AI 分析</el-button></div>
     </div>
     <div class="grid g5">
       <div v-for="k in kpis" :key="k.lb" class="card kpi"><div class="top"><span class="lb">{{ k.lb }}</span><span class="ic">{{ k.ic }}</span></div><div class="val num">{{ k.v }}</div><div class="ft"><span class="chip flat">{{ k.ft }}</span></div></div>
@@ -56,20 +62,34 @@
       <div v-if="(treeTab==='adset' && !adsets.length) || (treeTab==='ad' && !ads.length)" style="padding:24px;text-align:center;color:var(--ink2)">该层级暂无在投数据，点「刷新系列数据」重新拉取。</div>
     </div></div>
 
+    <!-- Google Ads 广告系列（实时拉取，只显示在跑的） -->
+    <div class="card" style="margin-top:16px" v-if="platform==='google'"><div class="card-h">
+      <h3>在投广告系列 <span class="page-desc">Google Ads 实时拉取 · 仅显示 ENABLED 系列 · 按花费排序</span></h3>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <span v-if="googleCampaignMeta" class="page-desc">{{googleCampaignMeta.since}} ~ {{googleCampaignMeta.until}} · {{googleCampaignMeta.accountCurrency}} · {{googleCampaigns.length}} 个在投系列</span>
+        <el-button size="small" :loading="campaignLoading" @click="loadCampaigns">刷新系列数据</el-button>
+      </div>
+    </div><div class="card-b" style="padding:0">
+      <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['广告系列','花费','曝光','点击','成效','单次成效CPA','千次曝光CPM']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
+        <tr v-for="c in googleCampaigns" :key="c.campaignId || c.name"><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600;max-width:300px">{{c.name || ('系列 '+c.campaignId)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">¥{{c.spend}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{fmt(c.imp)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{fmt(c.clicks)}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{c.conv}}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2);font-weight:600">{{ c.cpa > 0 ? '¥'+c.cpa : '—' }}</td><td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{ c.cpm > 0 ? '¥'+c.cpm : '—' }}</td></tr>
+      </tbody></table>
+      <div v-if="!googleCampaigns.length" style="padding:24px;text-align:center;color:var(--ink2)">{{ googleCampaignMsg || '暂无在投广告系列，点「广告系列」按钮从 Google Ads 拉取。' }}</div>
+    </div></div>
+
     <div class="mini-note">
       <b>日期范围</b>：选择后下方 KPI/图表/明细即时筛选只显示该区间数据，点「看全部」恢复全部；点「从 Meta 同步」则按该范围拉取数据。<br>
-      Meta 数据来自官方 Graph API 同步（人民币账户按 1:1 统计，外币按汇率换算）。<b>成效（Results）直接取 Meta 官方 objective_results 字段</b>，与 Ads Manager 的「成效」列一致；当接口未返回该字段时，才回退到「系统设置 → Meta 投流 → 转化事件」指定的事件或内置白名单（购买/线索/私信咨询/注册），绝不把点击、播放等互动噪音算进来。<b>单次成效金额（CPA）= 花费 ÷ 成效</b>，花费越低/成效越高则 CPA 越优；<b>千次曝光 CPM = 花费 ÷ 曝光 × 1000</b>。无成效时 CPA 显示「—」、无曝光时 CPM 显示「—」，不显示为 ¥0。<b>ROAS 口径：{{ roasBasis }}</b>——在「AI 客服接待 → 成交记录」录入真实成交后，ROAS 自动改为「当日成交额 ÷ 当日花费」；未录入成交的日期用「成效 × 客单价 ¥{{aov}}」估算（客单价可在「系统设置 → Meta 投流 → 客单价」修改）。「广告系列」按 Meta 当前日期范围实时拉取当前在跑（ACTIVE）的系列、广告组、广告，已关闭的不显示，不在本地留副本；每个系列显示其在投广告组数/广告数，下方明细可切换查看广告组、广告的花费/曝光/点击/成效/CPA/CPM。Google Ads 暂为手动录入。AI 分析需先在「AI 模型与密钥」配置 Key。
+      Meta 数据来自官方 Graph API 同步（人民币账户按 1:1 统计，外币按汇率换算）。<b>成效（Results）直接取 Meta 官方 objective_results 字段</b>，与 Ads Manager 的「成效」列一致；当接口未返回该字段时，才回退到「系统设置 → Meta 投流 → 转化事件」指定的事件或内置白名单（购买/线索/私信咨询/注册），绝不把点击、播放等互动噪音算进来。<b>单次成效金额（CPA）= 花费 ÷ 成效</b>，花费越低/成效越高则 CPA 越优；<b>千次曝光 CPM = 花费 ÷ 曝光 × 1000</b>。无成效时 CPA 显示「—」、无曝光时 CPM 显示「—」，不显示为 ¥0。<b>ROAS 口径：{{ roasBasis }}</b>——在「AI 客服接待 → 成交记录」录入真实成交后，ROAS 自动改为「当日成交额 ÷ 当日花费」；未录入成交的日期用「成效 × 客单价 ¥{{aov}}」估算（客单价可在「系统设置 → Meta 投流 → 客单价」修改）。「广告系列」按 Meta 当前日期范围实时拉取当前在跑（ACTIVE）的系列、广告组、广告，已关闭的不显示，不在本地留副本；每个系列显示其在投广告组数/广告数，下方明细可切换查看广告组、广告的花费/曝光/点击/成效/CPA/CPM。Google Ads 走官方 API（OAuth 刷新令牌 + 开发者令牌）：系统把 <code>cost_micros</code> 除以 1,000,000 得到账户币种花费，CNY 账户 1:1、外币按「系统设置 → Google Ads 投流」的汇率换算；成效取 <code>metrics.conversions</code>（转化次数），CPA = 花费 ÷ 成效，口径与 Meta 一致。开发者令牌未获批期间可用「导入 CSV」贴 Google Ads 后台导出的报表。两平台按日期各写各的行，互不覆盖。AI 分析需先在「AI 模型与密钥」配置 Key。
     </div>
 
-    <el-dialog v-model="csvDialog" title="导入 Meta 广告 CSV" width="560px">
-      <div class="mini-note" style="margin-bottom:10px">在 Ads Manager 导出报表（CSV），或直接从 Excel 复制表格内容粘贴进来。系统按日期聚合，重复日期会覆盖。</div>
+    <el-dialog v-model="csvDialog" :title="platform==='meta' ? '导入 Meta 广告 CSV' : '导入 Google Ads 报表 CSV'" width="560px">
+      <div class="mini-note" style="margin-bottom:10px">{{ platform==='meta' ? '在 Ads Manager 导出报表（CSV）' : '在 Google Ads 后台导出报表（CSV，含 Day/Date 与 Cost 列）' }}，或直接从 Excel 复制表格内容粘贴进来。系统按日期聚合，重复日期会覆盖，只写入当前平台。</div>
       <el-upload accept=".csv,.txt,text/csv" :show-file-list="false" :before-upload="onCsvFile"><el-button size="small">选择 CSV 文件</el-button></el-upload>
       <el-input v-model="csvText" type="textarea" :rows="10" placeholder="粘贴 CSV 内容，第一行为表头（需含日期与花费列）" style="margin-top:10px" />
       <template #footer><el-button @click="csvDialog=false">取消</el-button><el-button type="primary" :loading="csvImporting" :disabled="!csvText.trim()" @click="importCsv">导入</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="probeDialog" title="Meta 连接诊断" width="760px">
-      <div class="mini-note" style="margin-bottom:10px">直接请求 Meta Graph API 的原始响应，用于排查「测试连接正常但看板无数据」。Token 已打码。</div>
+    <el-dialog v-model="probeDialog" :title="platform==='meta' ? 'Meta 连接诊断' : 'Google Ads 连接诊断'" width="760px">
+      <div class="mini-note" style="margin-bottom:10px">{{ platform==='meta' ? '直接请求 Meta Graph API 的原始响应，Token 已打码。' : '逐步透传 Google Ads GAQL 查询的原始响应与错误，凭证只存服务器不下发。' }}用于排查「测试连接正常但看板无数据」。</div>
       <div v-if="probeLoading" style="padding:24px;text-align:center;color:var(--ink2)">正在诊断，可能需要 10～30 秒…</div>
       <template v-else-if="probeResult">
         <div class="help-box" style="margin-bottom:10px">接口版本 {{ probeResult.version }} · 账户 {{ probeResult.accountId }} · 查询区间 {{ probeResult.since }} ~ {{ probeResult.until }}</div>
@@ -156,6 +176,8 @@ const campaigns = ref<any[]>([]); const campaignMeta = ref<any>(null);
 const adsets = ref<any[]>([]); const ads = ref<any[]>([]);
 const treeTab = ref<'adset' | 'ad'>('adset');
 const campaignLoading = ref(false); const campaignMsg = ref('');
+// Google Ads 广告系列（与 Meta 系列分开存放，避免切平台时互相串数据）
+const googleCampaigns = ref<any[]>([]); const googleCampaignMeta = ref<any>(null); const googleCampaignMsg = ref('');
 const entry = ref<any>({ date: new Date().toISOString().slice(0, 10), spend: 0, imp: 0, clicks: 0, conv: 0, countries: '' });
 const trendEl = ref<HTMLElement | null>(null); const funnelEl = ref<HTMLElement | null>(null);
 
@@ -280,15 +302,16 @@ function resetRange() {
   ElMessage.info('已显示全部日期数据');
 }
 async function openSync() {
-  // 范围为空时同步回退到默认近 30 天（后端默认），并在同步后恢复可筛选范围
+  // 两个平台共用同一个日期范围；范围为空时回退到默认近 30 天，并在同步后恢复可筛选范围
+  const run = platform.value === 'google' ? syncGoogle : syncMeta;
   if (!syncRange.value || syncRange.value.length !== 2) {
     const since = new Date(Date.now() - 29 * 86400000).toISOString().slice(0, 10);
     const until = new Date().toISOString().slice(0, 10);
-    await syncMeta(since, until);
+    await run(since, until);
     syncRange.value = [since, until];
     return;
   }
-  await syncMeta(syncRange.value[0], syncRange.value[1]);
+  await run(syncRange.value[0], syncRange.value[1]);
 }
 async function syncMeta(since?: string, until?: string) {
   syncing.value = true;
@@ -303,9 +326,24 @@ async function syncMeta(since?: string, until?: string) {
     ElMessage.error({ message: String(e?.message || '同步失败'), duration: 8000, showClose: true });
   } finally { syncing.value = false; }
 }
-/** 从 Meta 实时拉取全部广告系列，按当前日期范围（不选则近30天） */
+/** Google Ads 官方 API 同步：按当前日期范围按天写入 platform='google'，不覆盖 Meta 行 */
+async function syncGoogle(since?: string, until?: string) {
+  syncing.value = true;
+  try {
+    const res = await api.googleSync(since && until ? { since, until } : {});
+    const cur = res.accountCurrency ? ` · 账户币种 ${res.accountCurrency}${res.needConvert ? `（按汇率 ${res.rate} 换算）` : '（人民币 1:1，无需换算）'}` : '';
+    const basis = res.convEvents?.length ? ` · 成效口径：${res.convEvents.join('、')}` : '';
+    ElMessage.success({ message: res.message || `已同步 ${res.added + res.updated} 天数据（新增 ${res.added}，更新 ${res.updated}）${cur}${basis}`, duration: 8000 });
+    await load();
+  } catch (e: any) {
+    ElMessage.error({ message: String(e?.message || '同步失败'), duration: 8000, showClose: true });
+  } finally { syncing.value = false; }
+}
+
+/** 从当前平台实时拉取广告系列，按当前日期范围（不选则近30天） */
 async function loadCampaigns() {
   campaignLoading.value = true; campaignMsg.value = '';
+  if (platform.value === 'google') return loadGoogleCampaigns();
   try {
     const body = syncRange.value?.length === 2 ? { since: syncRange.value[0], until: syncRange.value[1] } : {};
     const res = await api.metaCampaigns(body);
@@ -325,10 +363,29 @@ async function loadCampaigns() {
     ElMessage.error({ message: campaignMsg.value, duration: 8000, showClose: true });
   } finally { campaignLoading.value = false; }
 }
+/** Google Ads 系列：单独存放，切平台不会把 Meta 的系列/广告组数据带过去 */
+async function loadGoogleCampaigns() {
+  try {
+    const body = syncRange.value?.length === 2 ? { since: syncRange.value[0], until: syncRange.value[1] } : {};
+    const res = await api.googleCampaigns(body);
+    googleCampaigns.value = res.campaigns || [];
+    googleCampaignMeta.value = res;
+    googleCampaignMsg.value = res.message || '';
+    if (googleCampaigns.value.length) {
+      const cur = res.accountCurrency === 'CNY' ? '人民币1:1' : `汇率${res.rate}`;
+      ElMessage.success({ message: `已拉取 ${googleCampaigns.value.length} 个在投系列（${res.since}~${res.until}，${cur}）`, duration: 6000 });
+    } else {
+      ElMessage.warning({ message: googleCampaignMsg.value || 'Google Ads 未返回广告系列数据', duration: 8000 });
+    }
+  } catch (e: any) {
+    googleCampaignMsg.value = String(e?.message || '拉取失败');
+    ElMessage.error({ message: googleCampaignMsg.value, duration: 8000, showClose: true });
+  } finally { campaignLoading.value = false; }
+}
 async function probeMeta() {
   probeDialog.value = true; probeLoading.value = true; probeResult.value = null;
   try {
-    probeResult.value = await api.metaProbe();
+    probeResult.value = platform.value === 'google' ? await api.googleProbe() : await api.metaProbe();
   } catch (e: any) {
     ElMessage.error({ message: String(e?.message || '诊断失败'), duration: 8000, showClose: true });
     probeDialog.value = false;
@@ -341,7 +398,7 @@ async function onCsvFile(file: File) {
 async function importCsv() {
   csvImporting.value = true;
   try {
-    const res = await api.metaImportCsv({ csv: csvText.value });
+    const res = platform.value === 'google' ? await api.googleImportCsv({ csv: csvText.value }) : await api.metaImportCsv({ csv: csvText.value });
     const cur = res.accountCurrency === 'CNY' ? ' · 人民币账户，按 1:1 直接统计' : ` · 按汇率 ${res.rate} 换算`;
     ElMessage.success(`已导入 ${res.added + res.updated} 天数据${cur}`);
     csvDialog.value = false; csvText.value = '';

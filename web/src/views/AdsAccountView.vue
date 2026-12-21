@@ -8,7 +8,7 @@
       </div></div>
     </div>
     <div v-if="!accounts.length" style="padding:32px;text-align:center;color:var(--ink2)">暂无账户，点「绑定账户」登记 Meta / Google Ads 账户。</div>
-    <div class="mini-note">账户信息保存在本机；真实拉取投流数据需完成官方 OAuth 授权（在「系统设置 → 飞书授权」之外的投流凭证接入，后续开放）。Token 加密存储。</div>
+    <div class="mini-note">账户信息保存在本机；真实拉取投流数据需在「系统设置 → Meta 投流 / Google Ads 投流」配置官方凭证（凭证加密存储在服务器）。配置完成后这里的状态即变为已授权，到「境外推广看板」点对应平台的同步按钮即可拉取数据。</div>
 
     <el-dialog v-model="dialog" title="绑定投流账户" width="480px"><el-form label-position="top">
       <el-form-item label="平台"><el-select v-model="form.platform" style="width:100%"><el-option label="Meta" value="Meta"/><el-option label="Google Ads" value="Google Ads"/></el-select></el-form-item>
@@ -45,7 +45,7 @@ async function checkCap(platform: string): Promise<boolean> {
     const cap = await api.capabilities();
     const key = platform === 'Google Ads' ? 'googleAds' : 'metaAds';
     if (!cap.capabilities?.[key]?.enabled) {
-      ElMessage.warning(`${platform} 尚未完成官方 OAuth 授权，账户已登记；真实数据拉取将在凭证接入后自动启用`);
+      ElMessage.warning(`${platform} 尚未配置官方凭证，账户已登记；请到「系统设置 → ${platform === 'Google Ads' ? 'Google Ads 投流' : 'Meta 投流'}」填写后即可拉取数据`);
       return false;
     }
     return true;
