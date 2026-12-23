@@ -202,7 +202,14 @@ async function raw(path: string, options: RequestInit = {}, retry = true): Promi
     }
     throw new Error(`[当前前端版本 ${APP_VERSION}] 网络连接中断（浏览器提示：${detail || 'Load failed'}）。${diagnosis} 已保存的数据不受影响，可重试`);
   }
-  if (res.status === 401 && retry && !path.includes('/auth/')) {
+  // 只排除 /auth/refresh 本身（否则 401 会递归刷新）。
+  // 旧写法排除所有 /auth/ 路径，把 /auth/change-password 一起误伤了：
+  // access token 只有 15 分钟，管理员在后台停留一会儿再点「修改密码」，
+  // 请求直接 401「登录已过期」且不会自动续期重试，看起来就是「修改密码不起作用」，
+  // 而其它页面因为会自动 refresh 都正常。/auth/me、/auth/logout 同理受益。
+  // login 也排除：账号密码错误本就是 401，不该触发一次无意义的刷新（还会轮转旧会话）。
+  const skipRefresh = path.includes('/auth/refresh') || path.includes('/auth/login');
+  if (res.status === 401 && retry && !skipRefresh) {
     const token = await refreshAccess();
     if (token) return raw(path, options, false);
     setAccessToken(null);

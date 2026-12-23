@@ -138,6 +138,20 @@ if os.path.isdir(dst):
         except OSError:
             pass
 PY
+# SW 壳版本随每次升级变化：只改发布产物，不动源码。
+# 旧版 sw.js 内容常年不变（VERSION='v3'），浏览器即使 reg.update() 也拿不到"新的" SW，
+# 旧 SW 继续按缓存优先返回旧 assets；而本脚本刚把服务器上旧哈希文件删掉，
+# 于是表现为「一键升级后新标签页不出现、懒加载页面 404 打不开」。
+# 注入 commit 后：sw.js 每次升级必然变化 → 浏览器装新 SW → activate 清掉旧缓存
+# → controllerchange 触发 index.html 里的自动 reload → 拿到新 HTML/新 JS，无需用户手动清缓存。
+SW_VER="v${COMMIT}"
+if [ -f "$WEB_ROOT/sw.js" ]; then
+  if sed -i "s/const VERSION = '[^']*';/const VERSION = '${SW_VER}';/" "$WEB_ROOT/sw.js"; then
+    log "Service Worker 壳版本已注入：${SW_VER}"
+  else
+    log "警告：Service Worker 壳版本注入失败，升级后可能需要手动强刷一次"
+  fi
+fi
 chown -R "$RUN_USER":"$RUN_USER" "$WEB_ROOT" 2>/dev/null || true
 
 # 5. 重启后端（最后一步，重启会让本次 HTTP 连接断开，前端靠轮询感知完成）
