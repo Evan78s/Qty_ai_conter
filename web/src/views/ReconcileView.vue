@@ -707,21 +707,23 @@ async function sendAgent() {
     // 不把这句当对账数据送进模型。handled=false 说明其实是普通对账内容，继续正常流程。
     if (looksLikeSkillCommand(text) && !images.length) {
       let cmd: any = null;
+      let cmdErr = '';
       try { cmd = await api.agentSkillCommand({ text, scene: 'reconcile' }); }
-      catch (e: any) { ElMessage.warning(e?.message || 'Skill 指令处理失败，已按普通对账继续'); }
-      if (cmd?.handled) {
-        const okMsg = `🛠 ${cmd.message}`;
-        messages.value.push({ role: 'assistant', content: okMsg });
-        pendingImages.value = [];
-        if (convId) {
-          await api.aiMessagesAppend(convId, [
-            { role: 'user', content: userText },
-            { role: 'assistant', content: okMsg },
-          ]).catch(() => {});
-          await loadConversations();
-        }
-        return;
+      catch (e: any) { cmdErr = e?.message || 'Skill 指令处理失败'; }
+      // 未成功落库时不能静默降级成普通对账对话：那样 AI 只会靠本轮会话上下文「照着新规则答」，
+      // 后台 Skill 提示词并没有更新，用户从后台复制出来的仍是旧版（换会话/刷新后规则还会丢）。
+      const okMsg = cmd?.handled ? `🛠 ${cmd.message}` : '';
+      const reply = okMsg || `⚠️ 这条指令没有写入 Skill 提示词（${cmdErr || String(cmd?.reason || '未被识别为有效的规则更新')}）。为避免「AI 说更新了、后台其实没变」，本次不按对账内容继续。请换一种更明确的说法，例如「把……规则追加到对账 skill 里」；若这其实是一段对账数据，请带上日期和金额再发一次。`;
+      messages.value.push({ role: 'assistant', content: reply });
+      pendingImages.value = [];
+      if (convId) {
+        await api.aiMessagesAppend(convId, [
+          { role: 'user', content: userText },
+          { role: 'assistant', content: reply },
+        ]).catch(() => {});
+        await loadConversations();
       }
+      return;
     }
     const data = await api.reconcileAgent({
       storeId: app.currentStore,

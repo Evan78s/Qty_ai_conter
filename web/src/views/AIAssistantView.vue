@@ -390,13 +390,12 @@ async function send() {
   let reply: Msg | null = null;
   // 对话式 Skill 指令：用户说「装一个…Skill」「把 X Skill 里的 A 改成 B」时，助手直接改自己的 Skill。
   if (looksLikeSkillCommand(userText) && !images.length) {
-    try {
-      const cmd: any = await api.agentSkillCommand({ text: userText, scene: 'assistant' });
-      if (cmd?.handled) reply = { role: 'assistant', content: `🛠 ${cmd.message}`, skill: cmd?.skill?.name || '' };
-    } catch (e: any) {
-      // 已是明确管理意图，报错就让用户看到（权限不足 / 找不到目标 / 片段没匹配上），再退回普通对话
-      ElMessage.warning(e?.message || 'Skill 指令处理失败，已按普通对话回复');
-    }
+    let cmd: any = null;
+    let cmdErr = '';
+    try { cmd = await api.agentSkillCommand({ text: userText, scene: 'assistant' }); }
+    catch (e: any) { cmdErr = e?.message || 'Skill 指令处理失败'; }
+    if (cmd?.handled) reply = { role: 'assistant', content: `🛠 ${cmd.message}`, skill: cmd?.skill?.name || '' };
+    else reply = { role: 'error', content: `⚠️ 这条指令没有写入 Skill 提示词（${cmdErr || String(cmd?.reason || '未被识别为有效的规则更新')}）：AI 只会在本轮会话里照做，后台「AI 模型与密钥 → Agent Skill 提示词」不会变。请换更明确的说法，例如「把……规则追加到助手 skill 里」。` };
   }
   if (!reply) {
     try {

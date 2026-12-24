@@ -37,7 +37,8 @@
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>Agent Skill 提示词</h3><span class="page-desc">无需安装插件 · 在这里配置全公司统一使用的 Skill（对账 Agent 仅负责对账核对）</span></div><div class="card-b">
       <el-select v-model="skillScene" style="width:220px;margin-bottom:10px"><el-option v-for="s in scenes" :key="s.code" :label="s.name" :value="s.code" /></el-select>
       <el-input v-model="skillPrompt" type="textarea" :rows="8" placeholder="留空则使用系统内置默认提示词" :disabled="!canEditGlobal" />
-      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><el-button size="small" type="primary" :disabled="!canEditGlobal" @click="saveSkill">保存提示词</el-button><el-button size="small" :disabled="!canEditGlobal" @click="applyDefaultSkill">套用默认 Skill 模板</el-button><span class="mini-note" style="margin:0;align-self:center">点「套用默认 Skill 模板」会自动填入「仅对账核对」提示词，再点保存即可生效；留空则运行内置默认。</span></div>
+      <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><el-button size="small" type="primary" :disabled="!canEditGlobal" @click="saveSkill">保存提示词</el-button><el-button size="small" :disabled="!canEditGlobal" @click="applyDefaultSkill">套用默认 Skill 模板</el-button><el-button size="small" @click="refreshSkillPrompt">刷新提示词</el-button><el-button size="small" @click="copySkillPrompt">复制当前生效提示词</el-button><span class="mini-note" style="margin:0;align-self:center">当前 {{ skillChars }} 字 · 这份就是 AI 实际使用的提示词（留空则运行内置默认）</span></div>
+      <div class="mini-note" style="margin-top:8px">在「对账 AI」里说「把…规则更新到 skill 里」时，规则会直接追加进这份提示词；本页打开时读取的就是库里最新版，若页面一直开着，点「刷新提示词」即可同步。「复制当前生效提示词」总是复制库里实际生效的那份（留空时复制内置默认），不会复制到页面上的旧文本。保存前如发现库里已被对话更新过，会先提示确认，避免旧文本把新规则覆盖掉。</div>
       <div v-if="skillScene === 'reconcile' && skillIsOldDual" class="mini-note" style="margin-top:8px;color:#b45309">检测到旧版「对账 + AI 助理」双能力模板：对账 Agent 现在只负责对账。请点上方「套用默认 Skill 模板」再「保存提示词」更新一次。</div>
     </div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>个人自带密钥</h3><span class="tag y">优先级高于全局</span></div><div class="card-b"><el-form label-position="top"><el-form-item label="我的 API Key（留空保存=清空，改用全局）"><el-input v-model="personal.apiKey" type="password" :placeholder="personal.hasKey ? ('已配置 '+personal.apiKeyMasked+'，留空并保存即清空') : 'sk-...'" show-password /></el-form-item></el-form><div style="display:flex;gap:8px;flex-wrap:wrap"><el-button size="small" @click="savePersonal">保存个人 Key</el-button><el-button size="small" type="danger" plain :disabled="!personal.hasKey" @click="clearPersonal">清空个人 Key（改用全局）</el-button><el-button size="small" :loading="testingPersonal" @click="test('personal')">测试连接</el-button></div><div class="mini-note">密钥优先级：个人自带 Key &gt; 全局默认 Key，<b>AI 助手、对账 Agent、通用对话框三处都生效</b>（接口地址和模型名仍跟随公司全局，个人只提供密钥）。每位成员都可保存自己的 Key，不影响他人。<b>如果全局换了 Key 仍报 401，多半是这里留着旧 Key 顶住了全局</b>——点「清空个人 Key」即可让全局生效。</div></div></div>
@@ -45,7 +46,7 @@
 </template>
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { api } from '../api';
 
 const providers = [
@@ -87,9 +88,76 @@ const skillPrompt = computed({
 });
 // 旧版「对账 + AI 助理」双能力模板仍保存在库里时，提示管理员重新套用默认模板
 const skillIsOldDual = computed(() => /能力二：AI 运营助理|同时兼任运营 AI 助理/.test(skillPrompt.value || ''));
+const skillChars = computed(() => (skillPrompt.value || '').length);
+
+/** 只刷新提示词，不动页面上正在编辑的 Key / 模型等输入框。 */
+async function refreshSkillPrompt() {
+  try {
+    const data = await api.aiConfig();
+    const remote = (data.scenes || []).find((s: any) => s.code === skillScene.value)?.systemPrompt || '';
+    const local = skillPrompt.value || '';
+    const s = scenes.value.find((x) => x.code === skillScene.value);
+    if (s) s.systemPrompt = remote;
+    ElMessage.success(remote === local ? `已是最新版（${remote.length} 字）` : `已载入最新版：${remote.length} 字（原 ${local.length} 字）`);
+  } catch (e: any) { ElMessage.error(e.message || '刷新失败'); }
+}
+
+/** 复制 AI 实际使用的那份提示词：库里有就用库里的，留空则复制内置默认模板。 */
+async function copySkillPrompt() {
+  try {
+    const data = await api.aiConfig();
+    let text = (data.scenes || []).find((s: any) => s.code === skillScene.value)?.systemPrompt || '';
+    let from = '后台已保存';
+    if (!text) {
+      const def = await api.defaultSkill(skillScene.value);
+      text = def?.systemPrompt || '';
+      from = '内置默认（后台留空）';
+    }
+    if (!text) return ElMessage.warning('该场景暂无提示词可复制');
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch { /* 非安全上下文时降级 */ }
+    if (!ok) {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      ok = document.execCommand('copy'); document.body.removeChild(ta);
+    }
+    ElMessage[ok ? 'success' : 'warning'](ok
+      ? `已复制当前生效提示词（${text.length} 字，来源：${from}）`
+      : `自动复制被浏览器拦截，请点「刷新提示词」后手动全选文本框复制（${text.length} 字）`);
+  } catch (e: any) { ElMessage.error(e.message || '复制失败，请先点「刷新提示词」再手动复制'); }
+}
+
+/**
+ * 保存前比对：对账对话里追加的规则会直接改库里的 systemPrompt，
+ * 而本页可能一直开着、文本框还是旧内容。不确认就保存会把新规则覆盖掉。
+ * 返回 false 表示已载入最新版并取消本次保存。
+ */
+async function ensurePromptFresh(): Promise<boolean> {
+  try {
+    const data = await api.aiConfig();
+    const remote = (data.scenes || []).find((s: any) => s.code === skillScene.value)?.systemPrompt || '';
+    const local = skillPrompt.value || '';
+    if (remote === local) return true;
+    try {
+      await ElMessageBox.confirm(
+        `库里的提示词已与当前文本框不同（库里 ${remote.length} 字 / 框里 ${local.length} 字），通常是在对账 AI 对话里追加过规则。直接保存会用框里的旧内容覆盖掉新规则。`,
+        '提示词已在别处更新',
+        { confirmButtonText: '载入最新版（不保存）', cancelButtonText: '仍用框里的内容覆盖', type: 'warning', distinguishCancelAndClose: true },
+      );
+      const s = scenes.value.find((x) => x.code === skillScene.value);
+      if (s) s.systemPrompt = remote;
+      return false;
+    } catch (e: any) {
+      return e !== 'close'; // 点「仍用框里的内容覆盖」→ 继续保存；直接关弹窗 → 取消保存
+    }
+  } catch { return true; } // 拉不到最新配置时不阻塞保存
+}
+
 async function saveSkill() {
   const s = scenes.value.find((x) => x.code === skillScene.value);
   if (!s) return;
+  if (!await ensurePromptFresh()) return;
   try { await api.updateAiScene(s.code, { systemPrompt: s.systemPrompt || '' }); ElMessage.success(`${s.name} 提示词已保存`); }
   catch (e: any) { ElMessage.error(e.message || '保存失败'); }
 }
@@ -99,6 +167,15 @@ async function applyDefaultSkill() {
   try {
     const data = await api.defaultSkill(skillScene.value);
     if (!data?.systemPrompt) { ElMessage.warning('该场景暂无 Skill 模板，请手动填写提示词'); return; }
+    const cur = skillPrompt.value || '';
+    if (cur && cur.length > (data.systemPrompt.length || 1) * 1.5) {
+      try {
+        await ElMessageBox.confirm(
+          `当前提示词 ${cur.length} 字，默认模板只有 ${data.systemPrompt.length} 字。套用并保存会丢掉现有全部规则（含对账对话里追加过的规则），确定继续吗？`,
+          '会用短模板覆盖长提示词', { type: 'warning' },
+        );
+      } catch { return; }
+    }
     skillPrompt.value = data.systemPrompt;
     ElMessage.success('已填入默认模板，确认内容后点「保存提示词」生效');
   } catch (e: any) { ElMessage.error(e.message || '加载默认模板失败'); }
@@ -200,8 +277,18 @@ async function clearPersonal() {
   } catch (e: any) { ElMessage.error(e.message || '清空失败'); }
 }
 async function saveScene(s: any) {
-  try { await api.updateAiScene(s.code, { model: s.model, temperature: s.temperature, enabled: s.enabled, systemPrompt: s.systemPrompt || '' }); ElMessage.success(`${s.name} 已保存`); }
-  catch (e: any) { ElMessage.error(e.message || '保存失败'); }
+  // 只提交模型/温度/状态，不回传 systemPrompt：否则改一次模型绑定就会把页面上的旧提示词写回库，
+  // 把对账对话里追加的规则冲掉（后端 body.systemPrompt 缺省时保持库里原值）。
+  try {
+    await api.updateAiScene(s.code, { model: s.model, temperature: s.temperature, enabled: s.enabled });
+    ElMessage.success(`${s.name} 已保存`);
+    try {
+      const data = await api.aiConfig();
+      const remote = (data.scenes || []).find((x: any) => x.code === skillScene.value)?.systemPrompt || '';
+      const cur = scenes.value.find((x) => x.code === skillScene.value);
+      if (cur) cur.systemPrompt = remote;
+    } catch { /* 同步失败不影响本次保存 */ }
+  } catch (e: any) { ElMessage.error(e.message || '保存失败'); }
 }
 async function test(which: 'global' | 'personal') {
   if (which === 'global' && isAiporto.value && !global.value.model?.trim()) {

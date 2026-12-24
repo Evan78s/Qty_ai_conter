@@ -30,6 +30,20 @@ const SKILL_OPS = new Set(['install', 'update', 'enable', 'disable', 'remove']);
 const OP_LABEL: Record<string, string> = {
   install: '安装', update: '修改', enable: '启用', disable: '停用', remove: '卸载',
 };
+/**
+ * 「改规则」兜底判定：解析模型偶尔会把「把…更新到 skill 里」判成 op=none（规则 1 要求保守），
+ * 或全局模型超时导致解析失败。此时 AI 仍会在会话上下文里按新规则回答，用户以为规则已更新，
+ * 但后台「AI 模型与密钥 → Agent Skill 提示词」一个字没变 —— 换会话/刷新后规则就丢了。
+ * 这里做后端兜底：明显的规则更新指令一律落到当前场景提示词，绝不静默当普通对话放过。
+ * 命中条件刻意保守（名词 + 动作 + 不含对账营业数据），避免把一段对账数据写进提示词。
+ */
+const RULE_INTENT = /(skill|技能|提示词|规则|口径|标准|流程|写法)/i;
+const RULE_VERB = /(更新|修改|改|加入|加进|加一条|追加|新增|添加|写进|写入|存到|补到|记到|记住|以后|今后|每次|一律|必须)/;
+const RULE_DATA = /(总营业额|实操总金额|卡扣金额|耗卡|充值金额|到店人数|好评|美团|收款码|POS|pos机|现金收入)/;
+function looksLikeRuleCommand(text: string): boolean {
+  const t = String(text || '').trim();
+  return t.length > 0 && t.length <= 1200 && RULE_INTENT.test(t) && RULE_VERB.test(t) && !RULE_DATA.test(t);
+}
 
 @Controller('api/agent-skills')
 export class AgentSkillsController {
@@ -195,7 +209,8 @@ export class AgentSkillsController {
       }
       how = `替换 ${n} 处`;
     } else if (String(cmd.append || '').trim()) {
-      content = content.trimEnd() + '\n\n' + String(cmd.append).trim();
+      const base = content.trimEnd();
+      content = base ? base + '\n\n' + String(cmd.append).trim() : String(cmd.append).trim();
       how = '追加 1 段规则';
     } else if (String(cmd.content || '').trim()) {
       const nc = String(cmd.content).trim();
@@ -249,6 +264,7 @@ ${original}
 规则：
 1. op=none 表示这不是 Skill 管理指令（普通创作/问答/闲聊），其余字段全部留空。判断要保守：只有明确提到安装/新增/修改/更新/停用/启用/卸载/删除某个 Skill 或「提示词」才算管理指令。
 1.5 例外：若上面给出了「当前对话场景」，用户的话即使没出现 skill/技能/提示词，只要是在要求以后按某种方式做（如「以后…都…」「记住：…」「不要再…」「把…改成…」「新增一条规则…」），也视为修改当前场景的提示词：targetId="scene:当前场景code"、op="update"。口语规则补充优先用 append 在末尾追加一段，或用 replace 精确替换原文片段；不要判成 none。
+1.6 若给出「当前对话场景」，用户明确说「把…规则/口径更新（加入/写进/记到/补到）skill / 技能 / 提示词里」或「以后按…做」，一律视为修改本场景提示词：op="update"、targetId="scene:当前场景code"，并把要长期生效的规则整理成一条明确可执行的中文条款放进 append（不允许 append 留空、不允许用 content 整体重写），reason 写清改了什么。禁止因为「判断要保守」把这类话返回 op=none —— 返回 none 会导致规则没写进后台提示词，用户复制出来的仍是旧版。
 2. op 非 install/none 时 targetId 必须是清单里存在的 id，也可以是 scene:xxx 形式的场景系统提示词（仅管理员可改，且只允许 op=update）；也可用名称匹配后填对应 id。找不到目标就 op=none 并在 reason 说明。
 3. op=update 修改提示词时优先用 replace（from 必须是候选原文里逐字存在的片段，to 是改后的文字）或 append（在末尾追加一段规则）；只有用户明确要求「重写/整体替换/精简/压缩」才用 content 返回完整新文本，且必须保留与本次改动无关的全部原文规则。
 4. op=install 时 name 必填，content 是一段完整提示词（角色设定 + 输出结构 + 约束），description 一句话说明做什么；scope 默认 user，只有用户明确说「全局/全公司」且是管理员才填 global。可以安装多个 Skill，每次指令安装一个。
@@ -292,11 +308,30 @@ ${original}
         const prompt = String(s.systemPrompt || '') || getDefaultSkill(code);
         return { code, name: String(s.name || code || ''), prompt };
       })
-      .filter((s) => !!s.code && !!s.prompt);
+      // 当前对话场景即使从没保存过提示词也要留在目标清单里，否则「把规则更新到助手 skill」
+      // 会因目标不存在而失败；此时 append 就是该场景的第一段自定义提示词。
+      .filter((s) => !!s.code && (!!s.prompt || s.code === sceneCode));
     let cmd: any;
     try { cmd = await this.parseCommand(text, rows, scenes, sceneCode); }
-    catch (e: any) { throw new BadRequestException(e?.message || 'Skill 指令解析失败'); }
-    const op = String(cmd?.op || 'none');
+    catch (e: any) {
+      // 解析模型不可用时，明显的「把规则更新到 Skill」指令仍要落到场景提示词，
+      // 否则 AI 只是在本轮会话里照做，后台提示词不会变（复制出来的还是旧版）。
+      if (!(sceneCode && looksLikeRuleCommand(text))) throw new BadRequestException(e?.message || 'Skill 指令解析失败');
+      cmd = { op: 'update', targetId: `scene:${sceneCode}`, append: `【管理员追加规则】${text}` };
+    }
+    let op = String(cmd?.op || 'none');
+    // 解析器判 none（或没给 append）时的落库兜底：只认「当前场景 + 明显改规则 + 不是对账数据」。
+    if (sceneCode && looksLikeRuleCommand(text)) {
+      if (op === 'none') {
+        cmd = { ...cmd, op: 'update', targetId: `scene:${sceneCode}` };
+        op = 'update';
+      }
+      const tid = String(cmd.targetId || '');
+      if (op === 'update' && tid === `scene:${sceneCode}` && !String(cmd.append || '').trim()
+        && !(Array.isArray(cmd.replace) && cmd.replace.length) && !String(cmd.content || '').trim()) {
+        cmd.append = `【管理员追加规则】${text}`;
+      }
+    }
     if (op === 'none' || !SKILL_OPS.has(op)) return { ok: true, handled: false, reason: String(cmd?.reason || '') };
 
     const now = Date.now();
@@ -343,8 +378,8 @@ ${original}
       await db.update(schema.aiScenes).set({ systemPrompt: edited.content })
         .where(eq(schema.aiScenes.sceneCode, sceneTarget.code));
       await this.audit.log(`对话指令修改场景提示词：${sceneTarget.name}（${edited.how}）`, 'system', { userId: user.id, ip: req.ip, targetId: sceneTarget.code });
-      message = `已更新「${sceneTarget.name}」场景系统提示词：${edited.how}，现 ${edited.content.length} 字。后台「AI 模型与密钥 → Agent Skill 提示词」里同步变更，下次对话立即生效。`;
-      resultSkill = { id: `scene:${sceneTarget.code}`, name: sceneTarget.name, scope: 'global', enabled: true };
+      message = `已把规则写入「${sceneTarget.name}」场景系统提示词：${edited.how}，现 ${edited.content.length} 字。后台「AI 模型与密钥 → Agent Skill 提示词」是同一份内容（打开页面或点「刷新提示词」即可看到、可直接复制），下次对话立即生效。`;
+      resultSkill = { id: `scene:${sceneTarget.code}`, name: sceneTarget.name, scope: 'global', enabled: true, promptChars: edited.content.length };
     } else if (op === 'update') {
       const edited = this.applyContentEdit(target.content || '', cmd, target.name);
       const content = edited.content;
