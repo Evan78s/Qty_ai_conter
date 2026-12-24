@@ -67,7 +67,7 @@
       <!-- 结果与台账 -->
       <div class="card"><div class="card-h"><h3>核对结果与台账</h3><span class="tag" :class="lastFields ? 'g' : 'y'">{{ lastFields ? '已识别' : '待核对' }}</span></div><div class="card-b">
         <el-form label-position="top">
-          <el-form-item label="对账日期"><el-date-picker v-model="date" type="date" style="width:100%" value-format="YYYY-MM-DD" /></el-form-item>
+          <el-form-item :label="bizDate ? `对账日期（已自动选报账原文：${bizDate}）` : '对账日期'"><el-date-picker v-model="date" type="date" style="width:100%" value-format="YYYY-MM-DD" /></el-form-item>
         </el-form>
         <div class="ledger-info">
           <div>台账子表：<b>{{ tableId || '自动匹配「门店每日台账」' }}</b></div>
@@ -125,6 +125,16 @@
                 <el-button :loading="rolling" @click="previewRollup">预览当月重算</el-button>
                 <el-button type="primary" :loading="rolling" @click="runRollup">重算当月并写入汇总</el-button>
               </div>
+            </div>
+          </el-collapse-item>
+          <el-collapse-item title="故障排查 · 纠正历史写错的日期（仅修日期，不动金额）" name="repair-date">
+            <div class="rollup-box">
+              <div class="rollup-tip">用于修复「AI 把对账日算错，整天的账写到另一天」的历史脏数据：系统读取<b>最近一条本地对账留痕</b>，从报账原文取业务日，把台账里那行错误日期改成正确日期（不删行、不改金额与其它字段），随后自动重算当月周月汇总。<b>业务日已存在台账行时会拒绝覆盖</b>，避免冲掉正确数据。</div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <el-button :loading="repairing" @click="runRepairDate">按业务日纠正最近一次写入</el-button>
+                <el-input v-model="repairDateInput" placeholder="可选：指定业务日 YYYY-MM-DD" style="width:210px" />
+              </div>
+              <div v-if="repairNote" class="wp-img" style="margin-top:8px">{{ repairNote }}</div>
             </div>
           </el-collapse-item>
         </el-collapse>
@@ -221,6 +231,33 @@ const skillTables = ref<{ tableId: string; name: string }[]>([]);
 const missingTables = ref<{ tableId: string; name: string }[]>([]);
 // Agent 工具调用轨迹（读表/核对/提议写入），仅展示，不做任何限定
 const toolTrace = ref<string[]>([]);
+// 本次对账业务日（用户报账原文里的「日期：12月21日」），优先于 AI 计划里的日期戳
+const bizDate = ref('');
+const dateFixes = ref<string[]>([]);
+const repairing = ref(false);
+const repairNote = ref('');
+const repairDateInput = ref('');
+/** 从最近一条用户输入里提取业务日；AI 自己算的毫秒戳曾把 12/21 算成 12/23，不能信。 */
+function bizDateFromMessages(): string {
+  const bj = new Date(Date.now() + 8 * 3600 * 1000);
+  const year = bj.getUTCFullYear();
+  const today = `${year}-${String(bj.getUTCMonth() + 1).padStart(2, '0')}-${String(bj.getUTCDate()).padStart(2, '0')}`;
+  const pad = (n: any) => String(n).padStart(2, '0');
+  const lines = messages.value.filter((m) => m.role === 'user').map((m) => m.content || '');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const s = lines[i];
+    const full = s.match(/(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})/);
+    if (full) return `${full[1]}-${pad(full[2])}-${pad(full[3])}`;
+    const md = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/);
+    if (!md) continue;
+    let r = `${year}-${pad(md[1])}-${pad(md[2])}`;
+    if (Date.parse(`${r}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`) > 7 * 86400000) {
+      r = `${year - 1}-${pad(md[1])}-${pad(md[2])}`;
+    }
+    return r;
+  }
+  return '';
+}
 // 本次真正会写入飞书的表数（Skill 点名但本次无字段的骨架表不计入）
 const planWriteCount = computed(() => writePlans.value.filter((p: any) => p.ok && !p.skippedWhole).length);
 // 工单图写入表由计划里标注「工单图」的表决定（无计划时才用后台绑定兜底）
@@ -323,11 +360,11 @@ function applyAgentResult(content: string): Record<string, any> | null {
     ? (Object.keys(obj).some((k) => LEDGER_KEYS.includes(k)) ? obj : (writePlan.value ? planFlatFields(writePlan.value) : obj))
     : null;
   const fields = flat ? mapFieldsToLedger(flat, ledgerFields.value) : null;
-  if (fields) {
-    lastFields.value = fields;
-    const aiDate = dateFromFields(fields);
-    if (aiDate) date.value = aiDate;
-  }
+  if (fields) lastFields.value = fields;
+  // 右侧「对账日期」自动切到报账原文的业务日，AI 计划里的时间戳只作兜底
+  const bd = bizDateFromMessages();
+  bizDate.value = bd || (fields ? dateFromFields(fields) : '') || '';
+  if (bizDate.value) date.value = bizDate.value;
   return fields;
 }
 
@@ -711,8 +748,9 @@ async function runPreview() {
   try {
     const f: any = { ...(lastFields.value as any) };
     const aiDate = dateFromFields(f);
-    const finalDate = aiDate || date.value;
-    if (aiDate && aiDate !== date.value) date.value = aiDate;
+    const finalDate = bizDateFromMessages() || aiDate || date.value;
+    if (finalDate !== date.value) date.value = finalDate;
+    bizDate.value = finalDate;
     const res: any = await api.reconcilePreview({
       storeId: app.currentStore,
       date: finalDate,
@@ -720,9 +758,13 @@ async function runPreview() {
       fields: f,
       plan: writePlan.value || undefined,
       result: f['核对结果'] || '通过',
-      text: messages.value.map((m) => m.content).join('\n').slice(0, 2000),
+      // 带「输入/Agent」前缀，后端据此从报账原文提取权威业务日
+      text: messages.value.map((m) => `${m.role === 'user' ? '输入' : 'Agent'}：${m.content}`).join('\n').slice(0, 20000),
       imageCount: sessionImages.value.length,
     });
+    bizDate.value = res?.bizDate || finalDate;
+    dateFixes.value = Array.isArray(res?.dateFixes) ? res.dateFixes : [];
+    if (bizDate.value) date.value = bizDate.value;
     writePlans.value = Array.isArray(res?.plans) ? res.plans : [];
     skillDriven.value = !!res?.skillDriven;
     skillTableCount.value = Number(res?.skillTableCount || 0);
@@ -733,6 +775,8 @@ async function runPreview() {
     const notes: string[] = [];
     if (skipped.length) notes.push(`按飞书真实列类型跳过 ${skipped.length} 个无效字段（${skipped.slice(0, 4).join('、')}${skipped.length > 4 ? '…' : ''}）`);
     notes.push(skillDriven.value ? '写入表与字段严格按 Skill 写入计划，系统未做任何映射或补充' : '未识别到写入计划，按绑定目标表兼容写入');
+    if (bizDate.value) notes.push(`本次对账日 ${bizDate.value}（取自报账原文，右侧日期框已自动切换）`);
+    if (dateFixes.value.length) notes.push(`已按业务日纠正 AI 算错的日期：${dateFixes.value.join('；')}`);
     autoFixNote.value = notes.join('；');
   } catch (e: any) {
     writePlans.value = [];
@@ -752,7 +796,7 @@ async function saveReconcile() {
   try {
     await ElMessageBox.confirm(
       `将严格按对账 Skill 的写入计划写入 ${okCount} 张飞书表（每张表的字段、匹配列、新增/更新方式均由 Skill 指定，系统不做任何映射或限定${scopeNote}）${sessionImages.value.length ? `，并把 ${sessionImages.value.length} 张手抄工单图存入计划里标注的表${imageAttachLabel.value ? `（${imageAttachLabel.value}）` : ''}` : ''}，` +
-      `并自动重算「${(dateFromFields(lastFields.value as any) || date.value).slice(0, 7)}」所在月的周/月汇总（只更新该月周期，不动其它月份），同时在本地留痕。确认无误？`,
+      `并自动重算「${(bizDate.value || date.value).slice(0, 7)}」所在月的周/月汇总（只更新该月周期，不动其它月份），同时在本地留痕。确认无误？`,
       '确认写入', { type: 'info', confirmButtonText: '确认写入', cancelButtonText: '再看看' },
     );
   } catch { return; }
@@ -764,10 +808,11 @@ async function saveReconcile() {
   for (const alias of ['门店', '门店名称', '店铺', '店名', 'store']) if (alias !== storeCol) delete f[alias];
   f[storeCol] = storeName.value === '全部门店' ? '全部门店' : storeName.value;
   const revenue = f['总营业额'] ?? f['营业额'] ?? f['总营业额(元)'] ?? '';
-  // 日期以 AI 识别出的业务日期为准；识别不到才用日期框（日期框在 AI 返回时已自动同步）
+  // 日期以报账原文的业务日为准，AI 计划里的时间戳只作兜底（日期框在 AI 返回时已自动同步）
   const aiDate = dateFromFields(f);
-  const finalDate = aiDate || date.value;
-  if (aiDate && aiDate !== date.value) date.value = aiDate;
+  const finalDate = bizDateFromMessages() || aiDate || date.value;
+  if (finalDate !== date.value) date.value = finalDate;
+  bizDate.value = finalDate;
   try {
     const res = await api.reconcileSync({
       storeId: app.currentStore,
@@ -865,6 +910,33 @@ async function runRollup() {
     }
   } catch (e: any) { ElMessage.error(e.message || '重算写入失败'); }
   finally { rolling.value = false; }
+}
+
+/** 历史脏数据恢复：把最近一次写错日期的台账行改到报账原文的业务日。 */
+async function runRepairDate() {
+  const want = repairDateInput.value.trim();
+  if (want && !/^\d{4}-\d{2}-\d{2}$/.test(want)) return ElMessage.warning('业务日格式应为 YYYY-MM-DD');
+  try {
+    await ElMessageBox.confirm(
+      `将读取最近一条本地对账留痕，按${want ? `指定业务日 ${want}` : '报账原文里的业务日'}，把台账中日期写错的那一行改到正确日期（只改日期列，不改金额与其它字段），并自动重算当月周月汇总。\n\n确定继续吗？`,
+      '纠正历史写错的日期', { type: 'warning', confirmButtonText: '确认纠正', cancelButtonText: '取消' },
+    );
+  } catch { return; }
+  repairing.value = true;
+  repairNote.value = '';
+  try {
+    const r: any = await api.reconcileRepairDate({ storeId: app.currentStore, ...(want ? { date: want } : {}) });
+    repairNote.value = r.message || (r.ok ? '已完成' : '未能修复');
+    if (r.ok && r.changed) {
+      bizDate.value = r.bizDate || bizDate.value;
+      date.value = r.bizDate || date.value;
+      ElMessage.success(repairNote.value);
+      await loadRemote();
+      await loadLocal();
+    } else if (!r.ok) ElMessage.warning(repairNote.value);
+    else ElMessage.info(repairNote.value);
+  } catch (e: any) { repairNote.value = e.message || '纠正失败'; ElMessage.error(repairNote.value); }
+  finally { repairing.value = false; }
 }
 </script>
 

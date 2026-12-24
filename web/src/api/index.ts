@@ -370,6 +370,7 @@ export const api = {
   reconcileSync: (body: any) => raw('/reconcile/sync', { method: 'POST', body: JSON.stringify(body) }),
   reconcileDedupeLocal: () => raw('/reconcile/dedupe-local', { method: 'POST' }),
   reconcileRollup: (body: any) => raw('/reconcile/rollup', { method: 'POST', body: JSON.stringify(body) }),
+  reconcileRepairDate: (body: { storeId?: string; date?: string }) => raw('/reconcile/repair-date', { method: 'POST', body: JSON.stringify(body) }),
   // 看板核对：确定性差异事实（日表全量 + ISO 周/自然月），AI 只负责转述不算数
   reconcileCheck: (body: { storeId?: string; month?: string }) => raw('/reconcile/check', { method: 'POST', body: JSON.stringify(body) }),
   // AI 客服接待管理：飞书直读（三张表 + 语义字段/列配置由后台绑定）

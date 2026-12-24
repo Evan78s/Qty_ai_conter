@@ -53,6 +53,49 @@ function extractDate(fields: Record<string, any>): string {
   return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : '';
 }
 
+/** 北京时间今天（YYYY-MM-DD）。 */
+export function bjToday(): string {
+  const bj = new Date(Date.now() + 8 * 3600 * 1000);
+  return `${bj.getUTCFullYear()}-${String(bj.getUTCMonth() + 1).padStart(2, '0')}-${String(bj.getUTCDate()).padStart(2, '0')}`;
+}
+
+/**
+ * 从对账会话原文里取「业务日期」——用户报账文本里的「日期：12月21日」才是权威。
+ * AI 自己算的毫秒时间戳不可信：线上出现过把 12/21 算成 1797964800000（实为 12/23 02:40 北京），
+ * 系统再按这个错戳自动切日期、按它 findRecordIdByDate，就把 21 号的账写到了 23 号。
+ * 只看用户「输入：」行（旧 preview 文本无前缀时退化到含「日期：」的报账行），取最近一次输入。
+ */
+export function extractBizDate(text: string): string {
+  if (!text) return '';
+  const today = bjToday();
+  const year = Number(today.slice(0, 4));
+  const pad = (n: any) => String(n).padStart(2, '0');
+  const lines = String(text).split('\n');
+  let src = lines.filter((l) => /^\s*输入\s*[:：]/.test(l)).pop() || '';
+  if (!src) src = lines.filter((l) => /日期\s*[:：]/.test(l) && /实操总金额|总营业额|总到店人数/.test(l)).pop() || '';
+  if (!src) src = lines.filter((l) => /日期\s*[:：]/.test(l)).pop() || '';
+  if (!src) return '';
+  const full = src.match(/(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})/);
+  if (full) return `${full[1]}-${pad(full[2])}-${pad(full[3])}`;
+  const md = src.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/);
+  if (!md) return '';
+  let s = `${year}-${pad(md[1])}-${pad(md[2])}`;
+  // 相对今天超过 7 天属于未来单据，按跨年（今天 1 月、单据 12 月）回退一年
+  if (Date.parse(`${s}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`) > 7 * 86400000) {
+    s = `${year - 1}-${pad(md[1])}-${pad(md[2])}`;
+  }
+  return s;
+}
+
+/** 业务日 00:00（北京时间）对应的 UTC 毫秒戳，飞书日期列按此写入。 */
+export function bizDateMs(ymd: string): number {
+  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) - 8 * 3600 * 1000 : 0;
+}
+
+/** 主业务日期列名白名单：周月汇总的「开始日期/结束日期」是周期边界，不能按业务日纠正。 */
+export const BIZ_DATE_COLS = ['日期', 'date', '对账日期', '业务日期', '对账日'];
+
 /**
  * Skill 驱动的「写入计划」：AI 按管理员 Skill 提示词决定写几张表、每张表写哪些字段。
  * 系统只按这份计划执行，不做任何表名映射、字段别名、固定列、角色区分或张数限制。
@@ -246,6 +289,9 @@ export class ReconcileController {
     // 管理员统一配置的 Skill：场景 reconcile 的 system_prompt，未配置则用内置默认。
     const [scene] = await db.select().from(schema.aiScenes).where(eq(schema.aiScenes.sceneCode, 'reconcile')).limit(1);
     let system = (scene as any)?.systemPrompt || DEFAULT_SKILL;
+    // 本次业务日由系统从报账原文提取（如「日期：12月21日」），是注入的事实而非模型推算结果。
+    const bizDate = extractBizDate(text);
+    const bizMs = bizDateMs(bizDate);
 
     // 把「当前门店绑定多维表格的全部子表 + 各表真实可写列」作为环境信息注入提示词。
     // 写几张表、每张表写哪些字段由管理员 Skill 决定，系统不预设表名/列名/角色。
@@ -304,6 +350,12 @@ export class ReconcileController {
         `原文没写年份时按此补全：默认用今年 ${bj.getUTCFullYear()}；若该月/日相对今天属于「前几天」（含跨月，如今天 1 月而单据是 12 月），则在今天往前 7 天范围内、按单据月份推断最近且合理的年份，绝不写成未来日期。` +
         `严禁用今天替换业务日期——今天只用于补年份，业务月/日一律照对账原文；确实提取不到日期才写「未提供」。`;
     }
+    if (bizDate) {
+      system += `\n\n【本次对账业务日期（系统已从报账原文提取，最高优先级）】${bizDate}；飞书日期列对应的正确时间戳是 ${bizMs}（毫秒，即北京时间 ${bizDate} 00:00）。` +
+        `写入计划里「日期」列只准填字符串 "${bizDate}"，或原样填 ${bizMs} 这个时间戳；` +
+        `**禁止自己推算时间戳**（此前把 ${bizDate} 算成别的日期，导致整天的账写到了错误日期行），也不要用今天或其它日期替换业务日。` +
+        `「开始日期」「结束日期」属于周/月周期边界，按周期另算，不要填业务日。`;
+    }
     // openclaw 式机制：Agent 可自主读取/核对已绑定表里的真实数据，再决定写哪些表、哪些字段。
     // 工具只在当前门店绑定的子表范围内生效，写入仍由用户看方案后确认。
     if (toolEnv && toolEnv.tables.length) system += RECONCILE_TOOL_PROMPT;
@@ -323,13 +375,10 @@ export class ReconcileController {
     // 路径——直接给最终计划、把需要核对的表写成「字段」:{} +「跳过原因：当日无数据」，
     // 工具循环一轮都没进，Agent 依然看不到表里的数据。这里让「读表」不依赖模型自觉。
     let dataSnapshot = '';
-    let hintDate = '';
+    // 与注入提示词里的业务日同源：表快照按业务月过滤、复核轮按业务月取范围。
+    const hintDate = bizDate;
     if (toolEnv && toolEnv.tables.length) {
       try {
-        const bj = new Date(Date.now() + 8 * 3600 * 1000);
-        const m = text.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/);
-        hintDate = extractDate({ 日期: text })
-          || (m ? `${bj.getUTCFullYear()}-${String(m[1]).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}` : '');
         dataSnapshot = await buildTableSnapshot(toolEnv,
           skillTbls.map((t) => ({ tableId: t.tableId, name: t.name })), { hintDate, maxChars: 12000 });
       } catch { /* 读不到快照不阻断对话，仍可走工具循环 */ }
@@ -705,7 +754,7 @@ export class ReconcileController {
     const norm = normalizeFeishuFields(this.feishu, rawFields || {}, types, null,
       { seconds: dateSeconds, skipEmpty: true });
     return {
-      types, fields: norm.fields, skipped: norm.skipped,
+      types, fields: norm.fields, skipped: norm.skipped, dateSeconds,
       dateKey: (['日期', 'date', '对账日期', '开始日期'].find((k) => k in types) || '')
         || Object.keys(types).find((k) => Number(types[k]) === 5) || '',
       attachKey: this.feishu.attachmentColumn(types),
@@ -718,10 +767,15 @@ export class ReconcileController {
    * - 没有计划（旧 Skill 兼容）：扁平字段按真实列名写已绑定目标表，同样不做别名/固定列/角色限定。
    */
   private async resolveWritePlans(binding: any, body: {
-    plan?: any; fields?: Record<string, any>; date?: string; imageCount?: number;
+    plan?: any; fields?: Record<string, any>; date?: string; imageCount?: number; text?: string;
   }) {
     const imageCount = Math.max(0, Math.min(9, Number(body.imageCount || 0) || 0));
     const fallbackDate = String(body.date || extractDate(body.fields || {}) || '').trim();
+    // 业务日以用户报账原文为准，AI 计划里的时间戳只作参考；两者不一致时以原文纠正。
+    const bizDate = extractBizDate(body.text || '') || extractDate(body.fields || {}) || fallbackDate;
+    const effectiveDate = bizDate || fallbackDate;
+    const bizMs = bizDateMs(effectiveDate);
+    const dateFixes: string[] = [];
     const ctx = await this.tableContext(binding);
     const aiItems = parseWritePlan(body.plan);
     const usePlan = aiItems.length > 0;
@@ -754,6 +808,20 @@ export class ReconcileController {
         }
         try {
           const built = await this.normalizeTableFields(binding, r.tableId, r.item.fields);
+          // 日期纠偏：AI 常把业务日算成错误毫秒戳（如 12/21 → 12/23 02:40）。
+          // 只纠正该表的主业务日期列，周月汇总的「开始/结束日期」是周期边界，绝不动。
+          const dateCol = BIZ_DATE_COLS.includes(built.dateKey) && Number(built.types[built.dateKey]) === 5
+            ? built.dateKey : '';
+          if (bizMs && dateCol) {
+            const want = built.dateSeconds ? Math.floor(bizMs / 1000) : bizMs;
+            const cur = built.fields[dateCol];
+            if (Number(cur) !== want) {
+              if (cur !== undefined && cur !== null && cur !== '') {
+                dateFixes.push(`「${r.tableName || r.tableId}」${dateCol}：${this.feishu.dateCellToYMD(cur) || cur} → ${effectiveDate}`);
+              }
+              built.fields[dateCol] = want;
+            }
+          }
           const attachNames = this.feishu.attachmentColumns(built.types);
           const wanted = String(r.item.imageColumn || '').trim();
           const imageCol = wanted
@@ -766,7 +834,8 @@ export class ReconcileController {
             fields: built.fields, types: built.types, skipped: built.skipped, matched: [],
             dateKey: built.dateKey,
             matchKey: this.resolveMatchKey(r.item.matchKey, built.types, built.dateKey),
-            matchDate: this.planDate(r.item.fields, fallbackDate),
+            // 按业务日找已有行，避免 AI 算错时间戳时把账写到别的日期行上
+            matchDate: bizDate || this.planDate(r.item.fields, effectiveDate),
             attachKey: wantImages ? imageCol : '',
             attachColumns: r.item.images ? this.feishu.attachmentColumns(built.types) : [],
             attachSkipReason: r.item.images && !imageCol ? this.feishu.attachmentSkipReason(built.types) : '',
@@ -801,7 +870,7 @@ export class ReconcileController {
             tableId: tid, tableName: ctx.tables.find((t) => t.tableId === tid)?.name || '', ok: true,
             action: 'upsert', item: null,
             fields: built.fields, types: built.types, skipped: built.skipped, matched: [],
-            dateKey: built.dateKey, matchKey: built.dateKey, matchDate: fallbackDate,
+            dateKey: built.dateKey, matchKey: built.dateKey, matchDate: effectiveDate,
             attachKey: wantImages ? built.attachKey : '',
             attachColumns: isAttach ? this.feishu.attachmentColumns(built.types) : [],
             attachSkipReason: isAttach && !built.attachKey ? this.feishu.attachmentSkipReason(built.types) : '',
@@ -815,7 +884,7 @@ export class ReconcileController {
         }
       }
     }
-    return { plans, usePlan, imageCount, fallbackDate, tables: ctx.tables, skillTables: skillTbls, missingTables };
+    return { plans, usePlan, imageCount, fallbackDate, bizDate: effectiveDate, dateFixes, tables: ctx.tables, skillTables: skillTbls, missingTables };
   }
 
   /**
@@ -833,12 +902,13 @@ export class ReconcileController {
     const storeId = !body.storeId || body.storeId === 'all' ? '' : body.storeId;
     const binding = await this.binding(storeId);
     const storeLabel = await this.storeName(storeId);
-    const { plans, usePlan, skillTables, missingTables } = await this.resolveWritePlans(binding, {
-      plan: body.plan, fields: body.fields, date: body.date, imageCount,
+    const { plans, usePlan, skillTables, missingTables, bizDate, dateFixes } = await this.resolveWritePlans(binding, {
+      plan: body.plan, fields: body.fields, date: body.date, imageCount, text: body.text,
     });
     const imageTable = plans.find((p) => p.images && p.attachKey);
     return {
-      ok: true, date: body.date || extractDate(body.fields || {}), storeName: storeLabel,
+      ok: true, date: bizDate || body.date || extractDate(body.fields || {}),
+      bizDate, dateFixes, storeName: storeLabel,
       // 前端只展示必要字段，不把 types/大对象带回浏览器
       plans: plans.map((p: any) => ({
         tableId: p.tableId, tableName: p.tableName, ok: p.ok, error: p.error || '',
@@ -869,9 +939,12 @@ export class ReconcileController {
     const user = (req as any).authUser as AuthUser;
     if (!body.date) throw new BadRequestException('请填写对账日期');
     const storeId = !body.storeId || body.storeId === 'all' ? '' : body.storeId;
-    const ymd = this.feishu.dateCellToYMD(body.date) || body.date;
+    // 业务日以报账原文为准：前端日期框已自动同步，这里再兜一层，防止旧缓存前端传错日期。
+    const bizDate = extractBizDate(body.text || '') || body.date;
+    const effectiveDate = bizDate || body.date;
+    const ymd = this.feishu.dateCellToYMD(effectiveDate) || effectiveDate;
     const payload: any = {
-      date: body.date,
+      date: effectiveDate,
       revenue: body.revenue || '',
       fields: body.fields || {},
       plan: body.plan || null,
@@ -895,12 +968,12 @@ export class ReconcileController {
     const existed = await db.select().from(schema.bizRecords).where(eq(schema.bizRecords.id, id)).limit(1);
     if (existed.length) {
       await db.update(schema.bizRecords)
-        .set({ title: `对账 ${body.date}`, payload: JSON.stringify(payload), updatedAt: Date.now() })
+        .set({ title: `对账 ${effectiveDate}`, payload: JSON.stringify(payload), updatedAt: Date.now() })
         .where(eq(schema.bizRecords.id, id));
     } else {
       await db.insert(schema.bizRecords).values({
         id, tenantId: user.tenantId || '', storeId, bizType: 'reconcile',
-        title: `对账 ${body.date}`, payload: JSON.stringify(payload),
+        title: `对账 ${effectiveDate}`, payload: JSON.stringify(payload),
         status: 'active', createdAt: Date.now(), updatedAt: Date.now(),
       });
     }
@@ -916,10 +989,13 @@ export class ReconcileController {
     let imageAttachTable = '';
     try {
       const binding = await this.binding(storeId);
-      const { plans, usePlan } = await this.resolveWritePlans(binding, {
-        plan: body.plan, fields: body.fields, date: body.date, imageCount: images.length,
+      const { plans, usePlan, bizDate: planBizDate, dateFixes } = await this.resolveWritePlans(binding, {
+        plan: body.plan, fields: body.fields, date: effectiveDate, imageCount: images.length, text: body.text,
       });
       imageAttachTable = plans.find((p) => p.images && p.attachKey)?.tableId || '';
+      // 留痕里记下系统采用的业务日与日期纠偏明细，方便事后核对
+      payload.bizDate = planBizDate;
+      payload.dateFixes = dateFixes;
       if (images.length && !plans.some((p) => p.images)) {
         attachSkipReasons.push(usePlan
           ? '工单图未写入：本次 Skill 写入计划里没有任何一项标注「工单图: true」，请在对账 Skill 里明确写图要存到哪张表。'
@@ -1017,6 +1093,62 @@ export class ReconcileController {
         updated: rollupResult.updated || 0, total: rollupResult.total || 0,
         error: rollupResult.error || rollupResult.errors?.[0] || '',
       } : null,
+    };
+  }
+
+  /**
+   * 按报账原文业务日纠正「最近一次写入」的日期（历史脏数据恢复）。
+   * 历史上 AI 把业务日算成错误毫秒戳时会新增一行错误日期（如 21 号账写到 23 号）；
+   * 这里只改台账里那一行的日期列，不删行、不动金额与其它字段，周月汇总随后自动重算。
+   */
+  @Post('repair-date')
+  @RequirePerm('reconcile', PERM.EDIT)
+  async repairDate(@Req() req: Request, @Body() body: { storeId?: string; date?: string }) {
+    const user = (req as any).authUser as AuthUser;
+    const storeId = !body.storeId || body.storeId === 'all' ? '' : body.storeId;
+    const rows = await db.select().from(schema.bizRecords)
+      .where(and(eq(schema.bizRecords.bizType, 'reconcile'), eq(schema.bizRecords.storeId, storeId)))
+      .limit(500);
+    const latest = rows.sort((a: any, b: any) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))[0];
+    if (!latest) return { ok: false, changed: 0, message: '没有找到本地对账留痕' };
+    let payload: any = {};
+    try { payload = JSON.parse(latest.payload || '{}'); } catch { /* 空 payload 也继续用文本提取 */ }
+    const bizDate = String(body.date || '').trim() || extractBizDate(payload.text || '');
+    const wrongDate = this.feishu.dateCellToYMD(payload.date) || String(payload.date || '');
+    if (!bizDate) return { ok: false, changed: 0, message: '最近一次留痕里没能从报账原文提取业务日期，请在调用时显式指定 date' };
+    if (bizDate === wrongDate) return { ok: true, changed: 0, bizDate, wrongDate, message: `留痕日期已是 ${bizDate}，无需修复` };
+    const binding = await this.binding(storeId);
+    const tableId = await this.feishu.resolveLedgerTable(binding);
+    const built = await this.normalizeTableFields(binding, tableId, {});
+    const dateCol = BIZ_DATE_COLS.includes(built.dateKey) ? built.dateKey : '';
+    if (!dateCol) return { ok: false, changed: 0, bizDate, wrongDate, message: '没找到台账的主业务日期列，请在飞书里手动核对' };
+    const results = Array.isArray(payload.feishuResults) ? payload.feishuResults : [];
+    const ledgerHit = results.find((r: any) => r.tableId === tableId && (r.action === 'created' || r.action === 'updated') && r.recordId);
+    const recordId = String(ledgerHit?.recordId || await this.feishu.findRecordIdByDate(binding, tableId, dateCol, wrongDate) || '');
+    if (!recordId) return { ok: false, changed: 0, bizDate, wrongDate, message: `没找到日期为 ${wrongDate} 的错误台账行，可能已手动修复` };
+    // 目标日已有行时不覆盖，避免把正确数据冲掉
+    const targetId = await this.feishu.findRecordIdByDate(binding, tableId, dateCol, bizDate);
+    if (targetId && targetId !== recordId) {
+      return { ok: false, changed: 0, bizDate, wrongDate, recordId, message: `${bizDate} 已有台账行（${targetId}），为避免覆盖，请在飞书里核对后手动删除 ${wrongDate} 那行` };
+    }
+    const ms = bizDateMs(bizDate);
+    const val = built.dateSeconds ? Math.floor(ms / 1000) : ms;
+    await this.feishu.updateRecord(binding, tableId, recordId, { [dateCol]: val });
+    payload.date = bizDate;
+    payload.dateRepair = { from: wrongDate, to: bizDate, recordId, at: Date.now() };
+    await db.update(schema.bizRecords)
+      .set({ title: `对账 ${bizDate}`, payload: JSON.stringify(payload), updatedAt: Date.now() })
+      .where(eq(schema.bizRecords.id, latest.id));
+    await this.audit.log('按业务日纠正对账写入日期', 'reconcile',
+      { userId: user.id, storeId, ip: req.ip }, 'success', latest.id);
+    let rollup: any = null;
+    try {
+      const r: any = await this.rollup(req, { storeId, month: bizDate.slice(0, 7) });
+      rollup = { ok: r.ok !== false, month: r.month || bizDate.slice(0, 7), updated: r.updated || 0, created: r.created || 0 };
+    } catch (e: any) { rollup = { ok: false, error: e?.message || '当月汇总重算失败' }; }
+    return {
+      ok: true, changed: 1, bizDate, wrongDate, recordId, tableId, dateCol, rollup,
+      message: `已把「${wrongDate}」那行的日期改为「${bizDate}」，金额与其它字段未改动；${bizDate.slice(0, 7)} 的周月汇总已自动重算`,
     };
   }
 
