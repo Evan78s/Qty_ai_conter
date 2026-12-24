@@ -89,8 +89,15 @@ export class AuthService {
     if (!newPassword || newPassword.length < 8) throw new BadRequestException('新密码至少 8 位');
     const [user] = await db.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
     if (!user) throw new UnauthorizedException();
-    const ok = await bcrypt.compare(peppered(oldPassword), user.passwordHash);
-    if (!ok) throw new BadRequestException('原密码错误');
+    // 首次登录强制改密：用户刚用管理员给的临时密码登录成功，身份已由登录环节验证过，
+    // 不再要求重输原密码。前端也不再显示原密码框，避免浏览器把已保存的登录密码
+    // 自动填充进去、再被「显示密码」明文展开。仅 mustChangePassword 为真且未传原密码时放行；
+    // 普通自助改密仍严格比对旧密码。
+    const firstSetup = !!user.mustChangePassword && !oldPassword;
+    if (!firstSetup) {
+      const ok = await bcrypt.compare(peppered(oldPassword), user.passwordHash);
+      if (!ok) throw new BadRequestException('原密码错误');
+    }
     const hash = await bcrypt.hash(peppered(newPassword), 12);
     await db.update(schema.users).set({ passwordHash: hash, mustChangePassword: false }).where(eq(schema.users.id, userId));
     // 改密后吊销所有会话，强制重新登录

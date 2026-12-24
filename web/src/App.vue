@@ -85,12 +85,12 @@
     </div>
 
     <!-- 改密弹窗：首次强制（不可关）与自助修改（可关）复用 -->
-    <el-dialog v-model="showPwd" :title="pwdMode === 'force' ? '首次登录 · 请修改密码' : '修改密码'" width="420px" :close-on-click-modal="pwdMode !== 'force'" :show-close="pwdMode !== 'force'">
-      <p style="color:var(--ink2);font-size:13px;margin-bottom:16px">{{ pwdMode === 'force' ? '管理员刚给你重置了密码：在「原密码」里填那串临时初始密码，再设一个自己的新密码（至少 8 位）。设完会退出，需用刚设的新密码重新登录。' : '修改密码后需重新登录，请输入原密码并两次输入新密码（至少 8 位）。' }}</p>
+    <el-dialog v-model="showPwd" :title="pwdMode === 'force' ? '首次登录 · 请设置新密码' : '修改密码'" width="420px" :close-on-click-modal="pwdMode !== 'force'" :show-close="pwdMode !== 'force'">
+      <p style="color:var(--ink2);font-size:13px;margin-bottom:16px">{{ pwdMode === 'force' ? '首次登录请直接设置一个自己的新密码（至少 8 位）。设完会退出，需用刚设的新密码重新登录；无需再输入原密码。' : '修改密码后需重新登录，请输入原密码并两次输入新密码（至少 8 位）。' }}</p>
       <el-form label-position="top">
-        <el-form-item :label="pwdMode === 'force' ? '原密码（管理员给的临时密码）' : '原密码'"><el-input v-model="oldPwd" type="password" show-password /></el-form-item>
-        <el-form-item label="新密码"><el-input v-model="newPwd" type="password" show-password /></el-form-item>
-        <el-form-item label="确认新密码"><el-input v-model="confirmPwd" type="password" show-password /></el-form-item>
+        <el-form-item v-if="pwdMode !== 'force'" label="原密码"><el-input v-model="oldPwd" type="password" autocomplete="new-password" /></el-form-item>
+        <el-form-item label="新密码"><el-input v-model="newPwd" type="password" autocomplete="new-password" show-password /></el-form-item>
+        <el-form-item label="确认新密码"><el-input v-model="confirmPwd" type="password" autocomplete="new-password" show-password /></el-form-item>
       </el-form>
       <template #footer>
         <el-button v-if="pwdMode === 'self'" @click="closePwd">取消</el-button>
@@ -102,7 +102,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
+import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { Menu, Bell, Grid, ChatDotRound, Shop, Document, DataAnalysis, Headset, VideoCamera, MagicStick, Lock, SwitchButton, Setting, Connection, Phone, Files, ArrowRight } from '@element-plus/icons-vue';
@@ -208,17 +208,21 @@ function onUserCommand(cmd: string) {
   if (cmd === 'chpwd') openPwd('self');
   else if (cmd === 'logout') onLogout();
 }
+function clearPwdInputs() { oldPwd.value = newPwd.value = confirmPwd.value = ''; }
 function openPwd(mode: 'force' | 'self') {
   pwdMode.value = mode;
-  oldPwd.value = newPwd.value = confirmPwd.value = '';
+  clearPwdInputs();
   showPwd.value = true;
+  // 浏览器密码管理器常在弹窗挂载后才填充 password 框，挂载后立刻再清一次，
+  // 不允许任何已保存的登录密码（包括管理员的）被带进改密弹窗。
+  nextTick(() => setTimeout(clearPwdInputs, 0));
 }
 function closePwd() {
   showPwd.value = false;
-  oldPwd.value = newPwd.value = confirmPwd.value = '';
+  clearPwdInputs();
 }
 async function submitPwd() {
-  if (!oldPwd.value) return ElMessage.warning('请输入原密码');
+  if (pwdMode.value !== 'force' && !oldPwd.value) return ElMessage.warning('请输入原密码');
   if (newPwd.value.length < 8) return ElMessage.warning('新密码至少 8 位');
   if (newPwd.value !== confirmPwd.value) return ElMessage.error('两次输入的新密码不一致');
   pwdLoading.value = true;
