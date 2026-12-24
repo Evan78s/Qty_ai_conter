@@ -7,11 +7,7 @@ import { sha256, randomToken } from '../../common/crypto';
 import { ACCESS_TTL_MS, REFRESH_TTL_MS } from '../../common/constants';
 import { newId } from '../../db/schema';
 import { AuditService } from '../../common/audit.service';
-import { getSecret } from '../../runtime-config';
-
-function peppered(password: string) {
-  return password + getSecret('passwordPepper');
-}
+import { peppered } from '../../common/password';
 
 export interface LoginCtx { ip: string; userAgent: string; deviceId: string }
 

@@ -5,14 +5,14 @@
     <el-tabs v-model="tab" style="margin-top:16px">
       <!-- 用户管理 -->
       <el-tab-pane label="用户管理" name="users"><div class="card" style="margin-top:14px"><div class="card-h"><h3>用户列表</h3></div><div class="card-b" style="padding:0">
-        <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['姓名','账号','角色','可访问门店','状态','操作']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
+        <table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th v-for="h in ['姓名','登录账号','角色','可访问门店','状态','操作']" :key="h" style="text-align:left;padding:11px 12px;background:#FAFBF9">{{h}}</th></tr></thead><tbody>
           <tr v-for="u in users" :key="u.id">
             <td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{ u.displayName }}</td>
             <td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{ u.username }}</td>
             <td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag" :class="u.roleCode==='super_admin'?'r':u.roleCode==='store_manager'?'g':u.roleCode==='staff'?'y':'gray'">{{ roleName(u.roleCode) }}</span></td>
             <td style="padding:11px 12px;border-bottom:1px solid var(--line2)">{{ storeNames(u.id) }}</td>
             <td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><span class="tag" :class="u.status==='active'?'g':'gray'">{{ u.status==='active'?'正常':'停用' }}</span></td>
-            <td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-button size="small" text @click="openEditUser(u)">编辑</el-button><el-button size="small" text type="danger" @click="removeUser(u)">删除</el-button></td>
+            <td style="padding:11px 12px;border-bottom:1px solid var(--line2)"><el-button size="small" text @click="openEditUser(u)">编辑</el-button><el-button size="small" text @click="verifyPassword(u)">验证密码</el-button><el-button size="small" text type="danger" @click="removeUser(u)">删除</el-button></td>
           </tr>
         </tbody></table>
         <div v-if="!users.length" style="padding:24px;text-align:center;color:var(--ink2)">暂无用户</div>
@@ -47,9 +47,9 @@
     <el-dialog v-model="userDialog" :title="editingUser?'编辑用户':'新增用户'" width="500px">
       <el-form label-position="top" :model="userForm">
         <el-form-item label="姓名"><el-input v-model="userForm.displayName" placeholder="姓名" /></el-form-item>
-        <el-form-item label="账号"><el-input v-model="userForm.username" placeholder="手机号 / 账号" :disabled="editingUser" /></el-form-item>
+        <el-form-item label="登录账号（不是姓名）"><el-input v-model="userForm.username" placeholder="手机号 / 账号" :disabled="editingUser" /></el-form-item>
         <el-form-item v-if="!editingUser" label="初始密码"><el-input v-model="userForm.password" type="password" placeholder="至少 8 位" show-password /></el-form-item>
-        <el-form-item v-else label="重置密码（留空不改）"><el-input v-model="userForm.password" type="password" placeholder="留空则保持原密码" show-password /></el-form-item>
+        <el-form-item v-else label="重置密码（留空不改）"><el-input v-model="userForm.password" type="password" placeholder="留空则保持原密码" show-password /><div style="color:var(--ink2);font-size:12px;line-height:1.6;margin-top:4px">填了就是临时初始密码：对方用它能登录，但会被强制再设一次新密码。保存后可点列表里的「验证密码」直接确认这串密码能不能登。</div></el-form-item>
         <el-form-item label="角色"><el-select v-model="userForm.roleCode" style="width:100%"><el-option v-for="r in roles" :key="r.code" :label="r.name" :value="r.code" /></el-select></el-form-item>
         <el-form-item label="可访问门店"><el-select v-model="userForm.storeIds" multiple style="width:100%"><el-option v-for="s in stores" :key="s.id" :label="s.name" :value="s.id" /></el-select></el-form-item>
         <el-form-item v-if="editingUser" label="状态"><el-select v-model="userForm.status" style="width:100%"><el-option label="正常" value="active" /><el-option label="停用" value="disabled" /></el-select></el-form-item>
@@ -59,7 +59,7 @@
   </div>
 </template>
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, h } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useRouter } from 'vue-router';
 import { api } from '../api';
@@ -143,7 +143,20 @@ async function submitUser() {
     if (editingUser.value) {
       const { id, ...body } = userForm.value;
       if (!body.password) delete body.password;
-      await api.updateUser(id, body);
+      const res = await api.updateUser(id, body);
+      // 重置密码后把「登录账号 / 临时密码 / 首次登录还要再改一次」摆到眼前，
+      // 免得管理员拿姓名当账号、或以为这串就是最终密码，反复试登录都失败。
+      if (body.password) {
+        await ElMessageBox.alert(
+          h('div', { style: 'line-height:1.9;font-size:13px' }, [
+            h('div', [h('b', '登录账号：'), String(res?.username || userForm.value.username || '')]),
+            h('div', [h('b', '临时密码：'), String(body.password)]),
+            h('div', { style: 'margin-top:10px;color:#666' }, '这只是临时初始密码：对方用它能登录成功，但系统会强制要求再设一次新密码，那次设的才是最终密码。'),
+            h('div', { style: 'margin-top:6px;color:#666' }, '若登录页提示「账号或密码错误」，先确认账号填的是上面这串登录账号（不是姓名），再到用户列表点「验证密码」直接核对。'),
+          ]),
+          '密码已重置', { confirmButtonText: '知道了', type: 'success' },
+        ).catch(() => {});
+      }
       ElMessage.success('用户已更新');
     } else {
       await api.post('/users', userForm.value);
@@ -153,6 +166,29 @@ async function submitUser() {
     await load();
   } catch (e: any) { ElMessage.error(e.message || '操作失败'); }
   finally { savingUser.value = false; }
+}
+/** 只读验证：确认某账号用某串密码能否通过登录比对，不写库、不登录、不改会话。 */
+async function verifyPassword(u: any) {
+  let value = '';
+  try {
+    const r = await ElMessageBox.prompt('输入要验证的密码（只做比对，不会修改数据或登录状态）', `验证「${u.username}」的密码`, {
+      inputType: 'password', inputPlaceholder: '输入密码', confirmButtonText: '验证', cancelButtonText: '取消',
+    });
+    value = r.value;
+  } catch { return; }
+  try {
+    const res = await api.verifyUserPassword(u.id, value);
+    const lines = [
+      res?.match ? '匹配：用下面这个登录账号 + 刚输入的密码可以登录成功' : '不匹配：登录页会提示「账号或密码错误」，请确认密码没输错、或重新重置一次',
+      `登录账号：${res?.username || u.username}（不是姓名「${res?.displayName || u.displayName}」）`,
+      `账号状态：${res?.status === 'active' ? '正常' : '停用'}`,
+      res?.mustChangePassword ? '首次登录标记：开 —— 登录后会强制要求再设一次新密码，那次设的才是最终密码' : '首次登录标记：关',
+    ];
+    await ElMessageBox.alert(
+      h('div', { style: 'line-height:2;font-size:13px' }, lines.map((t) => h('div', t))),
+      '校验结果', { confirmButtonText: '知道了' },
+    ).catch(() => {});
+  } catch (e: any) { ElMessage.error(e.message || '校验失败'); }
 }
 async function removeUser(u: any) {
   try { await ElMessageBox.confirm(`确定删除用户「${u.displayName}」吗？`, '删除用户', { type: 'warning' }); } catch { return; }

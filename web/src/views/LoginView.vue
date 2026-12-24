@@ -9,7 +9,7 @@
         <h2>欢迎回来</h2>
         <div class="sub">登录后开始管理你的门店</div>
         <el-form label-position="top" @submit.prevent="submit">
-          <el-form-item label="账号"><el-input v-model="username" size="large" placeholder="账号" /></el-form-item>
+          <el-form-item label="账号"><el-input v-model="username" size="large" placeholder="登录账号（手机号 / 账号，不是姓名）" /></el-form-item>
           <el-form-item label="密码"><el-input v-model="password" type="password" show-password size="large" placeholder="密码" @keyup.enter="submit" /></el-form-item>
         </el-form>
         <button class="btn-login" @click="submit" :disabled="loading">{{ loading ? '登录中…' : '登 录' }}</button>

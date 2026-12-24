@@ -12,8 +12,8 @@ import { eq, and, desc } from 'drizzle-orm';
 import bcrypt from 'bcrypt';
 import { newId } from '../../db/schema';
 import { sha256, randomToken, encrypt, decrypt } from '../../common/crypto';
-import { getSecret } from '../../runtime-config';
 import { AuditService } from '../../common/audit.service';
+import { peppered } from '../../common/password';
 import { sendMailCode, sendSmsCode, type MailConfig, type SmsConfig } from '../../common/message-sender';
 
 const CODE_TTL_MS = 5 * 60 * 1000;
@@ -21,8 +21,6 @@ const RESEND_MS = 60 * 1000;
 const MAX_ATTEMPTS = 5;
 const IP_HOUR_LIMIT = 10;
 const SAME_TEXT = '若该账号存在且预留信息匹配，验证码已发送，请查收（5 分钟内有效）';
-
-function peppered(code: string): string { return code + getSecret('passwordPepper'); }
 
 @Injectable()
 export class PasswordResetService {

@@ -288,6 +288,8 @@ export const api = {
   upgradeTrigger: () => raw('/upgrade/trigger', { method: 'POST', body: '{}' }),
   // 用户与权限
   updateUser: (id: string, body: any) => raw(`/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  // 只读校验密码能否通过登录比对：不写库、不签发 token，仅超管可用。
+  verifyUserPassword: (id: string, password: string) => raw(`/users/${id}/verify-password`, { method: 'POST', body: JSON.stringify({ password }) }),
   deleteUser: (id: string) => raw(`/users/${id}`, { method: 'DELETE' }),
   updateRole: (code: string, permissions: Record<string, number>) => raw(`/users/roles/${code}`, { method: 'PATCH', body: JSON.stringify({ permissions }) }),
   // 通用业务数据（各模块真实落库）

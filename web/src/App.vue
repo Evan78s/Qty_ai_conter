@@ -85,10 +85,10 @@
     </div>
 
     <!-- 改密弹窗：首次强制（不可关）与自助修改（可关）复用 -->
-    <el-dialog v-model="showPwd" :title="pwdMode === 'force' ? '首次登录 · 请修改密码' : '修改密码'" width="420px" :close-on-click-modal="pwdMode === 'force'" :show-close="pwdMode === 'force'">
-      <p style="color:var(--ink2);font-size:13px;margin-bottom:16px">{{ pwdMode === 'force' ? '为保障账号安全，首次登录需设置新密码（至少 8 位）。' : '修改密码后需重新登录，请输入原密码并两次输入新密码（至少 8 位）。' }}</p>
+    <el-dialog v-model="showPwd" :title="pwdMode === 'force' ? '首次登录 · 请修改密码' : '修改密码'" width="420px" :close-on-click-modal="pwdMode !== 'force'" :show-close="pwdMode !== 'force'">
+      <p style="color:var(--ink2);font-size:13px;margin-bottom:16px">{{ pwdMode === 'force' ? '管理员刚给你重置了密码：在「原密码」里填那串临时初始密码，再设一个自己的新密码（至少 8 位）。设完会退出，需用刚设的新密码重新登录。' : '修改密码后需重新登录，请输入原密码并两次输入新密码（至少 8 位）。' }}</p>
       <el-form label-position="top">
-        <el-form-item label="原密码"><el-input v-model="oldPwd" type="password" show-password /></el-form-item>
+        <el-form-item :label="pwdMode === 'force' ? '原密码（管理员给的临时密码）' : '原密码'"><el-input v-model="oldPwd" type="password" show-password /></el-form-item>
         <el-form-item label="新密码"><el-input v-model="newPwd" type="password" show-password /></el-form-item>
         <el-form-item label="确认新密码"><el-input v-model="confirmPwd" type="password" show-password /></el-form-item>
       </el-form>

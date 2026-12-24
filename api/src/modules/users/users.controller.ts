@@ -9,7 +9,7 @@ import { ROLES, PERM } from '../../common/constants';
 import { RequirePerm } from '../../common/decorators/require-perm.decorator';
 import { AuthService } from '../auth/auth.service';
 import { AuditService } from '../../common/audit.service';
-import { getSecret } from '../../runtime-config';
+import { peppered } from '../../common/password';
 
 @Controller('api/users')
 @UseGuards(AuthGuard)
@@ -77,10 +77,17 @@ export class UsersController {
     if (body.status !== undefined) patch.status = body.status;
     if (body.email !== undefined) patch.email = String(body.email).trim();
     if (body.phone !== undefined) patch.phone = String(body.phone).trim();
+    let passwordReset = false;
     if (body.password) {
       if (body.password.length < 8) throw new BadRequestException('密码至少 8 位');
-      patch.passwordHash = await bcrypt.hash(body.password + getSecret('passwordPepper'), 12);
+      // 与登录比对共用同一个 peppered()，杜绝两处口径漂移。
+      patch.passwordHash = await bcrypt.hash(peppered(body.password), 12);
       patch.mustChangePassword = true;
+      // 写入前自校验：哈希口径一旦有任何偏差，立刻报错，不再让「提示成功但登录不了」静默通过。
+      if (!await bcrypt.compare(peppered(body.password), patch.passwordHash)) {
+        throw new BadRequestException('密码写入校验失败，请重试或联系管理员');
+      }
+      passwordReset = true;
     }
     await db.update(schema.users).set(patch).where(eq(schema.users.id, id));
     // 护栏 3：管理员重置他人密码后吊销其全部会话，旧会话立即失效（前端会强制重新登录）
@@ -99,7 +106,29 @@ export class UsersController {
       }
     }
     await this.audit.log('编辑用户', 'users', { userId: user.id, tenantId: user.tenantId, targetId: id, ip: req.ip });
-    return { ok: true, id };
+    // 带上账号名与是否真的重置了密码，前端据此给出明确反馈（登录账号不是姓名）。
+    return { ok: true, id, passwordReset, username: target.username, mustChangePassword: !!patch.mustChangePassword };
+  }
+
+  /**
+   * 只读校验某个账号的密码能否通过登录比对：不写库、不签发 token、不改会话。
+   * 用途：管理员重置密码后在后台直接确认「这串密码到底能不能登」，
+   * 不用去登录页反复猜账号名 / 临时密码 / 强制改密弹窗。审计只记动作，绝不记密码明文。
+   */
+  @Post(':id/verify-password')
+  @RequirePerm('system', PERM.EDIT)
+  async verifyPassword(@Req() req: Request, @Param('id') id: string, @Body() body: { password: string }) {
+    const user = (req as any).authUser as AuthUser;
+    const [target] = await db.select().from(schema.users).where(eq(schema.users.id, id)).limit(1);
+    if (!target) throw new NotFoundException('用户不存在');
+    const password = String(body?.password || '');
+    const match = password ? await bcrypt.compare(peppered(password), target.passwordHash) : false;
+    await this.audit.log('校验账号密码', 'users', { userId: user.id, tenantId: user.tenantId, targetId: id, ip: req.ip });
+    return {
+      ok: true, match,
+      username: target.username, displayName: target.displayName,
+      status: target.status, mustChangePassword: target.mustChangePassword,
+    };
   }
 
   /** 删除用户：不可删自己。 */
