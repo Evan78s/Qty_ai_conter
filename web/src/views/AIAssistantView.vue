@@ -138,6 +138,7 @@ import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import { isToday } from '../composables';
 import AiMedia from '../components/AiMedia.vue';
+import { looksLikeSkillCommand } from '../utils/skill-command';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
 interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; model?: string; createdAt?: number; images?: string[]; skill?: string; kb?: string; media?: any[] }
@@ -350,12 +351,6 @@ function looksLikeImagePath(s: string): boolean {
   return /^([a-zA-Z]:\\|\/).*\.(jpe?g|png|gif|webp|bmp|heic|tiff?)$/i.test(t);
 }
 /** 粗筛 Skill 管理指令：命中才多一次解析调用，普通创作/问答不受影响。后端仍会二次确认（op=none 即按普通对话）。 */
-function looksLikeSkillCommand(s: string): boolean {
-  if (!s) return false;
-  return /(skill|技能|提示词)/i.test(s)
-    && /(安装|新增|添加|装一个|修改|更新|改成|改为|加上|加一条|追加|删掉|删除|卸载|停用|启用|重写|精简|压缩|设为默认)/.test(s);
-}
-
 async function send() {
   const text = input.value.trim();
   const images = pendingImages.value.map((x) => x.url);

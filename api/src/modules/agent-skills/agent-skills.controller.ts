@@ -19,6 +19,7 @@ import { PERM } from '../../common/constants';
 import { RequirePerm } from '../../common/decorators/require-perm.decorator';
 import { AuditService } from '../../common/audit.service';
 import { ensureBuiltinSkills } from '../../common/agent-skill-presets';
+import { getDefaultSkill } from '../../common/skill-presets';
 import { decrypt } from '../../common/crypto';
 import { openAiUrl } from '../../common/openai-url';
 import { parseAiResponse, readAiText } from '../../common/openai-response';
@@ -205,7 +206,7 @@ export class AgentSkillsController {
   }
 
   /** 用系统全局模型把自然语言指令解析成结构化操作；Skill 只是提示词文本，不执行任何脚本。 */
-  private async parseCommand(text: string, rows: any[], scenes: { code: string; name: string; prompt: string }[]): Promise<any> {
+  private async parseCommand(text: string, rows: any[], scenes: { code: string; name: string; prompt: string }[], sceneCode = ''): Promise<any> {
     const all = await db.select().from(schema.aiConfigs);
     const cfg = all.find((c) => c.scope === 'platform' && c.apiKeyEnc) || all.find((c) => c.isDefault && c.apiKeyEnc);
     if (!cfg?.apiKeyEnc) throw new BadRequestException('系统尚未配置全局 AI 模型，无法解析 Skill 指令');
@@ -223,15 +224,22 @@ export class AgentSkillsController {
       scope: r.scope, isDefault: r.isDefault, enabled: r.enabled,
     }));
     const local = pickSkillLocal(text, routable);
-    const target = local.skill ? rows.find((r) => r.id === local.skill?.id) : null;
+    // 只有本地路由「有信心」时才把某个素材 Skill 的原文当目标；否则交给模型按清单与场景原文自己选，
+    // 避免用户说「改对账规则」却把某个素材 Skill 的全文塞进来、误导目标。
+    const target = local.confident && local.skill ? rows.find((r) => r.id === local.skill?.id) : null;
+    const currentScene = sceneCode ? scenes.find((s) => s.code === sceneCode) : undefined;
     const original = [
-      target ? `【Skill 原文】${target.name}\n${String(target.content || '').slice(0, 12000)}` : '',
-      ...scenes.filter((s) => s.prompt).map((s) => `【场景提示词原文】${s.name} [scene:${s.code}]\n${String(s.prompt).slice(0, 12000)}`),
+      target ? `【Skill 原文】${target.name}\n${String(target.content || '').slice(0, 20000)}` : '',
+      // 当前对话场景的提示词给全文（对账 Skill 线上约 1.3 万字，旧版截 12000 会把尾部规则切掉，
+      // 模型按尾部片段做 replace 必然「找不到片段」）；其它场景只列名字，避免多个场景全文一起塞爆上下文。
+      currentScene?.prompt ? `【场景提示词原文·当前对话场景】${currentScene.name} [scene:${currentScene.code}]\n${String(currentScene.prompt).slice(0, 20000)}` : '',
     ].filter(Boolean).join('\n\n') || '（本次未定位到要修改的现有 Skill）';
+    const otherScenes = scenes.filter((s) => s.prompt && s.code !== sceneCode)
+      .map((s) => `[scene:${s.code}] ${s.name}：${String(s.prompt).slice(0, 60).replace(/\s+/g, ' ')}…`).join('\n');
     const system = `你是「Skill 指令解析器」。用户会在对话里用自然语言要求安装、修改、启停或卸载 Skill（Skill 只是一段提示词文本，不是插件或脚本）。
 现有 Skill 清单：
 ${list}
-
+${currentScene ? `\n当前对话场景：${currentScene.name}（scene:${currentScene.code}）。用户就是在这个场景的对话框里说的；若是在补充或修改本场景的识别、核对、写入规则，targetId 填 "scene:${currentScene.code}"、op 填 "update"。\n` : ''}${otherScenes ? `其它场景提示词（仅列名，如需修改也可作目标）：\n${otherScenes}\n` : ''}
 <候选Skill原文>
 ${original}
 </候选Skill原文>
@@ -240,6 +248,7 @@ ${original}
 {"op":"install|update|enable|disable|remove|none","targetId":"","name":"","description":"","scope":"user|global","append":"","replace":[{"from":"","to":""}],"content":"","reason":""}
 规则：
 1. op=none 表示这不是 Skill 管理指令（普通创作/问答/闲聊），其余字段全部留空。判断要保守：只有明确提到安装/新增/修改/更新/停用/启用/卸载/删除某个 Skill 或「提示词」才算管理指令。
+1.5 例外：若上面给出了「当前对话场景」，用户的话即使没出现 skill/技能/提示词，只要是在要求以后按某种方式做（如「以后…都…」「记住：…」「不要再…」「把…改成…」「新增一条规则…」），也视为修改当前场景的提示词：targetId="scene:当前场景code"、op="update"。口语规则补充优先用 append 在末尾追加一段，或用 replace 精确替换原文片段；不要判成 none。
 2. op 非 install/none 时 targetId 必须是清单里存在的 id，也可以是 scene:xxx 形式的场景系统提示词（仅管理员可改，且只允许 op=update）；也可用名称匹配后填对应 id。找不到目标就 op=none 并在 reason 说明。
 3. op=update 修改提示词时优先用 replace（from 必须是候选原文里逐字存在的片段，to 是改后的文字）或 append（在末尾追加一段规则）；只有用户明确要求「重写/整体替换/精简/压缩」才用 content 返回完整新文本，且必须保留与本次改动无关的全部原文规则。
 4. op=install 时 name 必填，content 是一段完整提示词（角色设定 + 输出结构 + 约束），description 一句话说明做什么；scope 默认 user，只有用户明确说「全局/全公司」且是管理员才填 global。可以安装多个 Skill，每次指令安装一个。
@@ -270,14 +279,22 @@ ${original}
     const user = this.user(req);
     const text = String(body.text || '').trim().slice(0, 2000);
     if (!text) return { ok: true, handled: false };
+    // 当前对话场景（对账页传 reconcile、AI 助手传 assistant）：用于把口语化规则补充落到本场景提示词。
+    const sceneCode = String(body.scene || '').trim();
     const rows = await this.visibleRows(user);
     // 「AI 模型与密钥 → Agent Skill 提示词」那套场景系统提示词也纳入可选目标（仅管理员可改）。
     const sceneRows = await db.select().from(schema.aiScenes);
     const scenes = sceneRows
-      .map((s: any) => ({ code: String(s.sceneCode || ''), name: String(s.name || s.sceneCode || ''), prompt: String(s.systemPrompt || '') }))
+      .map((s: any) => {
+        const code = String(s.sceneCode || '');
+        // 场景从未保存过提示词时用内置默认兜底：否则「改对账规则」会找不到 scene:reconcile，
+        // 改完写回库即成为该场景的自定义提示词。
+        const prompt = String(s.systemPrompt || '') || getDefaultSkill(code);
+        return { code, name: String(s.name || code || ''), prompt };
+      })
       .filter((s) => !!s.code && !!s.prompt);
     let cmd: any;
-    try { cmd = await this.parseCommand(text, rows, scenes); }
+    try { cmd = await this.parseCommand(text, rows, scenes, sceneCode); }
     catch (e: any) { throw new BadRequestException(e?.message || 'Skill 指令解析失败'); }
     const op = String(cmd?.op || 'none');
     if (op === 'none' || !SKILL_OPS.has(op)) return { ok: true, handled: false, reason: String(cmd?.reason || '') };

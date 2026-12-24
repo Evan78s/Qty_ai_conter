@@ -190,6 +190,7 @@ import { api } from '../api';
 import { useAppStore } from '../stores/app';
 import { useTableColumns, MAX_TABLE_COLUMNS, isToday } from '../composables';
 import { mapFieldsToLedger, dateFromFields } from '../reconcile-utils';
+import { looksLikeSkillCommand } from '../utils/skill-command';
 
 interface Conv { id: string; title: string; model: string; createdAt: number; updatedAt: number }
 interface Msg { id?: string; role: 'user' | 'assistant' | 'error'; content: string; fields?: Record<string, any>; model?: string; images?: string[] }
@@ -643,6 +644,26 @@ async function sendAgent() {
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
   try {
+    // 自然语言改规则 / 改 Skill：命中就直接走 Skill 指令通道（改的是本页用的「对账核对」场景提示词），
+    // 不把这句当对账数据送进模型。handled=false 说明其实是普通对账内容，继续正常流程。
+    if (looksLikeSkillCommand(text) && !images.length) {
+      let cmd: any = null;
+      try { cmd = await api.agentSkillCommand({ text, scene: 'reconcile' }); }
+      catch (e: any) { ElMessage.warning(e?.message || 'Skill 指令处理失败，已按普通对账继续'); }
+      if (cmd?.handled) {
+        const okMsg = `🛠 ${cmd.message}`;
+        messages.value.push({ role: 'assistant', content: okMsg });
+        pendingImages.value = [];
+        if (convId) {
+          await api.aiMessagesAppend(convId, [
+            { role: 'user', content: userText },
+            { role: 'assistant', content: okMsg },
+          ]).catch(() => {});
+          await loadConversations();
+        }
+        return;
+      }
+    }
     const data = await api.reconcileAgent({
       storeId: app.currentStore,
       messages: history,
