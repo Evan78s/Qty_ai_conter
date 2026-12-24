@@ -129,12 +129,20 @@
           </el-collapse-item>
           <el-collapse-item title="故障排查 · 纠正历史写错的日期（仅修日期，不动金额）" name="repair-date">
             <div class="rollup-box">
-              <div class="rollup-tip">用于修复「AI 把对账日算错，整天的账写到另一天」的历史脏数据：系统读取<b>最近一条本地对账留痕</b>，从报账原文取业务日，把台账里那行错误日期改成正确日期（不删行、不改金额与其它字段），随后自动重算当月周月汇总。<b>业务日已存在台账行时会拒绝覆盖</b>，避免冲掉正确数据。</div>
+              <div class="rollup-tip">用于修复「AI 把对账日算错，整天的账写到另一天」的历史脏数据：系统<b>扫描全部本地对账留痕</b>，找出「留痕日期 ≠ 报账原文业务日」的记录，默认修最近一条（已正确的留痕自动跳过）；只改台账那行的日期列，不删行、不动金额，随后自动重算当月周月汇总。<b>业务日已存在台账行时会拒绝覆盖</b>，避免冲掉正确数据。</div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-                <el-button :loading="repairing" @click="runRepairDate">按业务日纠正最近一次写入</el-button>
+                <el-button :loading="repairing" @click="runRepairDate()">按业务日纠正写错的日期</el-button>
+                <el-button :loading="repairing" @click="scanRepairDate">只扫描待纠正留痕</el-button>
                 <el-input v-model="repairDateInput" placeholder="可选：指定业务日 YYYY-MM-DD" style="width:210px" />
               </div>
               <div v-if="repairNote" class="wp-img" style="margin-top:8px">{{ repairNote }}</div>
+              <div v-if="repairCandidates.length" style="margin-top:10px">
+                <div class="mini-note" style="margin-bottom:6px">待纠正留痕（{{ repairRemaining }} 条，按时间从近到远）：</div>
+                <div v-for="c in repairCandidates" :key="c.id" style="display:flex;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line2);font-size:12px">
+                  <span style="flex:1">{{ c.from }} → {{ c.to }} <span style="color:var(--ink2)">（{{ fmtTime(c.updatedAt) }} · {{ c.id }}）</span></span>
+                  <el-button size="small" text type="primary" :loading="repairing" @click="runRepairDate(c.id)">修这条</el-button>
+                </div>
+              </div>
             </div>
           </el-collapse-item>
         </el-collapse>
@@ -237,24 +245,37 @@ const dateFixes = ref<string[]>([]);
 const repairing = ref(false);
 const repairNote = ref('');
 const repairDateInput = ref('');
+const repairCandidates = ref<any[]>([]);
+const repairRemaining = ref(0);
 /** 从最近一条用户输入里提取业务日；AI 自己算的毫秒戳曾把 12/21 算成 12/23，不能信。 */
 function bizDateFromMessages(): string {
   const bj = new Date(Date.now() + 8 * 3600 * 1000);
   const year = bj.getUTCFullYear();
   const today = `${year}-${String(bj.getUTCMonth() + 1).padStart(2, '0')}-${String(bj.getUTCDate()).padStart(2, '0')}`;
   const pad = (n: any) => String(n).padStart(2, '0');
+  const clamp = (y: number, m: any, d: any) => {
+    let r = `${y}-${pad(m)}-${pad(d)}`;
+    // 相对今天超过 7 天属于未来单据，按跨年（今天 1 月、单据 12 月）回退一年
+    if (Date.parse(`${r}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`) > 7 * 86400000) {
+      r = `${y - 1}-${pad(m)}-${pad(d)}`;
+    }
+    return r;
+  };
   const lines = messages.value.filter((m) => m.role === 'user').map((m) => m.content || '');
   for (let i = lines.length - 1; i >= 0; i--) {
     const s = lines[i];
+    // 报账原文的「日期：12月22日 / 日期：2026-12-22」是权威，优先于文本里任何别的日期
+    // （否则用户提到「写到23号去了」或系统日期时会被误取成业务日）。
+    const labeled = s.match(/日期\s*[:：]\s*(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})/);
+    if (labeled) return `${labeled[1]}-${pad(labeled[2])}-${pad(labeled[3])}`;
+    const labeledMd = s.match(/日期\s*[:：]\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/);
+    if (labeledMd) return clamp(year, labeledMd[1], labeledMd[2]);
+    // 退化：只在明显是报账文本时才取整条消息里的第一个日期
+    if (!/实操总金额|总营业额|总到店人数/.test(s)) continue;
     const full = s.match(/(\d{4})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})/);
     if (full) return `${full[1]}-${pad(full[2])}-${pad(full[3])}`;
     const md = s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?/);
-    if (!md) continue;
-    let r = `${year}-${pad(md[1])}-${pad(md[2])}`;
-    if (Date.parse(`${r}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`) > 7 * 86400000) {
-      r = `${year - 1}-${pad(md[1])}-${pad(md[2])}`;
-    }
-    return r;
+    if (md) return clamp(year, md[1], md[2]);
   }
   return '';
 }
@@ -361,10 +382,11 @@ function applyAgentResult(content: string): Record<string, any> | null {
     : null;
   const fields = flat ? mapFieldsToLedger(flat, ledgerFields.value) : null;
   if (fields) lastFields.value = fields;
-  // 右侧「对账日期」自动切到报账原文的业务日，AI 计划里的时间戳只作兜底
+  // 右侧「对账日期」只认报账原文的业务日。AI 自己算的毫秒戳不可信
+  // （v2.8.79 之前用它回退，把 12/22 的账按 1798051200000 切成了 12-24）。
+  // 提取不到时保持上一次/后端返回的业务日，绝不用 AI 时间戳覆盖日期框。
   const bd = bizDateFromMessages();
-  bizDate.value = bd || (fields ? dateFromFields(fields) : '') || '';
-  if (bizDate.value) date.value = bizDate.value;
+  if (bd) { bizDate.value = bd; date.value = bd; }
   return fields;
 }
 
@@ -747,8 +769,8 @@ async function runPreview() {
   autoFixNote.value = '';
   try {
     const f: any = { ...(lastFields.value as any) };
-    const aiDate = dateFromFields(f);
-    const finalDate = bizDateFromMessages() || aiDate || date.value;
+    // 业务日只取自报账原文或后端已确认的业务日；AI 时间戳不再参与日期选择。
+    const finalDate = bizDateFromMessages() || bizDate.value || date.value;
     if (finalDate !== date.value) date.value = finalDate;
     bizDate.value = finalDate;
     const res: any = await api.reconcilePreview({
@@ -808,9 +830,8 @@ async function saveReconcile() {
   for (const alias of ['门店', '门店名称', '店铺', '店名', 'store']) if (alias !== storeCol) delete f[alias];
   f[storeCol] = storeName.value === '全部门店' ? '全部门店' : storeName.value;
   const revenue = f['总营业额'] ?? f['营业额'] ?? f['总营业额(元)'] ?? '';
-  // 日期以报账原文的业务日为准，AI 计划里的时间戳只作兜底（日期框在 AI 返回时已自动同步）
-  const aiDate = dateFromFields(f);
-  const finalDate = bizDateFromMessages() || aiDate || date.value;
+  // 日期以报账原文的业务日为准，后端 sync 还会再按原文纠偏一次；AI 时间戳不参与。
+  const finalDate = bizDateFromMessages() || bizDate.value || date.value;
   if (finalDate !== date.value) date.value = finalDate;
   bizDate.value = finalDate;
   try {
@@ -912,21 +933,41 @@ async function runRollup() {
   finally { rolling.value = false; }
 }
 
-/** 历史脏数据恢复：把最近一次写错日期的台账行改到报账原文的业务日。 */
-async function runRepairDate() {
+/** 只扫描，不写任何数据：列出所有「留痕日期 ≠ 报账原文业务日」的历史脏行。 */
+async function scanRepairDate() {
+  repairing.value = true;
+  repairNote.value = '';
+  try {
+    const r: any = await api.reconcileRepairDate({ storeId: app.currentStore, scanOnly: true });
+    repairCandidates.value = Array.isArray(r.candidates) ? r.candidates : [];
+    repairRemaining.value = Number(r.remaining ?? repairCandidates.value.length);
+    repairNote.value = r.message || '扫描完成';
+    ElMessage.info(repairNote.value);
+  } catch (e: any) { repairNote.value = e.message || '扫描失败'; ElMessage.error(repairNote.value); }
+  finally { repairing.value = false; }
+}
+
+/** 历史脏数据恢复：把写错日期的台账行改到报账原文的业务日（可指定某条留痕）。 */
+async function runRepairDate(id?: string) {
   const want = repairDateInput.value.trim();
   if (want && !/^\d{4}-\d{2}-\d{2}$/.test(want)) return ElMessage.warning('业务日格式应为 YYYY-MM-DD');
   try {
     await ElMessageBox.confirm(
-      `将读取最近一条本地对账留痕，按${want ? `指定业务日 ${want}` : '报账原文里的业务日'}，把台账中日期写错的那一行改到正确日期（只改日期列，不改金额与其它字段），并自动重算当月周月汇总。\n\n确定继续吗？`,
+      `将${id ? '针对指定的这条留痕' : '扫描全部本地留痕并修最近一条日期不一致的记录'}，按${want ? `指定业务日 ${want}` : '报账原文里的业务日'}，把台账中日期写错的那一行改到正确日期（只改日期列，不改金额与其它字段），并自动重算当月周月汇总。\n\n确定继续吗？`,
       '纠正历史写错的日期', { type: 'warning', confirmButtonText: '确认纠正', cancelButtonText: '取消' },
     );
   } catch { return; }
   repairing.value = true;
   repairNote.value = '';
   try {
-    const r: any = await api.reconcileRepairDate({ storeId: app.currentStore, ...(want ? { date: want } : {}) });
-    repairNote.value = r.message || (r.ok ? '已完成' : '未能修复');
+    const r: any = await api.reconcileRepairDate({
+      storeId: app.currentStore,
+      ...(want ? { date: want } : {}),
+      ...(id ? { recordId: id } : {}),
+    });
+    if (Array.isArray(r.candidates)) repairCandidates.value = r.candidates;
+    if (r.remaining !== undefined) repairRemaining.value = Number(r.remaining);
+    repairNote.value = (r.message || (r.ok ? '已完成' : '未能修复')) + (r.remaining ? `；还剩 ${r.remaining} 条待纠正` : '');
     if (r.ok && r.changed) {
       bizDate.value = r.bizDate || bizDate.value;
       date.value = r.bizDate || date.value;

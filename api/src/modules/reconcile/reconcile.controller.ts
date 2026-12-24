@@ -1103,33 +1103,59 @@ export class ReconcileController {
    */
   @Post('repair-date')
   @RequirePerm('reconcile', PERM.EDIT)
-  async repairDate(@Req() req: Request, @Body() body: { storeId?: string; date?: string }) {
+  async repairDate(@Req() req: Request, @Body() body: { storeId?: string; date?: string; recordId?: string; scanOnly?: boolean }) {
     const user = (req as any).authUser as AuthUser;
     const storeId = !body.storeId || body.storeId === 'all' ? '' : body.storeId;
     const rows = await db.select().from(schema.bizRecords)
       .where(and(eq(schema.bizRecords.bizType, 'reconcile'), eq(schema.bizRecords.storeId, storeId)))
       .limit(500);
-    const latest = rows.sort((a: any, b: any) => Number(b.updatedAt || 0) - Number(a.updatedAt || 0))[0];
-    if (!latest) return { ok: false, changed: 0, message: '没有找到本地对账留痕' };
-    let payload: any = {};
-    try { payload = JSON.parse(latest.payload || '{}'); } catch { /* 空 payload 也继续用文本提取 */ }
-    const bizDate = String(body.date || '').trim() || extractBizDate(payload.text || '');
-    const wrongDate = this.feishu.dateCellToYMD(payload.date) || String(payload.date || '');
-    if (!bizDate) return { ok: false, changed: 0, message: '最近一次留痕里没能从报账原文提取业务日期，请在调用时显式指定 date' };
-    if (bizDate === wrongDate) return { ok: true, changed: 0, bizDate, wrongDate, message: `留痕日期已是 ${bizDate}，无需修复` };
+    if (!rows.length) return { ok: false, changed: 0, message: '没有找到本地对账留痕' };
+    // 扫描全部留痕，找「留痕日期 ≠ 报账原文业务日」的历史脏数据。
+    // 只看最近一条会失效：最近一条常常已是正确写入，按钮直接返回「无需修复」，
+    // 而之前写错的那条（例如 12-23 那行 21 号的账）永远修不到。
+    const want = String(body.date || '').trim();
+    const parsed = rows.map((r: any) => {
+      let p: any = {};
+      try { p = JSON.parse(r.payload || '{}'); } catch { /* 空 payload 也继续用文本提取 */ }
+      return {
+        row: r, payload: p,
+        bizDate: extractBizDate(String(p.text || '')),
+        wrongDate: this.feishu.dateCellToYMD(p.date) || String(p.date || ''),
+      };
+    });
+    const candidates = parsed
+      .filter((x: any) => x.bizDate && x.wrongDate && x.bizDate !== x.wrongDate)
+      .sort((a: any, b: any) => Number(b.row.updatedAt || 0) - Number(a.row.updatedAt || 0));
+    const list = candidates.slice(0, 20).map((x: any) => ({
+      id: x.row.id, from: x.wrongDate, to: x.bizDate, updatedAt: Number(x.row.updatedAt || 0),
+    }));
+    if (body.scanOnly) return {
+      ok: true, changed: 0, candidates: list, remaining: list.length,
+      message: list.length ? `扫描完成：发现 ${list.length} 条「留痕日期与报账原文业务日不一致」的记录（按时间从近到远列出）` : '扫描完成：没有发现日期写错的留痕',
+    };
+    const target = body.recordId ? parsed.find((x: any) => x.row.id === body.recordId) : candidates[0];
+    if (!target) return {
+      ok: false, changed: 0, candidates: list, remaining: list.length,
+      message: body.recordId ? '没找到指定的对账留痕' : '扫描全部本地留痕，没有发现「留痕日期与报账原文业务日不一致」的记录，无需修复',
+    };
+    const { row: latest, payload } = target;
+    const bizDate = want || target.bizDate;
+    const wrongDate = target.wrongDate;
+    if (!bizDate) return { ok: false, changed: 0, candidates: list, remaining: list.length, message: '该留痕的报账原文里没能提取业务日期，请在调用时显式指定 date' };
+    if (bizDate === wrongDate) return { ok: true, changed: 0, bizDate, wrongDate, candidates: list, remaining: list.length, message: `留痕日期已是 ${bizDate}，无需修复` };
     const binding = await this.binding(storeId);
     const tableId = await this.feishu.resolveLedgerTable(binding);
     const built = await this.normalizeTableFields(binding, tableId, {});
     const dateCol = BIZ_DATE_COLS.includes(built.dateKey) ? built.dateKey : '';
-    if (!dateCol) return { ok: false, changed: 0, bizDate, wrongDate, message: '没找到台账的主业务日期列，请在飞书里手动核对' };
+    if (!dateCol) return { ok: false, changed: 0, bizDate, wrongDate, candidates: list, remaining: list.length, message: '没找到台账的主业务日期列，请在飞书里手动核对' };
     const results = Array.isArray(payload.feishuResults) ? payload.feishuResults : [];
     const ledgerHit = results.find((r: any) => r.tableId === tableId && (r.action === 'created' || r.action === 'updated') && r.recordId);
     const recordId = String(ledgerHit?.recordId || await this.feishu.findRecordIdByDate(binding, tableId, dateCol, wrongDate) || '');
-    if (!recordId) return { ok: false, changed: 0, bizDate, wrongDate, message: `没找到日期为 ${wrongDate} 的错误台账行，可能已手动修复` };
+    if (!recordId) return { ok: false, changed: 0, bizDate, wrongDate, candidates: list, remaining: list.length, message: `没找到日期为 ${wrongDate} 的错误台账行，可能已手动修复` };
     // 目标日已有行时不覆盖，避免把正确数据冲掉
     const targetId = await this.feishu.findRecordIdByDate(binding, tableId, dateCol, bizDate);
     if (targetId && targetId !== recordId) {
-      return { ok: false, changed: 0, bizDate, wrongDate, recordId, message: `${bizDate} 已有台账行（${targetId}），为避免覆盖，请在飞书里核对后手动删除 ${wrongDate} 那行` };
+      return { ok: false, changed: 0, bizDate, wrongDate, recordId, candidates: list, remaining: list.length, message: `${bizDate} 已有台账行（${targetId}），为避免覆盖，请在飞书里核对后手动删除 ${wrongDate} 那行` };
     }
     const ms = bizDateMs(bizDate);
     const val = built.dateSeconds ? Math.floor(ms / 1000) : ms;
@@ -1148,6 +1174,8 @@ export class ReconcileController {
     } catch (e: any) { rollup = { ok: false, error: e?.message || '当月汇总重算失败' }; }
     return {
       ok: true, changed: 1, bizDate, wrongDate, recordId, tableId, dateCol, rollup,
+      candidates: list.filter((x: any) => x.id !== latest.id),
+      remaining: Math.max(0, candidates.length - 1),
       message: `已把「${wrongDate}」那行的日期改为「${bizDate}」，金额与其它字段未改动；${bizDate.slice(0, 7)} 的周月汇总已自动重算`,
     };
   }

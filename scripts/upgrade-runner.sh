@@ -152,6 +152,15 @@ if [ -f "$WEB_ROOT/sw.js" ]; then
     log "警告：Service Worker 壳版本注入失败，升级后可能需要手动强刷一次"
   fi
 fi
+# 版本文件：index.html 内联脚本比对 commit 变化即可清缓存 + 注销旧 SW，
+# 不依赖任何 JS chunk（旧 chunk 被缓存时，主 JS 里的自愈逻辑根本跑不起来）。
+python3 - "$WEB_ROOT/version.json" "$COMMIT" <<'PY'
+import json, sys, time
+path, commit = sys.argv[1], sys.argv[2]
+with open(path, 'w', encoding='utf-8') as f:
+    json.dump({'commit': commit, 'at': int(time.time() * 1000)}, f, ensure_ascii=False)
+PY
+log "已写入前端版本文件 version.json：${COMMIT}"
 chown -R "$RUN_USER":"$RUN_USER" "$WEB_ROOT" 2>/dev/null || true
 
 # 5. 重启后端（最后一步，重启会让本次 HTTP 连接断开，前端靠轮询感知完成）

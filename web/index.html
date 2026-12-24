@@ -17,6 +17,33 @@
   <meta name="description" content="鵲太醫 · 养生馆 AI 增效多媒体推广运营管理工作台" />
 
   <script>
+    // 升级自愈（内联在 index.html，不依赖任何 JS chunk）：
+    // 旧 chunk 被 SW 缓存锁住时，主 JS 里的自愈代码根本不会执行，
+    // 于是「一键升级后页面还是旧版」会一直循环。这里比对升级器生成的 /version.json，
+    // commit 变化即清 caches + 注销旧 SW + 重载一次（sessionStorage 防循环）。
+    (function () {
+      try {
+        if (!('caches' in window) || !window.fetch) return;
+        fetch('/version.json?t=' + Date.now(), { cache: 'no-store' })
+          .then(function (r) { return r.ok ? r.json() : null; })
+          .then(function (v) {
+            if (!v || !v.commit) return;
+            var prev = localStorage.getItem('qty_build_commit');
+            if (!prev || prev === v.commit) { localStorage.setItem('qty_build_commit', v.commit); return; }
+            if (sessionStorage.getItem('qty_build_healed') === v.commit) return;
+            sessionStorage.setItem('qty_build_healed', v.commit);
+            localStorage.setItem('qty_build_commit', v.commit);
+            var jobs = [caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); })];
+            if ('serviceWorker' in navigator) {
+              jobs.push(navigator.serviceWorker.getRegistrations().then(function (rs) {
+                return Promise.all(rs.map(function (r) { return r.unregister(); }));
+              }));
+            }
+            Promise.all(jobs)['catch'](function () {}).then(function () { location.reload(); });
+          })['catch'](function () {});
+      } catch (e) {}
+    })();
+
     // 注册 Service Worker（仅生产/https 或 localhost；演示模式跳过以免干扰本地调试）
     if ('serviceWorker' in navigator && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
       window.addEventListener('load', function () {
