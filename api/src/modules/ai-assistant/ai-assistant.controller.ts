@@ -1,11 +1,12 @@
 import { Controller, Get, Post, Patch, Delete, Body, Param, Query, Req, UseGuards, HttpCode, BadRequestException, NotFoundException } from '@nestjs/common';
 import { Request } from 'express';
-import { eq, and, desc, asc } from 'drizzle-orm';
+import { eq, and, desc, asc, gte } from 'drizzle-orm';
 import { db, schema } from '../../db';
 import { newId } from '../../db/schema';
 import { AuthGuard } from '../../common/guards/auth.guard';
 import { AuthUser } from '../../common/context';
 import { AuditService } from '../../common/audit.service';
+import { purgeIfDue, retentionCutoff, AI_CONV_RETENTION_DAYS } from '../../common/conversation-retention';
 
 /**
  * AI 助手会话：每个登录用户的对话独立保存在服务器 MySQL，按 user_id 严格隔离。
@@ -36,21 +37,31 @@ export class AiAssistantController {
   async listConversations(@Req() req: Request, @Query('scene') scene?: string) {
     const user = this.user(req);
     const sc = this.scene(scene);
+    // v2.8.82：惰性清理兜底（1 小时节流）+ 列表只返回 15 天内的会话。
+    // 即使定时清理还没跑，界面也不会显示过期会话；消息正文仍按本人会话归属校验。
+    await purgeIfDue();
+    const cutoff = retentionCutoff();
     const rows = await db.select().from(schema.aiConversations)
-      .where(and(eq(schema.aiConversations.userId, user.id), eq(schema.aiConversations.scene, sc)))
+      .where(and(
+        eq(schema.aiConversations.userId, user.id),
+        eq(schema.aiConversations.scene, sc),
+        gte(schema.aiConversations.updatedAt, cutoff),
+      ))
       .orderBy(desc(schema.aiConversations.updatedAt));
     return rows.map((r) => ({
       id: r.id, title: r.title, model: r.model,
       createdAt: r.createdAt, updatedAt: r.updatedAt,
+      retentionDays: AI_CONV_RETENTION_DAYS,
     }));
   }
 
-  /** 新建会话；可带首条用户消息一并落库。对账 Agent 场景最多保留 100 个（每天新会话也要留足历史记忆），超出自动淘汰最旧的。 */
+  /** 新建会话；可带首条用户消息一并落库。对账 Agent 场景最多保留 100 个，且全部会话统一保留 15 天，超出自动淘汰最旧的。 */
   @Post('conversations')
   @HttpCode(200)
   async createConversation(@Req() req: Request, @Body() body: { title?: string; firstMessage?: string; model?: string; scene?: string }) {
     const user = this.user(req);
     const sc = this.scene(body?.scene);
+    await purgeIfDue();
     const now = Date.now();
     const id = newId('conv');
     if (sc === 'reconcile') {
@@ -149,12 +160,16 @@ export class AiAssistantController {
     return { ok: true, count: rows.length };
   }
 
-  /** 校验会话属于当前用户，否则 404（不泄露他人会话是否存在）。 */
+  /** 校验会话属于当前用户且未过 15 天保留期，否则 404（不泄露他人/过期会话是否存在）。 */
   private async ownConversation(userId: string, id: string) {
     const [row] = await db.select().from(schema.aiConversations)
-      .where(and(eq(schema.aiConversations.id, id), eq(schema.aiConversations.userId, userId)))
+      .where(and(
+        eq(schema.aiConversations.id, id),
+        eq(schema.aiConversations.userId, userId),
+        gte(schema.aiConversations.updatedAt, retentionCutoff()),
+      ))
       .limit(1);
-    if (!row) throw new NotFoundException('会话不存在');
+    if (!row) throw new NotFoundException('会话不存在或已超过 15 天保留期');
     return row;
   }
 }

@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <div class="page-title">AI 助手</div>
-        <div class="page-desc">每个账号独立保存对话 · 新建会话、随时回看历史 · 数据存服务器，多端一致</div>
+        <div class="page-desc">每个账号独立保存对话 · 新建会话、随时回看历史 · 数据存服务器，多端一致 · 保留最近 15 天，过期自动清除</div>
       </div>
       <div class="head-actions">
         <el-button v-if="currentId && messages.length" @click="copyAll">
@@ -136,7 +136,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus, DocumentCopy, Download } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
-import { isToday } from '../composables';
+// v2.8.82：会话保留 15 天，与后端 AI_CONV_RETENTION_DAYS 一致
 import AiMedia from '../components/AiMedia.vue';
 import { looksLikeSkillCommand } from '../utils/skill-command';
 
@@ -429,11 +429,11 @@ async function send() {
 
 onMounted(async () => {
   await loadConversations();
-  // 每天自动开新会话：旧会话全部留在列表当记忆，但不再接着昨天的聊。
-  // 同一天内切走回来仍恢复刚才那条（不打断当天工作）；隔天首次进入则进入新会话待发状态。
+  // v2.8.82 起：15 天内重新进页面恢复刚才那条会话与历史对话（不再隔天就空白）；
+  // 15 天前的会话由后端自动清除，列表里也不会再有。
   const last = localStorage.getItem(lastConvKey.value);
   const lastConv = last ? conversations.value.find((c) => c.id === last) : null;
-  if (lastConv && isToday(lastConv.createdAt)) await openConversation(lastConv.id);
+  if (lastConv && Date.now() - (lastConv.createdAt || 0) < 15 * 24 * 3600 * 1000) await openConversation(lastConv.id);
   else await newConversation();
 });
 </script>

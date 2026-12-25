@@ -27,6 +27,7 @@ import { InstallGuard } from './common/guards/install.guard';
 import { Reflector } from '@nestjs/core';
 import { isInstalled } from './runtime-config';
 import { runMigrate } from './db/migrate';
+import { purgeExpiredConversations } from './common/conversation-retention';
 import './db/index'; // 初始化数据库连接池（未安装时用占位配置，不实际连接）
 
 @Module({
@@ -71,6 +72,17 @@ async function bootstrap() {
   const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '127.0.0.1' : '0.0.0.0');
   await app.listen(port, host);
   console.log(`[API] running on http://${host}:${port}`);
+  if (isInstalled()) {
+    // v2.8.82：AI 对话信息保留 15 天，15 天前自动清除。
+    // 启动后延迟 5 秒清一次（等连接池就绪），之后每 6 小时自动清；
+    // 会话列表/新建会话还有 1 小时节流的惰性清理兜底，服务重启不频繁也不会留旧数据。
+    const purge = () => purgeExpiredConversations()
+      .catch((e: any) => console.error('[API] 会话过期清理失败:', e?.message || e));
+    const first = setTimeout(purge, 5000);
+    const timer = setInterval(purge, 6 * 3600 * 1000);
+    if (typeof (first as any).unref === 'function') (first as any).unref();
+    if (typeof (timer as any).unref === 'function') (timer as any).unref();
+  }
   console.log(`[API] 安装状态: ${isInstalled() ? '已安装' : '未安装 → 访问 /setup 完成初始化'}`);
 }
 bootstrap();

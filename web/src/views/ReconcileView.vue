@@ -13,18 +13,18 @@
       <div class="card"><div class="card-h"><h3>对账 Agent</h3><span class="page-desc">识别台账字段 · 可上传图片解读 · 使用管理员配置的 Skill</span></div><div class="card-b" style="padding:0">
         <div class="conv-bar">
           <el-select v-model="currentId" placeholder="新对话（未保存）" size="small" clearable @change="openConversation" style="flex:1;min-width:0">
-            <el-option v-for="c in conversations" :key="c.id" :label="c.title" :value="c.id" />
+            <el-option v-for="c in conversations" :key="c.id" :label="convLabel(c)" :value="c.id" />
           </el-select>
           <el-button size="small" @click="newConversation">新建</el-button>
           <el-button v-if="currentId" size="small" link title="重命名" @click="renameConversation">✎</el-button>
           <el-button v-if="currentId" size="small" link title="删除" @click="deleteConversation">🗑</el-button>
-          <span class="conv-count">{{ conversations.length }}/{{ MAX_CONVS }}</span>
+          <span class="conv-count" title="对话信息保留 15 天，15 天前自动清除">近 15 天 {{ conversations.length }}/{{ MAX_CONVS }}</span>
         </div>
         <div ref="chatBody" class="agent-body" :class="{ dragging: dragging }" @dragenter.prevent="onDragEnter" @dragover.prevent="onDragOver" @dragleave.prevent="onDragLeave" @drop.prevent="onDrop">
           <div v-if="!messages.length" class="agent-empty">
             <div class="empty-icon">✦</div>
             <div class="empty-title">把对账单交给 Agent</div>
-            <div class="empty-desc">粘贴收银文本、上传截图或直接拖图片进来，识别台账字段。每天自动开新会话，历史对话都留着可回看。</div>
+            <div class="empty-desc">粘贴收银文本、上传截图或直接拖图片进来，识别台账字段。对话自动保存 15 天，左上角下拉可回看历史会话；15 天前自动清除。</div>
             <div class="quick-group"><span>对账</span><div class="quick-list">
               <button v-for="q in reconcilePrompts" :key="q" class="quick" @click="input = q">{{ q }}</button>
             </div></div>
@@ -206,7 +206,7 @@ import { ElMessage, ElMessageBox } from 'element-plus';
 import { Delete } from '@element-plus/icons-vue';
 import { api } from '../api';
 import { useAppStore } from '../stores/app';
-import { useTableColumns, MAX_TABLE_COLUMNS, isToday } from '../composables';
+import { useTableColumns, MAX_TABLE_COLUMNS } from '../composables';
 import { mapFieldsToLedger, dateFromFields } from '../reconcile-utils';
 import { looksLikeSkillCommand } from '../utils/skill-command';
 
@@ -492,14 +492,29 @@ async function loadRemote() {
 // 记住「上次打开的会话」（只存会话 ID，消息正文仍读后端，按用户隔离不串号）
 const lastConvKey = computed(() => `reconcile:lastConv:${app.user?.id || 'anon'}`);
 
+// v2.8.82：对话信息保留 15 天（与后端 AI_CONV_RETENTION_DAYS 一致），15 天前自动清除。
+const RETENTION_MS = 15 * 24 * 3600 * 1000;
+function withinRetention(t: number) { return !!t && Date.now() - t < RETENTION_MS; }
+/** 历史会话下拉带日期与相对天数，15 天内的对话一眼能找到。 */
+function convLabel(c: Conv): string {
+  const t = c.updatedAt || c.createdAt || 0;
+  if (!t) return c.title;
+  const bj = new Date(t + 8 * 3600 * 1000);
+  const md = `${String(bj.getUTCMonth() + 1).padStart(2, '0')}-${String(bj.getUTCDate()).padStart(2, '0')}`;
+  const days = Math.max(0, Math.floor((Date.now() - t) / 86400000));
+  const rel = days === 0 ? '今天' : days === 1 ? '昨天' : `${days} 天前`;
+  return `${md} ${rel} · ${c.title}`;
+}
+
 onMounted(async () => {
   loadLocal(); loadRemote();
   await loadConversations();
-  // 每天自动开新会话：旧会话全部留在列表当记忆，但不再接着昨天的聊。
-  // 同一天内切走回来仍恢复刚才那条（不打断当天工作）；隔天首次进入则进入新会话待发状态。
+  // v2.8.82 起：15 天内重新进页面会恢复刚才的会话与历史对话（不再隔天就空白，
+  // 免得误以为「没保存历史对话」）；自动恢复时只回看消息，不自动生成写入方案，
+  // 避免把上次的对账方案带出来误写。手动从下拉点开历史会话仍会恢复方案。
   const last = localStorage.getItem(lastConvKey.value);
   const lastConv = last ? conversations.value.find((c) => c.id === last) : null;
-  if (lastConv && isToday(lastConv.createdAt)) await openConversation(lastConv.id);
+  if (lastConv && withinRetention(lastConv.updatedAt || lastConv.createdAt)) await openConversation(lastConv.id, false);
   else await newConversation();
 });
 
@@ -508,7 +523,7 @@ async function loadConversations() {
   try {
     const data = await api.aiConversations('reconcile');
     conversations.value = Array.isArray(data) ? data : [];
-  } catch { /* 会话列表加载失败不阻断主流程 */ }
+  } catch (e: any) { ElMessage.warning(e?.message || '历史会话列表加载失败，请刷新页面重试'); }
 }
 async function newConversation() {
   currentId.value = '';
@@ -524,7 +539,7 @@ async function newConversation() {
   pendingImages.value = [];
   scrollChat();
 }
-async function openConversation(id: string) {
+async function openConversation(id: string, restorePlan = true) {
   if (!id || id === currentId.value) return;
   currentId.value = id;
   localStorage.setItem(lastConvKey.value, id);
@@ -540,15 +555,18 @@ async function openConversation(id: string) {
   try {
     const data = await api.aiMessages(id);
     messages.value = Array.isArray(data) ? data : [];
-    // 回看历史时把最近一条识别到的字段/写入计划恢复到右侧，方便继续写入
-    for (let i = messages.value.length - 1; i >= 0; i--) {
-      const content = messages.value[i].content || '';
-      const f = extractFields(content);
-      const plan = extractPlan(extractAgentJson(content));
-      if (f || plan) {
-        applyAgentResult(content);
-        await runPreview(); // 回看历史也生成写入方案
-        break;
+    // 手动点开历史会话时把最近一条识别到的字段/写入计划恢复到右侧，方便继续写入；
+    // 进页面自动恢复（restorePlan=false）只回看消息，不自动带出旧方案。
+    if (restorePlan) {
+      for (let i = messages.value.length - 1; i >= 0; i--) {
+        const content = messages.value[i].content || '';
+        const f = extractFields(content);
+        const plan = extractPlan(extractAgentJson(content));
+        if (f || plan) {
+          applyAgentResult(content);
+          await runPreview(); // 回看历史也生成写入方案
+          break;
+        }
       }
     }
     scrollChat();
@@ -674,6 +692,12 @@ function looksLikeImagePath(s: string): boolean {
   return /^([a-zA-Z]:\\|\/).*\.(jpe?g|png|gif|webp|bmp|heic|tiff?)$/i.test(t);
 }
 
+/** 对话落库失败要让用户看见，否则「没保存历史对话」会变成无声故障（v2.8.82）。 */
+function reportSaveError(e: any) {
+  ElMessage({ type: 'warning', duration: 6000,
+    message: `对话保存失败：${e?.message || '网络异常'}。本条可能不在 15 天历史里，请刷新页面后重试；历史会话在左上角下拉回看。` });
+}
+
 async function sendAgent() {
   const text = input.value.trim();
   const images = pendingImages.value.map((x) => x.url);
@@ -695,7 +719,7 @@ async function sendAgent() {
       currentId.value = created.id;
       localStorage.setItem(lastConvKey.value, created.id);
       await loadConversations();
-    } catch (e: any) { ElMessage.warning(e?.message || '会话保存失败，本次对话可能不会留痕'); }
+    } catch (e: any) { reportSaveError(e); }
   }
   const convId = currentId.value;
   // 历史消息排除错误提示；图片只随本次请求发，不重复塞进历史
@@ -720,7 +744,7 @@ async function sendAgent() {
         await api.aiMessagesAppend(convId, [
           { role: 'user', content: userText },
           { role: 'assistant', content: reply },
-        ]).catch(() => {});
+        ]).catch((e: any) => reportSaveError(e));
         await loadConversations();
       }
       return;
@@ -749,13 +773,13 @@ async function sendAgent() {
       await api.aiMessagesAppend(convId, [
         { role: 'user', content: storedUserText },
         { role: last.role === 'error' ? 'error' : 'assistant', content: last.content },
-      ]).catch(() => {});
+      ]).catch((e: any) => reportSaveError(e));
       await loadConversations();
     }
   } catch (e: any) {
     const msg = e?.message || 'Agent 处理失败';
     messages.value.push({ role: 'error', content: `⚠️ ${msg}` });
-    if (convId) await api.aiMessagesAppend(convId, [{ role: 'error', content: `⚠️ ${msg}` }]).catch(() => {});
+    if (convId) await api.aiMessagesAppend(convId, [{ role: 'error', content: `⚠️ ${msg}` }]).catch((e: any) => reportSaveError(e));
     if (String(msg).includes('Key')) ElMessage.warning('请先到「AI 模型与密钥」配置系统全局 Key');
     else ElMessage.error(msg);
   } finally {
