@@ -1,6 +1,6 @@
 import { Controller, Get, Post, Body, Param, Query, Req, UseGuards, BadRequestException } from '@nestjs/common';
 import { Request } from 'express';
-import { eq } from 'drizzle-orm';
+import { eq, desc } from 'drizzle-orm';
 import { db, schema } from '../../db';
 import { newId } from '../../db/schema';
 import { AuthGuard } from '../../common/guards/auth.guard';
@@ -90,6 +90,9 @@ interface ReadResult {
  * 配置页含 Webhook 地址与加签密钥，属敏感凭证，仅公司总管理员可访问（SuperOnlyGuard）。
  * v2.8.62 起卡片本体恢复干净模板：逐条链接不再印在卡片上，用户在预览的群卡片窗口里
  * 点开卡片，抽屉详情中才显示每条的 WA Chat URL 并可点击跳转。
+ * v2.8.83 起按用户要求给「发到飞书群」的真实卡片加可点按钮：每条带链接的记录下方
+ * 跟一个「WhatsApp联系」跳转按钮（不是印 URL 文本），客服在群里点一下即可联系客户；
+ * 按钮 URL 仍走 pushUrl() 的 http/https 白名单，取自超管选的「跳转链接列」。
  */
 interface PushConfig {
   webhookUrl: string; webhookSecret: string; chatLink: string; maxItems: number;
@@ -97,13 +100,18 @@ interface PushConfig {
   linkField: string;
 }
 interface PushItem { time: string; customer: string; summary: string; status: string; source: string; url: string }
-/** 群卡片窗口里的一条消息 = 一张卡片；A 模式只有一张「本地预览卡片」（尚未发到飞书群）。 */
+/** 群卡片窗口里的一条消息 = 一张卡片；A 模式只有一张卡片，local=true 表示尚未发到飞书群。 */
 interface PushMessage {
   messageId: string; title: string; template: string; time: string;
-  sender: string; senderType: 'local'; items: PushItem[]; card: any; local: true;
+  sender: string; senderType: 'local' | 'bot'; items: PushItem[]; card: any;
+  local: boolean; sent?: boolean;
 }
 /** 卡片标题固定带这个标记，便于在飞书群里一眼认出本系统推送。 */
 const PUSH_CARD_MARK = 'AI 客服待接待提醒';
+/** 飞书卡片上的跳转按钮文字：客服在群里点它直接联系客户 WhatsApp。 */
+const PUSH_WA_BTN = 'WhatsApp联系';
+/** 审计里的发送留痕 action，同时用来查「上次成功发送到飞书群」的时间。 */
+const PUSH_SENT_ACTION = '客服飞书推送卡片';
 const PUSH_WEBHOOK_RE = /^https:\/\/open\.feishu\.cn\/open-apis\/bot\/v2\/hook\/[A-Za-z0-9_-]+$/;
 /** 群链接只允许飞书官方 applink / open 域名，用于「在飞书打开群」快捷跳转（不是读群凭证）。 */
 const PUSH_LINK_RE = /^https:\/\/(applink\.feishu\.cn|open\.feishu\.cn)\//i;
@@ -763,9 +771,33 @@ export class ServiceRemoteController {
     return new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   }
 
-  /** 固定模板的条目文本：卡片本体不放逐条链接，链接在点开卡片后的详情里给。 */
+  /** 固定模板的条目文本：不印 URL 文本；有链接时提示下面有「WhatsApp联系」按钮，便于客服对上客户。 */
   private pushItemText(it: PushItem, idx: number): string {
-    return `**${idx + 1}. ${it.customer || '未知客户'}**｜${it.time || '—'}\n摘要：${it.summary || '—'}\n状态：${it.status || '—'}　来源：${it.source || '—'}`;
+    const base = `**${idx + 1}. ${it.customer || '未知客户'}**｜${it.time || '—'}\n摘要：${it.summary || '—'}\n状态：${it.status || '—'}　来源：${it.source || '—'}`;
+    return this.pushUrl(it.url) ? `${base}\n👇 点下方「${PUSH_WA_BTN}」直接联系客户` : base;
+  }
+
+  /**
+   * 飞书卡片 1.0 的跳转按钮组件：一条记录一个按钮，文字固定「WhatsApp联系」。
+   * url 只取 pushUrl() 白名单校验过的值（http/https、无空白和括号），未登记链接不生成按钮。
+   */
+  private pushAction(it: PushItem): any | null {
+    const url = this.pushUrl(it.url);
+    if (!url) return null;
+    return {
+      tag: 'action',
+      actions: [{
+        tag: 'button',
+        text: { tag: 'plain_text', content: PUSH_WA_BTN },
+        type: 'default',
+        url,
+      }],
+    };
+  }
+
+  /** 卡片里带「WhatsApp联系」按钮的条数，用于发送结果与页头核对。 */
+  private waButtonCount(items: PushItem[]): number {
+    return items.filter((it) => !!this.pushUrl(it.url)).length;
   }
 
   private buildPushCard(items: PushItem[]): any {
@@ -774,8 +806,16 @@ export class ServiceRemoteController {
       { tag: 'hr' },
     ];
     if (!items.length) elements.push({ tag: 'div', text: { tag: 'lark_md', content: '当前没有待人工接待的记录。' } });
-    items.forEach((it, i) => elements.push({ tag: 'div', text: { tag: 'lark_md', content: this.pushItemText(it, i) } }));
-    elements.push({ tag: 'note', elements: [{ tag: 'plain_text', content: `鵲太醫 AI 运营工作台 · 客服推送 · ${this.bjNow()}` }] });
+    const buttons = this.waButtonCount(items);
+    items.forEach((it, i) => {
+      elements.push({ tag: 'div', text: { tag: 'lark_md', content: this.pushItemText(it, i) } });
+      const action = this.pushAction(it);
+      if (action) elements.push(action);
+    });
+    elements.push({
+      tag: 'note',
+      elements: [{ tag: 'plain_text', content: `鵲太醫 AI 运营工作台 · 客服推送 · ${this.bjNow()}${buttons ? ` · 点「${PUSH_WA_BTN}」直接联系客户` : ''}` }],
+    });
     return {
       config: { wide_screen_mode: true },
       header: {
@@ -784,6 +824,18 @@ export class ServiceRemoteController {
       },
       elements,
     };
+  }
+
+  /** 最近一次成功「发送卡片到群」的时间（毫秒）；取审计留痕，无留痕返回 0。 */
+  private async lastSentAt(): Promise<number> {
+    try {
+      const rows = await db.select({ createdAt: schema.auditLogs.createdAt })
+        .from(schema.auditLogs)
+        .where(eq(schema.auditLogs.action, PUSH_SENT_ACTION))
+        .orderBy(desc(schema.auditLogs.createdAt))
+        .limit(1);
+      return Number(rows[0]?.createdAt) || 0;
+    } catch { return 0; }
   }
 
   /** 读取推送配置（仅公司总管理员；加签密钥只回 hasSecret）。 */
@@ -858,7 +910,10 @@ export class ServiceRemoteController {
       ok: true, messages: [message], group,
       // 兼容字段：老前端 / 外部调用仍能拿到条目与卡片 JSON
       items, total: q.rows.length, card, linkField, limit: lim,
-      linkCount: items.filter((i) => i.url).length, offline: q.offline,
+      linkCount: items.filter((i) => i.url).length,
+      waButtons: this.waButtonCount(items),
+      // 供前端区分「本地预览 · 未发送」与「上次已发送到飞书群」
+      lastSentAt: await this.lastSentAt(), offline: q.offline,
     };
   }
 
@@ -873,7 +928,9 @@ export class ServiceRemoteController {
     const linkField = this.pushLinkField(q.cfg, q.types, cfg.linkField);
     const items = this.toPushItems(q.rows, q.cfg, cfg.maxItems, linkField);
     await this.feishu.sendWebhookCard(cfg.webhookUrl, this.buildPushCard(items), cfg.webhookSecret);
-    await this.audit.log('客服飞书推送卡片', 'service_push', { userId: user.id, ip: req.ip, storeId: body?.storeId || null });
-    return { ok: true, sent: items.length, where: 'webhook' };
+    const sentAt = Date.now();
+    await this.audit.log(PUSH_SENT_ACTION, 'service_push', { userId: user.id, ip: req.ip, storeId: body?.storeId || null });
+    // 只有 Webhook 真正返回成功才走到这里；带上条数/按钮数/时间让前端显示「已发送」而不是「未发送」
+    return { ok: true, sent: items.length, waButtons: this.waButtonCount(items), sentAt, where: 'webhook' };
   }
 }

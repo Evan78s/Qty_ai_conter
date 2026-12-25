@@ -55,7 +55,7 @@
             </div>
           </div>
           <div class="card-b">
-            <div class="mini-note" style="margin-bottom:10px">系统读取「待人工接待」队列（与页签同源），生成<b>飞书群卡片</b>，经<b>群机器人 Webhook</b> 推送到飞书群。本页含 Webhook 地址与加签密钥，<b>仅公司总管理员可见、可配置</b>，不按角色授权。群链接只用于「在飞书打开群」跳转，不是读群凭证。下方预览按<b>飞书群卡片的样子</b>展示，<b>点开卡片</b>可看每条完整信息与 WA Chat URL（可点击跳转）；链接取自本页的「跳转链接列」，默认即飞书表里的「WA Chat URL」。卡片本身不放逐条链接。</div>
+            <div class="mini-note" style="margin-bottom:10px">系统读取「待人工接待」队列（与页签同源），生成<b>飞书群卡片</b>，经<b>群机器人 Webhook</b> 推送到飞书群。本页含 Webhook 地址与加签密钥，<b>仅公司总管理员可见、可配置</b>，不按角色授权。群链接只用于「在飞书打开群」跳转，不是读群凭证。下方预览按<b>飞书群卡片的样子</b>展示；链接取自本页的「跳转链接列」，默认即飞书表里的「WA Chat URL」。<b>发到飞书群的真实卡片里，每条已登记链接的记录下方都带一个「WhatsApp联系」按钮</b>，客服在群里点一下就能直接联系客户（卡片上不印 URL 文本）；<b>点开卡片</b>还能看每条完整信息与可点击的 WA Chat URL。</div>
             <el-form label-position="top" style="max-width:640px">
               <el-form-item label="群机器人 Webhook 地址">
                 <el-input v-model="pushForm.webhookUrl" :disabled="!canPushEdit" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
@@ -73,7 +73,7 @@
                 <el-select v-model="pushForm.linkField" :disabled="!canPushEdit" clearable filterable style="width:100%" placeholder="不选则自动沿用「WA Chat URL」列">
                   <el-option v-for="f in pushLinkOptions" :key="f" :label="f" :value="f" />
                 </el-select>
-                <div class="mini-note" style="margin-top:4px">下拉来自「待人工接待」表的飞书真实字段，<b>由管理员按实际表格选择</b>；一般就选「WA Chat URL」。留空则自动沿用该列或后台勾的「链接」列。链接只在<b>点开卡片后的详情</b>里显示并可点击，只有 http/https 才会生成。本页仅公司总管理员可配置。</div>
+                <div class="mini-note" style="margin-top:4px">下拉来自「待人工接待」表的飞书真实字段，<b>由管理员按实际表格选择</b>；一般就选「WA Chat URL」。留空则自动沿用该列或后台勾的「链接」列。只有 http/https 才会生成<b>「WhatsApp联系」按钮与点开卡片后的详情链接</b>；没登记链接的记录不会生成按钮。本页仅公司总管理员可配置。</div>
               </el-form-item>
               <el-form-item label="群链接（可选，点「在飞书打开群」时跳转）">
                 <el-input v-model="pushForm.chatLink" :disabled="!canPushEdit" placeholder="https://applink.feishu.cn/client/chat/chatter/add_by_link?link_token=…" />
@@ -91,20 +91,22 @@
           <div class="card-h">
             <h3>群卡片窗口 · {{ pushGroup.chatName || '飞书客服接待群' }}</h3>
             <div style="display:flex;gap:8px;align-items:center">
-              <el-tag size="small" type="info">本地预览卡片 · 未发送</el-tag>
-              <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条待人工接待 · 预览读取最新 {{ pushPreviewLimit }} 条 · 卡片最多 {{ pushCfg.maxItems }} 条 · {{ pushLinkField || 'WA Chat URL' }}（{{ pushLinkCount }} 条有链接）</span>
+              <el-tag size="small" :type="pushJustSent ? 'success' : 'info'">{{ pushJustSent ? `已发送到飞书群 · ${sentTimeText}` : '本地预览卡片 · 未发送' }}</el-tag>
+              <span v-if="pushLastSent && !pushJustSent" class="mini-note" style="margin:0">上次已发送：{{ sentTimeText }}</span>
+              <span class="mini-note" style="margin:0">共 {{ pushTotal }} 条待人工接待 · 预览读取最新 {{ pushPreviewLimit }} 条 · 卡片最多 {{ pushCfg.maxItems }} 条 · {{ pushLinkField || 'WA Chat URL' }}（{{ pushLinkCount }} 条有链接 / {{ pushWaButtons }} 个「WhatsApp联系」按钮）</span>
               <el-button size="small" :loading="pushLoading" @click="loadPreview(true)">刷新预览</el-button>
               <el-button v-if="canPushEdit" size="small" type="primary" :loading="pushSending" @click="sendPush">发送卡片到群</el-button>
             </div>
           </div>
           <div class="chat-window">
-            <div class="chat-tip">按飞书群卡片的样子展示 · 点开卡片看每条完整信息与 WA Chat URL</div>
+            <div class="chat-tip">按飞书群卡片的样子展示 · 点「WhatsApp联系」直接联系客户，点开卡片看每条完整信息</div>
             <div v-for="(m, mi) in pushMessages" :key="m.messageId + '-' + mi" class="chat-row">
-              <div class="chat-avatar" :class="{ local: m.local }">{{ m.local ? '台' : '机' }}</div>
+              <div class="chat-avatar" :class="{ local: m.local && !m.sent }">{{ m.sent ? '机' : (m.local ? '台' : '机') }}</div>
               <div class="chat-main">
                 <div class="chat-meta">
                   <b>{{ m.sender }}</b><span>{{ m.time || '—' }}</span>
-                  <el-tag v-if="m.local" size="small" type="info">本地预览 · 未发送</el-tag>
+                  <el-tag v-if="m.sent" size="small" type="success">已发送到飞书群</el-tag>
+                  <el-tag v-else-if="m.local" size="small" type="info">本地预览 · 未发送</el-tag>
                 </div>
                 <div class="chat-card" :class="['tpl-' + m.template]" @click="openCard(m)">
                   <div class="cc-head">
@@ -116,12 +118,13 @@
                       <b>{{ i + 1 }}. {{ it.customer || '未知客户' }}</b>
                       <span class="cc-time">{{ it.time || '—' }}</span>
                       <em class="cc-status">{{ it.status || '—' }}</em>
+                      <a v-if="it.url && safeUrl(it.url)" class="cc-wa" :href="safeUrl(it.url)" target="_blank" rel="noopener noreferrer" :title="it.url" @click.stop>WhatsApp联系</a>
                     </div>
                     <div class="cc-summary">摘要：{{ firstSummary(m) }}</div>
-                    <div v-if="m.items.length > 3" class="cc-more">还有 {{ m.items.length - 3 }} 条 · 点击查看全部</div>
+                    <div v-if="m.items.length > 3" class="cc-more">还有 {{ m.items.length - 3 }} 条 · 点击查看全部与「WhatsApp联系」按钮</div>
                   </template>
                   <div v-else class="cc-empty">当前没有待人工接待的记录。</div>
-                  <div class="cc-foot">鵲太醫 AI 运营工作台 · 点击查看完整卡片 ↗</div>
+                  <div class="cc-foot">鵲太醫 AI 运营工作台 · 点「WhatsApp联系」联系客户 · 点击查看完整卡片 ↗</div>
                 </div>
               </div>
             </div>
@@ -134,8 +137,8 @@
           <div v-if="activeCard" class="drawer-body">
             <div class="mini-note" style="margin-bottom:12px">
               发送者：{{ activeCard.sender }} · {{ activeCard.time || '—' }}<br />
-              跳转链接字段：<b>{{ pushLinkField || 'WA Chat URL' }}</b>{{ activeCard.local ? ' · 本地预览（尚未发到飞书群）' : '' }}<br />
-              每条点「打开对话 ↗」即跳到该条在飞书表里登记的对话链接。
+              跳转链接字段：<b>{{ pushLinkField || 'WA Chat URL' }}</b>{{ activeCard.sent ? ' · 已发送到飞书群' : (activeCard.local ? ' · 本地预览（尚未发到飞书群）' : '') }}<br />
+              每条点「WhatsApp联系」按钮即跳到该条在飞书表里登记的对话链接；飞书群里的真实卡片同样带这个按钮。
             </div>
             <div v-for="(it, i) in activeCard.items" :key="i" class="detail-item">
               <div class="di-head"><b>{{ i + 1 }}. {{ it.customer || '未知客户' }}</b><span>{{ it.time || '—' }}</span></div>
@@ -144,7 +147,7 @@
               <div class="di-row"><span>来源</span>{{ it.source || '—' }}</div>
               <div class="di-row">
                 <span class="di-url-label">{{ pushLinkField || 'WA Chat URL' }}</span>
-                <a v-if="it.url && safeUrl(it.url)" :href="safeUrl(it.url)" target="_blank" rel="noopener noreferrer" class="sv-link" :title="it.url">打开对话 ↗</a>
+                <a v-if="it.url && safeUrl(it.url)" :href="safeUrl(it.url)" target="_blank" rel="noopener noreferrer" class="wa-btn" :title="it.url">WhatsApp联系 ↗</a>
                 <span v-else class="mini-note" style="margin:0">未登记链接</span>
               </div>
               <div v-if="it.url && safeUrl(it.url)" class="di-url" :title="it.url">{{ it.url }}</div>
@@ -530,6 +533,15 @@ const pushMessages = ref<any[]>([]);
 const pushGroup = ref<any>({ chatName: '飞书客服接待群', chatLink: '' });
 const cardDrawer = ref(false); const activeCard = ref<any>(null);
 const pushLinkField = ref(''); const pushLinkCount = ref(0); const pushPreviewLimit = ref(20);
+const pushWaButtons = ref(0);
+/** 上次成功推送到飞书群的时间（取服务端审计留痕，刷新页面也看得到），以及本次视图是否刚发送。 */
+const pushLastSent = ref(0); const pushJustSent = ref(false);
+const sentTimeText = computed(() => {
+  if (!pushLastSent.value) return '';
+  const d = new Date(pushLastSent.value + 8 * 3600 * 1000);
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+});
 const pushLoading = ref(false); const pushSaving = ref(false); const pushSending = ref(false); const pushError = ref('');
 /** 页签已按超管隐藏；DEMO 本地预览放行，服务端另有 SuperOnlyGuard 兜底。 */
 const canPushEdit = computed(() => app.isSuper || DEMO);
@@ -596,19 +608,34 @@ async function loadPreview(_reset = true) {
     pushGroup.value = d?.group || { chatName: '飞书客服接待群', chatLink: '' };
     pushLinkField.value = String(d?.linkField || '');
     pushLinkCount.value = Number(d?.linkCount || 0);
+    pushWaButtons.value = Number(d?.waButtons || 0);
     pushPreviewLimit.value = Number(d?.limit) || pushItems.value.length || 20;
+    pushLastSent.value = Number(d?.lastSentAt) || pushLastSent.value;
+    // 「刷新预览」= 回到未发送态；但页头仍保留「上次已发送」时间，避免再被误认为从没发过
+    pushJustSent.value = false;
   } catch (e: any) {
     pushError.value = e?.message || '预览读取失败';
     pushItems.value = []; pushMessages.value = []; pushCard.value = null;
-    pushLinkField.value = ''; pushLinkCount.value = 0; activeCard.value = null;
+    pushLinkField.value = ''; pushLinkCount.value = 0; pushWaButtons.value = 0; activeCard.value = null;
   } finally { pushLoading.value = false; }
+}
+/** 把窗口里的预览卡标记为「已发送到飞书群」：这条只改界面状态，不再重复发 Webhook。 */
+function markCardSent() {
+  pushMessages.value = pushMessages.value.map((m, i) => i === 0
+    ? { ...m, local: false, sent: true, senderType: 'bot', time: sentTimeText.value || m.time } : m);
+  if (activeCard.value?.local) activeCard.value = { ...activeCard.value, local: false, sent: true };
 }
 async function sendPush() {
   pushSending.value = true; pushError.value = '';
   try {
     const d: any = await api.servicePushSend({ storeId: storeId.value });
-    ElMessage.success(`已推送卡片到飞书群（${Number(d?.sent || 0)} 条待接待）`);
-    loadPreview(true);
+    // 后端只有 Webhook 真正返回成功才到这里；先刷新数据，再打「已发送」标记，状态不会被预览覆盖
+    pushLastSent.value = Number(d?.sentAt) || Date.now();
+    await loadPreview(true);
+    pushJustSent.value = true;
+    markCardSent();
+    const wa = Number(d?.waButtons || 0);
+    ElMessage.success(`已推送卡片到飞书群（${Number(d?.sent || 0)} 条待接待${wa ? ` · ${wa} 个「WhatsApp联系」按钮` : ''}）`);
   } catch (e: any) { pushError.value = e?.message || '发送失败'; ElMessage.error(pushError.value); }
   finally { pushSending.value = false; }
 }
@@ -653,6 +680,10 @@ onMounted(reload);
 .cc-line b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; }
 .cc-time { flex:none; font-size:12px; color:var(--ink3); }
 .cc-status { flex:none; font-style:normal; font-size:12px; color:#B4472E; background:#FDF1EC; padding:2px 8px; border-radius:10px; }
+.cc-wa { flex:none; font-size:11px; color:#2456B8; border:1px solid #C9D9F5; background:#F2F7FF; padding:2px 8px; border-radius:5px; text-decoration:none; white-space:nowrap; }
+.cc-wa:hover { background:#E3EEFF; }
+.wa-btn { display:inline-block; font-size:12px; color:#fff; background:linear-gradient(90deg,#3370D0,#2C5FB4); padding:4px 12px; border-radius:6px; text-decoration:none; }
+.wa-btn:hover { opacity:.9; }
 .cc-summary { padding:9px 14px; font-size:12px; color:var(--ink2); white-space:pre-wrap; word-break:break-word; }
 .cc-more, .cc-empty { padding:8px 14px; font-size:12px; color:var(--ink3); }
 .cc-foot { padding:9px 14px; font-size:11px; color:var(--ink3); border-top:1px solid #EEF1F4; background:#FAFBFC; }
