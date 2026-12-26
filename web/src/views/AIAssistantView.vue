@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <div class="page-title">AI 助手</div>
-        <div class="page-desc">每个账号独立保存对话 · 新建会话、随时回看历史 · 数据存服务器，多端一致 · 保留最近 15 天，过期自动清除</div>
+        <div class="page-desc">每个账号独立保存对话 · 连续对话带最近约 10 轮上下文 · 数据存服务器，多端一致 · 保留最近 15 天，过期自动清除</div>
       </div>
       <div class="head-actions">
         <el-button v-if="currentId && messages.length" @click="copyAll">
@@ -119,7 +119,7 @@
           <div class="input-actions">
             <input ref="fileInput" type="file" multiple accept="image/*" style="display:none" @change="onFiles" />
             <el-button size="small" :disabled="sending" @click="fileInput?.click()">上传图片</el-button>
-            <span class="tip">对话自动保存到你的账号</span>
+            <span class="tip" title="AI 助手会带着本会话最近约 10 轮历史回答；更早内容会压缩成要点。同一会话内锁定首次自动选中的技能，角色与输出格式不会每轮换。">🧠 上下文 {{ historyRounds }} 轮<span v-if="convSkill"> · 技能 {{ convSkill }}</span></span>
             <el-switch v-model="useKb" size="small" inline-prompt active-text="知识库" inactive-text="不查库"
               title="开启后按本轮提示检索管理员统一绑定的飞书知识库，并只把命中内容作为参考" />
             <el-button size="small" type="primary" :loading="sending" :disabled="!input.trim() && !pendingImages.length" @click="send">发送</el-button>
@@ -165,6 +165,10 @@ const dragDepth = ref(0);
 
 const currentTitle = computed(() => conversations.value.find((c) => c.id === currentId.value)?.title || '');
 const currentModel = computed(() => messages.value.slice().reverse().find((m) => m.model)?.model || '');
+/** v2.8.86：本会话已进行的轮数（可见的上下文记忆状态）。 */
+const historyRounds = computed(() => messages.value.filter((m) => m.role === 'user').length);
+/** 会话内锁定的自动技能：首轮选定后回传给后端，避免每轮按最后一句重选导致角色跳变。 */
+const convSkill = ref('');
 const filteredConversations = computed(() => {
   const kw = search.value.trim().toLowerCase();
   return kw ? conversations.value.filter((c) => c.title.toLowerCase().includes(kw)) : conversations.value;
@@ -197,6 +201,7 @@ async function newConversation() {
   currentId.value = '';
   localStorage.removeItem(lastConvKey.value);
   messages.value = [];
+  convSkill.value = ''; // 新会话重新自动选技能
   scrollBottom();
 }
 
@@ -205,6 +210,7 @@ async function openConversation(id: string) {
   currentId.value = id;
   localStorage.setItem(lastConvKey.value, id);
   messages.value = [];
+  convSkill.value = ''; // 历史会话不沿用旧锁定，下一轮重新路由一次后再锁定
   try {
     const data = await api.aiMessages(id);
     messages.value = Array.isArray(data) ? data : [];
@@ -402,9 +408,12 @@ async function send() {
     try {
       // 后端默认个人 Key 优先（没配才回退全局），不传 preferGlobal 才会走个人 Key
       // 传 scene=assistant：让「AI 模型与密钥 → 场景模型绑定」里给 AI 助手单独指定的模型生效
-      const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant', useKnowledge: useKb.value });
+      const data = await api.aiChat({ messages: history, system: SYSTEM, images, scene: 'assistant', useKnowledge: useKb.value, skillName: convSkill.value });
       const media = Array.isArray(data?.media) ? data.media : [];
       const k = data?.knowledge || {};
+      // 锁定本会话首轮自动选中的技能；之后每轮沿用，不因追问「再改一下」而换角色设定。
+      const usedSkill = String(data?.skill?.name || '');
+      if (usedSkill) convSkill.value = usedSkill;
       reply = { role: 'assistant', content: data?.content || (media.length ? '' : '（模型未返回内容）'), model: data?.model || '', skill: data?.skill?.name || '',
         kb: k.matched ? `知识库命中 ${k.matched} 条` : (k.tables?.length ? `知识库 ${k.tables.length} 表 · 未命中` : ''), media };
       pendingImages.value = []; // 发送成功才清图，失败时保留方便重试
@@ -434,7 +443,8 @@ onMounted(async () => {
   // 15 天前的会话由后端自动清除，列表里也不会再有。
   const last = localStorage.getItem(lastConvKey.value);
   const lastConv = last ? conversations.value.find((c) => c.id === last) : null;
-  if (lastConv && Date.now() - (lastConv.createdAt || 0) < 15 * 24 * 3600 * 1000) await openConversation(lastConv.id);
+  // 与后端保留策略一致：按 updatedAt（最后一条消息时间）算 15 天，不用 createdAt。
+  if (lastConv && Date.now() - (lastConv.updatedAt || lastConv.createdAt || 0) < 15 * 24 * 3600 * 1000) await openConversation(lastConv.id);
   else await newConversation();
 });
 </script>

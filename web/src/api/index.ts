@@ -320,6 +320,8 @@ export const api = {
     prompt?: string; system?: string; scene?: string; preferGlobal?: boolean; images?: string[];
     /** 是否按本轮用户提示检索调用统一知识库；不传 = 开启（仅 assistant / social 场景生效） */
     useKnowledge?: boolean;
+    /** v2.8.86：同一会话内锁定首轮自动选中的 Skill，避免每轮换角色。 */
+    skillName?: string;
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) => raw('/ai-config/chat', { method: 'POST', body: JSON.stringify(body) }),
   // 素材工坊 Skill 管理（全局由超管设定，用户只能装自己的）

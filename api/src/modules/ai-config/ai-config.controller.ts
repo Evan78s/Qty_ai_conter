@@ -17,6 +17,7 @@ import { openAiUrl, normalizeBaseUrl, keyConsoleUrl } from '../../common/openai-
 import { parseAiResponse, buildChatMessages, buildVisionMessages, readAiText, looksLikeGarbage, aiSoftTimeout, isAiTimeout, AI_TIMEOUT_HINT, aiTimeoutDiagnosis } from '../../common/openai-response';
 import { AiKnowledgeService } from '../../common/ai-knowledge.service';
 import { AiMediaService, extractMediaLinks } from '../../common/ai-media';
+import { slimAssistantHistory } from '../../common/assistant-context';
 
 /** 内置场景：全新安装由 seed 写入；老库升级时由 get() 幂等补齐，保证「AI 助手」可单独绑模型。 */
 const BUILTIN_SCENES: Array<[string, string]> = [
@@ -144,13 +145,20 @@ export class AiConfigController {
     prompt?: string; system?: string; scene?: string; preferGlobal?: boolean; images?: string[];
     autoSkill?: boolean; // 默认对素材工坊(social)/AI 助手(assistant)开启自动技能路由，传 false 可显式关闭
     useKnowledge?: boolean; // 默认按本轮用户提示检索调用统一知识库，前端开关传 false 可临时关闭
+    /** v2.8.86：同一会话内锁定首轮自动选中的 Skill，避免每轮按本轮最后一句重选导致角色跳变。 */
+    skillName?: string;
     messages?: { role: 'user' | 'assistant'; content: string }[];
   }) {
     const user = (req as any).authUser as AuthUser;
-    // 历史瘦身：与对账 Agent 一致，避免长对话滚雪球拖慢响应、撞上软超时。
-    const history = Array.isArray(body.messages)
-      ? body.messages.slice(-8).filter((m) => m && typeof m.content === 'string').map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }))
-      : [];
+    // 历史瘦身：AI 助手是连续对话，窗口放大到约 10 轮并把更早历史压成要点；
+    // 其它场景（多是一次性生成）仍保持 8 条 / 2000 字，避免长对话滚雪球撞软超时。
+    const assistantCtx = body.scene === 'assistant' && Array.isArray(body.messages)
+      ? slimAssistantHistory(body.messages) : null;
+    const history = assistantCtx
+      ? assistantCtx.messages
+      : (Array.isArray(body.messages)
+        ? body.messages.slice(-8).filter((m) => m && typeof m.content === 'string').map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }))
+        : []);
     const prompt = body.prompt?.trim() || '';
     // 图片：仅接受 data:image/* base64，最多 9 张、单张 <= 6MB，与对账 Agent 一致
     const images = (Array.isArray(body.images) ? body.images : [])
@@ -210,9 +218,18 @@ export class AiConfigController {
         try {
           const skills = await loadVisibleSkills(user.id);
           const lastUser = [...history].reverse().find((m) => m.role === 'user')?.content || '';
+          // v2.8.86：意图以「会话首条用户消息」为锚，不只看本轮最后一句，
+          // 否则追问「再改一下」时会被当成一个全新意图，自动路由可能换掉 Skill 与角色设定。
+          const firstUser = history.find((m) => m.role === 'user')?.content || '';
           // 调用方的 system 常含本次创作类型（图文/短视频），并入意图文本帮助匹配
-          const intent = [body.system || '', prompt || lastUser || (hasImages ? '[图片]' : '')].join(' ').trim().slice(0, 1200);
-          if (skills.length && intent) {
+          const intent = [body.system || '', prompt || firstUser, lastUser !== firstUser ? lastUser : '']
+            .filter(Boolean).join(' ').trim().slice(0, 1200);
+          // 会话锁定：前端把首轮选中的 Skill 名回传，整个会话沿用同一角色与输出结构。
+          const lockedName = String(body.skillName || '').trim();
+          const lockedSkill = lockedName ? skills.find((s) => s.name === lockedName) : null;
+          if (lockedSkill) {
+            routedSkill = { id: lockedSkill.id, name: lockedSkill.name, scope: lockedSkill.scope, reason: '会话锁定' };
+          } else if (skills.length && intent) {
             const local = pickSkillLocal(intent, skills);
             if (local.confident && local.skill) {
               routedSkill = { id: local.skill.id, name: local.skill.name, scope: local.skill.scope, reason: '自动匹配' };
@@ -226,14 +243,17 @@ export class AiConfigController {
               }
               // AI 助手是通用对话：AI 明确判定「无适用技能」或路由失败时不套用素材类 Skill
             }
-            const hit = routedSkill ? skills.find((s) => s.id === routedSkill?.id) : null;
-            if (hit?.content) systemSkillContent = hit.content;
           }
+          // 无论「会话锁定」还是本轮自动路由，都要把选中 Skill 的全文放进 system，
+          // 否则锁定只省了路由调用、角色设定仍会退回基础助手。
+          const hit = routedSkill ? skills.find((s) => s.id === routedSkill?.id) : null;
+          if (hit?.content) systemSkillContent = hit.content;
         } catch { /* 路由失败不影响生成：用调用方原本的 system */ }
       }
+      const baseSystem = body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。';
       systemText = systemSkillContent
-        ? `${systemSkillContent}\n\n【基础要求】${body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。'}\n\n【本次任务】严格按上述技能设定的角色与输出结构完成回答；用户消息是本次具体需求。`
-        : (body.system || '你是养生馆连锁品牌的运营助手，输出专业、简洁、可直接使用的中文内容。');
+        ? `${systemSkillContent}\n\n【基础要求】${baseSystem}\n\n【本次任务】严格按上述技能设定的角色与输出结构，结合下方会话历史完成回答；用户最新消息是本次具体需求。`
+        : baseSystem;
       // 所有 AI 对话统一注入当天日期：大模型内置的「当前时间」常停在训练时（如 2024），
       // 用户对话里一旦涉及「今天/昨天/上个月/今年」就会算错。这里由系统明确告诉它真实日期，
       // 追加在 system 末尾、权重最高；覆盖 AI 助手、运营顾问、投流、财务、自媒体、创作、各弹窗助手。
@@ -242,6 +262,12 @@ export class AiConfigController {
         const todayYMD = `${bj.getUTCFullYear()}-${String(bj.getUTCMonth() + 1).padStart(2, '0')}-${String(bj.getUTCDate()).padStart(2, '0')}`;
         const week = ['日', '一', '二', '三', '四', '五', '六'][bj.getUTCDay()];
         systemText += `\n\n【当前日期（系统提供，以此为准）】今天是 ${todayYMD}（北京时间，星期${week}），当前年份 ${bj.getUTCFullYear()} 年。对话中涉及「今天 / 昨天 / 前几天 / 本月 / 上个月 / 今年 / 去年」等相对时间时，一律以本日期为基准推算，不要使用模型内置的当前时间。`;
+      }
+      // v2.8.86：明确要求承接上文，放在 system 最末（权重最高）。
+      // 旧版只有一句「用户消息是本次具体需求」，模型容易把追问当成全新任务重新开场。
+      if (body.scene === 'assistant' && history.length > 1) {
+        const rounds = assistantCtx?.rounds || history.filter((m) => m.role === 'user').length;
+        systemText += `\n\n【会话上下文 · 必须遵守】下方 messages 是本会话的完整历史（最近 ${rounds} 轮），回答必须承接上文：用户说「刚才 / 上面 / 再改一下 / 继续 / 按之前那个 / 还是这个」时，直接基于历史里已经给过的内容修改或延续，不要重新开场、不要重复询问已提供的信息、不要擅自改变前面已经约定的口径与格式。${assistantCtx?.summary ? `\n${assistantCtx.summary}` : ''}`;
       }
       // 统一知识库（v2.8.61「按用户提示读取调用」）：管理员在「系统设置 → AI 知识库」
       // 绑定的门店飞书子表（可多选），覆盖 AI 助手(scene=assistant) 与自媒体 AI(scene=social)
@@ -371,7 +397,9 @@ export class AiConfigController {
       }
       // 链接没抓成功时退回原文，至少让用户还能看到并手动复制媒体链接，不静默丢内容。
       return { ok: true, content: links.length && !media.length ? parsed.content : text,
-        model, degraded, format: parsed.format, skill: routedSkill, knowledge, media };
+        model, degraded, format: parsed.format, skill: routedSkill, knowledge, media,
+        contextRounds: assistantCtx?.rounds || 0, contextTruncated: !!assistantCtx?.truncated,
+        skillLocked: routedSkill?.reason === '会话锁定' };
     } catch (e: any) {
       if (isAiTimeout(e)) throw new BadRequestException(`生成失败：${AI_TIMEOUT_HINT}\n\n${aiTimeoutDiagnosis({
         model, images: images.length, historyRounds: messages.length - 1, systemChars: systemText.length,
