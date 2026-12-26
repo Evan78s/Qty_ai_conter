@@ -388,8 +388,9 @@ async function send() {
     .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 
   let reply: Msg | null = null;
-  // 对话式 Skill 指令：用户说「装一个…Skill」「把 X Skill 里的 A 改成 B」时，助手直接改自己的 Skill。
-  if (looksLikeSkillCommand(userText) && !images.length) {
+  // 对话式 Skill 指令（v2.8.85 严格档）：必须明确说「写进 / 更新到 skill / 技能 / 提示词」。
+  // AI 助手页是写文案、问问题用的，普通创作请求一律走下面的正常对话，绝不拦下来写进提示词。
+  if (looksLikeSkillCommand(userText, 'assistant') && !images.length) {
     let cmd: any = null;
     let cmdErr = '';
     try { cmd = await api.agentSkillCommand({ text: userText, scene: 'assistant' }); }

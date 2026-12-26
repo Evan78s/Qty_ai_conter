@@ -40,6 +40,10 @@
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><el-button size="small" type="primary" :disabled="!canEditGlobal" @click="saveSkill">保存提示词</el-button><el-button size="small" :disabled="!canEditGlobal" @click="applyDefaultSkill">套用默认 Skill 模板</el-button><el-button size="small" @click="refreshSkillPrompt">刷新提示词</el-button><el-button size="small" @click="copySkillPrompt">复制当前生效提示词</el-button><span class="mini-note" style="margin:0;align-self:center">当前 {{ skillChars }} 字 · 这份就是 AI 实际使用的提示词（留空则运行内置默认）</span></div>
       <div class="mini-note" style="margin-top:8px">在「对账 AI」里说「把…规则更新到 skill 里」时，规则会直接追加进这份提示词；本页打开时读取的就是库里最新版，若页面一直开着，点「刷新提示词」即可同步。「复制当前生效提示词」总是复制库里实际生效的那份（留空时复制内置默认），不会复制到页面上的旧文本。保存前如发现库里已被对话更新过，会先提示确认，避免旧文本把新规则覆盖掉。</div>
       <div v-if="skillScene === 'reconcile' && skillIsOldDual" class="mini-note" style="margin-top:8px;color:#b45309">检测到旧版「对账 + AI 助理」双能力模板：对账 Agent 现在只负责对账。请点上方「套用默认 Skill 模板」再「保存提示词」更新一次。</div>
+      <div v-if="skillIsPolluted" class="mini-note" style="margin-top:8px;color:#b45309;background:#fffbeb;padding:8px 10px;border-radius:6px">
+        ⚠️ 检测到疑似「对话里被误写进来的普通内容」（当前 {{ skillChars }} 字，以「【管理员追加规则】」开头）：这不是规则条款，会让本场景 AI 每次都带着这句话。v2.8.85 起普通输入不会再被写进来。
+        <el-button size="small" type="danger" plain :disabled="!canEditGlobal" style="margin-left:6px" @click="clearPollutedSkill">清空这条误写内容并保存</el-button>
+      </div>
     </div></div>
     <div class="card" style="margin-top:16px"><div class="card-h"><h3>个人自带密钥</h3><span class="tag y">优先级高于全局</span></div><div class="card-b"><el-form label-position="top"><el-form-item label="我的 API Key（留空保存=清空，改用全局）"><el-input v-model="personal.apiKey" type="password" :placeholder="personal.hasKey ? ('已配置 '+personal.apiKeyMasked+'，留空并保存即清空') : 'sk-...'" show-password /></el-form-item></el-form><div style="display:flex;gap:8px;flex-wrap:wrap"><el-button size="small" @click="savePersonal">保存个人 Key</el-button><el-button size="small" type="danger" plain :disabled="!personal.hasKey" @click="clearPersonal">清空个人 Key（改用全局）</el-button><el-button size="small" :loading="testingPersonal" @click="test('personal')">测试连接</el-button></div><div class="mini-note">密钥优先级：个人自带 Key &gt; 全局默认 Key，<b>AI 助手、对账 Agent、通用对话框三处都生效</b>（接口地址和模型名仍跟随公司全局，个人只提供密钥）。每位成员都可保存自己的 Key，不影响他人。<b>如果全局换了 Key 仍报 401，多半是这里留着旧 Key 顶住了全局</b>——点「清空个人 Key」即可让全局生效。</div></div></div>
   </div>
@@ -89,6 +93,21 @@ const skillPrompt = computed({
 // 旧版「对账 + AI 助理」双能力模板仍保存在库里时，提示管理员重新套用默认模板
 const skillIsOldDual = computed(() => /能力二：AI 运营助理|同时兼任运营 AI 助理/.test(skillPrompt.value || ''));
 const skillChars = computed(() => (skillPrompt.value || '').length);
+/** v2.8.85：v2.8.81 兜底曾把用户整句原话塞成场景提示词，这里识别出来让管理员一键清掉。 */
+const skillIsPolluted = computed(() => {
+  const p = (skillPrompt.value || '').trim();
+  return p.startsWith('【管理员追加规则】') && p.length <= 200;
+});
+/** 清空误写内容：留空即运行系统内置默认提示词（不做 fresh 比对，本就是要覆盖）。 */
+async function clearPollutedSkill() {
+  const s = scenes.value.find((x) => x.code === skillScene.value);
+  if (!s) return;
+  try {
+    await api.updateAiScene(s.code, { systemPrompt: '' });
+    s.systemPrompt = '';
+    ElMessage.success(`已清空「${s.name}」的误写内容，现运行系统内置默认提示词`);
+  } catch (e: any) { ElMessage.error(e.message || '清空失败'); }
+}
 
 /** 只刷新提示词，不动页面上正在编辑的 Key / 模型等输入框。 */
 async function refreshSkillPrompt() {

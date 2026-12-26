@@ -31,18 +31,38 @@ const OP_LABEL: Record<string, string> = {
   install: '安装', update: '修改', enable: '启用', disable: '停用', remove: '卸载',
 };
 /**
- * 「改规则」兜底判定：解析模型偶尔会把「把…更新到 skill 里」判成 op=none（规则 1 要求保守），
- * 或全局模型超时导致解析失败。此时 AI 仍会在会话上下文里按新规则回答，用户以为规则已更新，
- * 但后台「AI 模型与密钥 → Agent Skill 提示词」一个字没变 —— 换会话/刷新后规则就丢了。
- * 这里做后端兜底：明显的规则更新指令一律落到当前场景提示词，绝不静默当普通对话放过。
- * 命中条件刻意保守（名词 + 动作 + 不含对账营业数据），避免把一段对账数据写进提示词。
+ * 「改规则」判定（v2.8.85 收紧，与前端 skill-command.ts 同口径）。
+ *
+ * v2.8.81 的旧版只要求「名词 + 动作」，把「暖宫项目流程已经更新，请再出一版」这种创作请求
+ * 也当成规则更新，解析器判 none 后又被强行整句塞进 scene:assistant 提示词 —— 用户没提 skill，
+ * 提示词却被污染，真正要的「再出一版」也没生成。现在的原则：
+ *   没有明确说「写进 / 更新到 / 加进 skill（技能 / 提示词 / 规则库）」，就绝不落库。
+ *  - assistant 等普通场景：必须点名 skill / 技能 / 提示词 + 写入类动作。
+ *  - reconcile 场景：额外允许「以后…都要把…写进预约表」这类口语规则补充，但收紧领域名词。
+ *  - 创作 / 询问 / 单纯陈述句式一律放行到正常对话；对账营业数据同样排除。
  */
-const RULE_INTENT = /(skill|技能|提示词|规则|口径|标准|流程|写法)/i;
-const RULE_VERB = /(更新|修改|改|加入|加进|加一条|追加|新增|添加|写进|写入|存到|补到|记到|记住|以后|今后|每次|一律|必须)/;
+const SKILL_NOUN = /(skill|技能|提示词)/i;
+const WRITE_VERB = /(写进|写入|加进|加到|追加|更新到|存到|补到|记到|纳入|收录|放进|安装|新增|添加|修改|更新|改成|改为|重写|精简|压缩|删掉|删除|卸载|停用|启用|设为|调整为|调整|补充|加上|加一条)/;
+const RULE_NOUN = /(规则|口径|标准)/;
+const PERSIST = /(以后|今后|从今以后|下次|每次|一律|必须|记住|别再|不要再|都要|都按|统一按)/;
+const ACTION = /(都|一律|必须|要|不要|别|改成|改为|加上|加一条|新增|删除|删掉|按|照|每次)/;
+const RULE_DOMAIN = /(规则|口径|标准|skill|技能|提示词|台账|预约表|汇总|回写|核对|字段|列|赋值)/i;
+const CONTENT_REQUEST = /(请再出|再出一版|再给|再写|帮我写|帮我出|帮我改|生成一|写一版|出一份|给一版|是什么|怎么回事|怎么|如何|吗[？?]?$|已经更新|已更新|更新了|看一下|查一下|告诉我|解释一下)/;
 const RULE_DATA = /(总营业额|实操总金额|卡扣金额|耗卡|充值金额|到店人数|好评|美团|收款码|POS|pos机|现金收入)/;
-function looksLikeRuleCommand(text: string): boolean {
+export function looksLikeRuleCommand(text: string, sceneCode = ''): boolean {
   const t = String(text || '').trim();
-  return t.length > 0 && t.length <= 1200 && RULE_INTENT.test(t) && RULE_VERB.test(t) && !RULE_DATA.test(t);
+  if (!t || t.length > 1200 || RULE_DATA.test(t) || CONTENT_REQUEST.test(t)) return false;
+  if (SKILL_NOUN.test(t) && WRITE_VERB.test(t)) return true;
+  if (sceneCode !== 'reconcile') return false;
+  if (RULE_NOUN.test(t) && WRITE_VERB.test(t)) return true;
+  return t.length <= 300 && PERSIST.test(t) && ACTION.test(t) && RULE_DOMAIN.test(t);
+}
+/** 解析结果里若混入整句原话或创作请求，拒绝落库（防止解析模型自己把内容请求写进提示词）。 */
+const INJECTION_MARK = /【管理员追加规则】|请再出|再出一版|帮我写|帮我出|帮我改|生成一|写一版|出一份|给一版/;
+export function isContentRequestInjection(cmd: any): boolean {
+  const s = [cmd?.append, cmd?.content, ...(Array.isArray(cmd?.replace) ? cmd.replace.map((x: any) => x?.to) : [])]
+    .filter(Boolean).join('\n');
+  return INJECTION_MARK.test(String(s));
 }
 
 @Controller('api/agent-skills')
@@ -251,6 +271,12 @@ export class AgentSkillsController {
     ].filter(Boolean).join('\n\n') || '（本次未定位到要修改的现有 Skill）';
     const otherScenes = scenes.filter((s) => s.prompt && s.code !== sceneCode)
       .map((s) => `[scene:${s.code}] ${s.name}：${String(s.prompt).slice(0, 60).replace(/\s+/g, ' ')}…`).join('\n');
+    // v2.8.85：口语规则补充的例外只对「对账 Agent」场景开放；AI 助手等普通聊天场景必须点名 skill，
+    // 否则「流程已经更新，请再出一版」这类创作请求会被误判成改提示词。
+    const sceneRules = sceneCode === 'reconcile'
+      ? `1.5 例外（仅对账 Agent 场景）：用户的话即使没出现 skill/技能/提示词，只要是在要求以后长期按某种方式做（如「以后…都…」「记住：…」「不要再…」「把…改成…」「新增一条规则…」），也视为修改本场景提示词：targetId="scene:${sceneCode}"、op="update"。口语规则补充优先用 append 在末尾追加一段整理好的中文条款，或用 replace 精确替换原文片段；不要判成 none。
+1.6 若用户明确说「把…规则/口径更新（加入/写进/记到/补到）skill / 技能 / 提示词里」或「以后按…做」，一律视为修改本场景提示词：op="update"、targetId="scene:${sceneCode}"，并把要长期生效的规则整理成一条明确可执行的中文条款放进 append（不允许 append 留空、不允许用 content 整体重写、不允许把用户整句原话原样塞进 append），reason 写清改了什么。`
+      : `1.5 当前场景是普通助手对话（不是对账 Agent）：只有用户明确说「写进 / 更新到 / 加进 / 追加到 skill / 技能 / 提示词 / 规则库」才算管理指令。像「暖宫项目流程已经更新，请再出一版」「帮我写一条小红书笔记」「帮我改一下文案」「这个规则是什么意思」「以后每周都发周报」都是普通创作 / 问答 / 闲聊，一律 op=none，绝不能判成修改场景提示词。`;
     const system = `你是「Skill 指令解析器」。用户会在对话里用自然语言要求安装、修改、启停或卸载 Skill（Skill 只是一段提示词文本，不是插件或脚本）。
 现有 Skill 清单：
 ${list}
@@ -262,9 +288,8 @@ ${original}
 只输出一个 JSON 对象，不要代码块、不要解释，字段：
 {"op":"install|update|enable|disable|remove|none","targetId":"","name":"","description":"","scope":"user|global","append":"","replace":[{"from":"","to":""}],"content":"","reason":""}
 规则：
-1. op=none 表示这不是 Skill 管理指令（普通创作/问答/闲聊），其余字段全部留空。判断要保守：只有明确提到安装/新增/修改/更新/停用/启用/卸载/删除某个 Skill 或「提示词」才算管理指令。
-1.5 例外：若上面给出了「当前对话场景」，用户的话即使没出现 skill/技能/提示词，只要是在要求以后按某种方式做（如「以后…都…」「记住：…」「不要再…」「把…改成…」「新增一条规则…」），也视为修改当前场景的提示词：targetId="scene:当前场景code"、op="update"。口语规则补充优先用 append 在末尾追加一段，或用 replace 精确替换原文片段；不要判成 none。
-1.6 若给出「当前对话场景」，用户明确说「把…规则/口径更新（加入/写进/记到/补到）skill / 技能 / 提示词里」或「以后按…做」，一律视为修改本场景提示词：op="update"、targetId="scene:当前场景code"，并把要长期生效的规则整理成一条明确可执行的中文条款放进 append（不允许 append 留空、不允许用 content 整体重写），reason 写清改了什么。禁止因为「判断要保守」把这类话返回 op=none —— 返回 none 会导致规则没写进后台提示词，用户复制出来的仍是旧版。
+1. op=none 表示这不是 Skill 管理指令（普通创作/问答/闲聊），其余字段全部留空。判断要保守：只有明确提到安装/新增/修改/更新/停用/启用/卸载/删除某个 Skill 或「提示词」，或明确要求把规则写进 skill，才算管理指令。「已经更新」「请再出一版」「帮我写」等创作请求一律 none。
+${sceneRules}
 2. op 非 install/none 时 targetId 必须是清单里存在的 id，也可以是 scene:xxx 形式的场景系统提示词（仅管理员可改，且只允许 op=update）；也可用名称匹配后填对应 id。找不到目标就 op=none 并在 reason 说明。
 3. op=update 修改提示词时优先用 replace（from 必须是候选原文里逐字存在的片段，to 是改后的文字）或 append（在末尾追加一段规则）；只有用户明确要求「重写/整体替换/精简/压缩」才用 content 返回完整新文本，且必须保留与本次改动无关的全部原文规则。
 4. op=install 时 name 必填，content 是一段完整提示词（角色设定 + 输出结构 + 约束），description 一句话说明做什么；scope 默认 user，只有用户明确说「全局/全公司」且是管理员才填 global。可以安装多个 Skill，每次指令安装一个。
@@ -311,28 +336,28 @@ ${original}
       // 当前对话场景即使从没保存过提示词也要留在目标清单里，否则「把规则更新到助手 skill」
       // 会因目标不存在而失败；此时 append 就是该场景的第一段自定义提示词。
       .filter((s) => !!s.code && (!!s.prompt || s.code === sceneCode));
+    const looksRule = sceneCode && looksLikeRuleCommand(text, sceneCode);
     let cmd: any;
     try { cmd = await this.parseCommand(text, rows, scenes, sceneCode); }
     catch (e: any) {
-      // 解析模型不可用时，明显的「把规则更新到 Skill」指令仍要落到场景提示词，
-      // 否则 AI 只是在本轮会话里照做，后台提示词不会变（复制出来的还是旧版）。
-      if (!(sceneCode && looksLikeRuleCommand(text))) throw new BadRequestException(e?.message || 'Skill 指令解析失败');
-      cmd = { op: 'update', targetId: `scene:${sceneCode}`, append: `【管理员追加规则】${text}` };
+      // 解析模型不可用：绝不把用户原话整句塞进提示词（v2.8.85）。
+      // 明显是改规则意图时返回可见提示，让前端明确告知「没写进去」，而不是静默降级或污染提示词。
+      if (looksRule) return { ok: true, handled: false, reason: `指令解析失败（${e?.message || '模型不可用'}），本次没有写入 Skill 提示词。请稍后重试或到「AI 模型与密钥 → Agent Skill 提示词」手动修改。` };
+      throw new BadRequestException(e?.message || 'Skill 指令解析失败');
     }
     let op = String(cmd?.op || 'none');
-    // 解析器判 none（或没给 append）时的落库兜底：只认「当前场景 + 明显改规则 + 不是对账数据」。
-    if (sceneCode && looksLikeRuleCommand(text)) {
-      if (op === 'none') {
-        cmd = { ...cmd, op: 'update', targetId: `scene:${sceneCode}` };
-        op = 'update';
-      }
-      const tid = String(cmd.targetId || '');
-      if (op === 'update' && tid === `scene:${sceneCode}` && !String(cmd.append || '').trim()
-        && !(Array.isArray(cmd.replace) && cmd.replace.length) && !String(cmd.content || '').trim()) {
-        cmd.append = `【管理员追加规则】${text}`;
-      }
+    if (op === 'none' || !SKILL_OPS.has(op)) {
+      // 解析器判 none 时不再强制落库；明显改规则意图就给一条明确的「未写入」原因，
+      // 前端据此显示 ⚠️ 提示（不会静默当普通对话），普通输入则正常放行。
+      const reason = looksRule
+        ? '未识别出要长期写入的规则，本次没有改动 Skill 提示词。请说明确一些，例如「把……规则写进对账 skill 里」；若这其实是普通内容请求，直接再发一次即可。'
+        : String(cmd?.reason || '');
+      return { ok: true, handled: false, reason };
     }
-    if (op === 'none' || !SKILL_OPS.has(op)) return { ok: true, handled: false, reason: String(cmd?.reason || '') };
+    // 落库前守卫：解析模型把创作请求/整句原话塞进 append/content 时，拒绝写入并给出可见原因。
+    if (isContentRequestInjection(cmd)) {
+      return { ok: true, handled: false, reason: '识别到这次指令像普通内容请求而不是规则条款，为避免污染提示词，本次没有写入。请明确说「把……规则写进 skill 里」。' };
+    }
 
     const now = Date.now();
     let target: any = null;

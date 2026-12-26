@@ -735,7 +735,7 @@ async function sendAgent() {
   try {
     // 自然语言改规则 / 改 Skill：命中就直接走 Skill 指令通道（改的是本页用的「对账核对」场景提示词），
     // 不把这句当对账数据送进模型。handled=false 说明其实是普通对账内容，继续正常流程。
-    if (looksLikeSkillCommand(text) && !images.length) {
+    if (looksLikeSkillCommand(text, 'reconcile') && !images.length) {
       let cmd: any = null;
       let cmdErr = '';
       try { cmd = await api.agentSkillCommand({ text, scene: 'reconcile' }); }
