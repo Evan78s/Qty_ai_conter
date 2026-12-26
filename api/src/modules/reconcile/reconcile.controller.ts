@@ -181,6 +181,65 @@ function planHasFieldsKey(it: Record<string, any>): boolean {
 }
 
 /**
+ * 历史消息瘦身：用户原文保留，AI 回复剥掉 JSON 代码块后只留结论摘要。
+ * 目的是不让上一轮的「写入计划」/长核对说明污染本轮判断，也不重复带回 base64 图片标记。
+ */
+export function slimHistoryText(role: string, content: string): string {
+  const raw = String(content || '');
+  if (role !== 'assistant') return raw.slice(0, 2000);
+  const plain = raw.replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim();
+  return plain.slice(0, 400) || '（上轮只输出了写入计划，本轮按新输入重新核对）';
+}
+
+export interface PlanCheck { ok: boolean; hasPlan: boolean; itemCount: number; problems: string[] }
+const SUMMARY_TABLE_RE = /周月汇总|汇总表|周报月报/;
+const TEXT_COL_RE = /备注|核对说明|说明|描述|内容/;
+const NUM_COL_RE = /金额|消费|收款|收入|营业额|人数|天数|合计|次数|费用|实收/;
+
+/**
+ * 写入计划「理解」自检（v2.8.84）：只列出问题让 Agent 自己改一轮，**不拦截、不改写、不补字段**。
+ * 检查项都是系统已掌握的确定性事实：绑定表范围、真实可写列、本次业务日、派生表分工、
+ * 长文本进备注、数字列收到非数字。写几张表、写哪些字段仍完全由 Skill 与 Agent 决定。
+ */
+export function checkWritePlan(content: string, opt: {
+  tables: { tableId: string; name: string }[];
+  columns: Record<string, string[]>;
+  bizDate?: string;
+}): PlanCheck {
+  const obj = extractToolJson(content);
+  const items = obj ? parseWritePlan(obj) : [];
+  if (!items.length) return { ok: true, hasPlan: false, itemCount: 0, problems: [] };
+  const problems: string[] = [];
+  const bizMs = opt.bizDate ? String(bizDateMs(opt.bizDate)) : '';
+  for (const it of items) {
+    const key = String(it.table || '').trim();
+    const t = opt.tables.find((x) => x.tableId === key || x.name === key
+      || (key && (x.name.includes(key) || key.includes(x.tableId) || key.includes(x.name))));
+    if (!t) { problems.push(`计划里的「表」${key || '（空）'} 不在当前门店绑定的可写表清单内`); continue; }
+    const cols = opt.columns[t.tableId] || [];
+    if (SUMMARY_TABLE_RE.test(t.name) && Object.keys(it.fields || {}).length) {
+      problems.push(`「${t.name}」由系统在确认写入后从每日台账确定性重算，本项「字段」应写成 {} 并在「跳过原因」注明由系统重算`);
+    }
+    for (const [k, v] of Object.entries(it.fields || {})) {
+      if (cols.length && !cols.includes(k)) problems.push(`「${t.name}」没有可写列「${k}」，只写该表真实存在的列`);
+      if (BIZ_DATE_COLS.includes(k) && opt.bizDate) {
+        const s = String(v);
+        if (!s.includes(opt.bizDate) && !(bizMs && s.includes(bizMs))) {
+          problems.push(`「${t.name}」的「${k}」= ${s.slice(0, 40)}，与系统提取的本次业务日 ${opt.bizDate} 不符`);
+        }
+      }
+      if (TEXT_COL_RE.test(k) && typeof v === 'string' && v.length > 160) {
+        problems.push(`「${t.name}」的「${k}」写了 ${v.length} 字长文本，核对结论请精简到一句，不要把整段回复塞进表格`);
+      }
+      if (NUM_COL_RE.test(k) && typeof v === 'string' && v.trim() && !/^-?\d+(\.\d+)?$/.test(v.trim())) {
+        problems.push(`「${t.name}」的「${k}」应填数字，收到「${v.slice(0, 30)}」`);
+      }
+    }
+  }
+  return { ok: !problems.length, hasPlan: true, itemCount: items.length, problems: [...new Set(problems)].slice(0, 8) };
+}
+
+/**
  * 从管理员 Skill 提示词里抽出「点名要写的表」：飞书表 ID（tbl...）与中文表名。
  * 这是读取 Skill 自身的要求，不是后台配置的表限定；解析结果只用于把 AI 漏列的表补进写入计划、
  * 以及提示词末尾逐表提醒，字段仍完全由 AI 按 Skill 输出。
@@ -272,12 +331,13 @@ export class ReconcileController {
     storeId?: string; messages?: { role: 'user' | 'assistant'; content: string }[]; text?: string; images?: string[];
   }) {
     const user = (req as any).authUser as AuthUser;
-    // 历史瘦身：对账多为单轮任务，追问也只需最近几轮上下文。
-    // 旧实现带最近 20 轮、每条 8000 字，Agent 自身的长回复又被带回上下文，
-    // 越聊越慢、滚到软超时；收紧到 6 轮 / 2000 字，显著降低输入 token 与推理耗时。
-    const history = (body.messages || []).slice(-6)
+    // 历史瘦身 + 去污染（v2.8.84）：对账多为单轮任务，追问也只需最近 1 轮语境。
+    // 旧实现带最近 6 轮、每条 2000 字，AI 自己上一轮的写入计划 JSON / 长核对说明又被带回，
+    // 轻量模型会把旧计划当本轮依据（线上留痕里同一段报账原文重复 2~3 次）。
+    // 现在只带最近 2 轮：用户原文保留，AI 回复剥掉代码块后只留结论摘要，不带旧计划。
+    const history = (body.messages || []).slice(-2)
       .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
-      .map((m) => ({ role: m.role, content: m.content.slice(0, 2000) }));
+      .map((m) => ({ role: m.role, content: slimHistoryText(m.role, m.content) }));
     const text = (body.text || '').trim();
     // 图片：仅接受 data:image/* base64，最多 9 张、单张 <= 6MB，防止超大请求/误传文件
     const images = (Array.isArray(body.images) ? body.images : [])
@@ -300,9 +360,11 @@ export class ReconcileController {
     let skillTbls: { tableId: string; name: string; columns: string[] }[] = [];
     // 工具执行环境：表清单 = 当前门店绑定的多维表格下全部子表（后台授权范围），跨表即拒绝。
     let toolEnv: ToolEnv | null = null;
+    let columnMap: Record<string, string[]> = {};
     try {
       const binding = await this.binding(body.storeId);
       const ctx = await this.tableContext(binding);
+      columnMap = ctx.columns;
       const lines = ctx.tables.map((t) => `- ${t.name}（${t.tableId}）可写列：${ctx.columns[t.tableId]?.join('、') || '（读取失败）'}`);
       tableInfo = lines.join('\n');
       ledgerFields = [...new Set(Object.values(ctx.columns).flat())];
@@ -390,6 +452,14 @@ export class ReconcileController {
         `- 按 Skill 规则匹配到记录，就在写入计划里给该表填「字段」；确实匹配不到或条件不成立，才写「字段」:{} 并在「跳过原因」里引用上面的记录写明依据。\n` +
         `- 需要看更多行/列仍可调用 query_records；但上面的记录已足够判断本次对账日期附近的数据。`;
     }
+    // v2.8.84：长 Skill + 多段系统注入（合计约 2.5~3 万字）后，轻量模型容易漏读末尾规则。
+    // 把「本轮必守」压成 5 条短清单放在 system 最末（最高遵循度），不删任何原有长篇说明。
+    system += `\n\n【本轮必须遵守（最高优先级，短清单，优先于上面任何长篇说明）】\n` +
+      `1. 「门店周月汇总」由系统在确认写入后从每日台账确定性重算，你不要计算或填写它的派生字段；计划里该表只列项、「字段」写 {}，并在「跳过原因」注明由系统重算。\n` +
+      `2. 「日期」只准用系统给的本次业务日${bizDate ? ` ${bizDate}` : ''}，门店只准用系统给的门店名；不要推算时间戳、不要用今天替换业务日。\n` +
+      `3. 字段只写该表真实存在的可写列，金额只写数字；「备注 / 核对说明」只写一句结论，禁止把整段回复文本塞进表格。\n` +
+      `4. 没看过系统给的真实记录、也没调用 query_records，就不要写「无数据 / 无需写入」。\n` +
+      `5. 回答末尾必须输出覆盖全部该写表的「写入计划」JSON 代码块；系统严格按它执行，不替你补字段、不映射表名、不限张数。`;
     // 与个人 Key 的全局策略一致：优先本人自带 Key，没配才用公司全局；地址/模型仍跟随全局。
     const allCfg = await db.select().from(schema.aiConfigs);
     const globalCfg = allCfg.find((c: any) => c.scope === 'platform' && c.apiKeyEnc)
@@ -549,6 +619,8 @@ export class ReconcileController {
       const reviewTo = hintDate ? `${hintDate.slice(0, 7)}-31` : '';
       let reviewRounds = 0;
       let content = '';
+      let fixRounds = 0;
+      let selfCheck: PlanCheck = { ok: true, hasPlan: false, itemCount: 0, problems: [] };
       for (let round = 0; round <= maxRounds; round++) {
         // 图片只随首轮发送；后续轮带着首轮识别回复与工具结果，避免重复传 base64 拖慢。
         content = await callOnce(msgs, round === 0 && hasImages);
@@ -596,6 +668,26 @@ export class ReconcileController {
             continue;
           }
         }
+        // v2.8.84 理解自检：模型给出最终计划后，按系统已掌握的确定性事实检查「理解是否走偏」。
+        // 只把问题清单回灌一轮让模型自己改，不拦截、不改写、不补字段（写什么仍由 Skill / Agent 决定）。
+        if (!call && toolEnv && round < maxRounds && fixRounds < 1) {
+          const chk = checkWritePlan(content, { tables: toolEnv.tables, columns: columnMap, bizDate });
+          selfCheck = chk;
+          if (!chk.ok) {
+            fixRounds++;
+            trace.push(`理解自检：发现 ${chk.problems.length} 处，回灌 1 轮`);
+            toolTrace.push(`自检复核（${chk.problems.length} 处）`);
+            msgs = [
+              ...msgs,
+              { role: 'assistant', content },
+              { role: 'user', content: `【系统写入计划自检（只提示，不改你的计划）】上一轮计划有 ${chk.problems.length} 处与系统掌握的事实不符：\n${chk.problems.map((p, i) => `${i + 1}. ${p}`).join('\n')}\n请按管理员 Skill 重新核对，并自己重新输出完整的「写入计划」JSON 代码块（覆盖全部该写表）；写几张表、写哪些字段仍由你按 Skill 决定，系统不会替你改或补。` },
+            ];
+            continue;
+          }
+        } else if (!call) {
+          // 轮数用尽 / 已复核过：自检结果仍要对应最终回复，供界面显示
+          selfCheck = checkWritePlan(content, { tables: toolEnv?.tables || [], columns: columnMap, bizDate });
+        }
         break;
       }
       // 工具阶段累积的写入计划并入最终回复：Agent 自己输出计划时以其为准并补齐缺表；
@@ -609,12 +701,13 @@ export class ReconcileController {
         };
         for (const p of proposed) if (!own.some((x) => keyOf(x) === keyOf(p))) own.push(p);
         content += `\n\n\`\`\`json\n${JSON.stringify({ 写入计划: own })}\n\`\`\``;
+        selfCheck = checkWritePlan(content, { tables: toolEnv?.tables || [], columns: columnMap, bizDate });
       } else if (parseToolCall(content)) {
         // 轮数用尽时模型仍在调工具：不要把工具调用 JSON 当成给用户的回复。
         content += '\n\n⚠️ 本次工具核对轮数已用尽，尚未给出写入计划。请再发一次对账内容，或到「系统设置 → 对账 Agent 工具轮数」调高上限后重试。';
       }
       await this.audit.log('对账 Agent 对话', 'reconcile', { userId: user.id, storeId: body.storeId, ip: req.ip });
-      return { ok: true, content, model, ledgerFields, toolTrace };
+      return { ok: true, content, model, ledgerFields, toolTrace, selfCheck };
     } catch (e: any) {
       if (isAiTimeout(e)) throw new BadRequestException(`AI 处理失败：${AI_TIMEOUT_HINT}\n\n${aiTimeoutDiagnosis({
         model, images: images.length, historyRounds: history.length, systemChars: system.length,

@@ -90,6 +90,7 @@
               <div v-if="missingTables.length" class="wp-img-warn">⚠️ AI 本次漏列了 {{ missingTables.length }} 张 Skill 点名的表（{{ missingTables.map(t => t.name).join('、') }}），系统已按 Skill 把它们补进方案（字段为空、不会写入空壳行）。要让这些表也写入字段，请在 Skill 里明确每张表要填的字段，或让 Agent 重新识别一次。</div>
               <div v-if="!skillDriven" class="wp-img-warn">⚠️ 本次 Skill 没有输出「写入计划」，已按兼容兜底把扁平字段写入「系统设置 → 门店表格绑定」里勾选的目标表。建议在后台「AI 模型与密钥 → 场景 → 对账核对 Skill」里补上写入计划要求。</div>
               <div v-if="toolTrace.length" class="wp-img">🔎 已按后台绑定的表核对（Agent 自主查表 / 系统自动读表复核）：{{ toolTrace.join(' → ') }}</div>
+              <div v-if="selfCheck.hasPlan" :class="selfCheck.ok ? 'wp-img' : 'wp-img-warn'">{{ selfCheck.ok ? `✅ 写入计划自检通过（${selfCheck.itemCount} 项）` : `⚠️ 本轮自检发现 ${selfCheck.problems.length} 处理解偏差，已让 Agent 复核一轮：${selfCheck.problems.join('；')}` }}</div>
               <div v-if="sessionImages.length" class="wp-img">📷 本次会话已收集 <b>{{ sessionImages.length }}</b> 张手抄工单图（仅同一次会话内有效，刷新或切换会话后需重新发图）</div>
               <div v-else class="wp-img-warn">📷 本次会话没有工单图：确认写入时不会上传任何图片。若你刚发过图，请检查是否刷新过页面、切换过会话或新开了会话，然后在同一次会话里重新发图再确认。</div>
               <div v-if="imageAttachLabel" class="wp-img">📷 工单图写入表：<b>{{ imageAttachLabel }}</b>（由 Skill 写入计划里标注「工单图」的表决定）</div>
@@ -239,6 +240,11 @@ const skillTables = ref<{ tableId: string; name: string }[]>([]);
 const missingTables = ref<{ tableId: string; name: string }[]>([]);
 // Agent 工具调用轨迹（读表/核对/提议写入），仅展示，不做任何限定
 const toolTrace = ref<string[]>([]);
+// 本轮写入计划自检结果：只提示理解偏差，不拦截写入（写什么仍由 Skill 决定）
+const selfCheck = ref<{ ok: boolean; hasPlan: boolean; itemCount: number; problems: string[] }>({ ok: true, hasPlan: false, itemCount: 0, problems: [] });
+function resetSelfCheck() {
+  selfCheck.value = { ok: true, hasPlan: false, itemCount: 0, problems: [] };
+}
 // 本次对账业务日（用户报账原文里的「日期：12月21日」），优先于 AI 计划里的日期戳
 const bizDate = ref('');
 const dateFixes = ref<string[]>([]);
@@ -533,7 +539,7 @@ async function newConversation() {
   writePlan.value = null;
   skillDriven.value = false;
   missingTables.value = [];
-  toolTrace.value = [];
+  toolTrace.value = []; resetSelfCheck();
   writePlans.value = [];
   autoFixNote.value = '';
   pendingImages.value = [];
@@ -548,7 +554,7 @@ async function openConversation(id: string, restorePlan = true) {
   writePlan.value = null;
   skillDriven.value = false;
   missingTables.value = [];
-  toolTrace.value = [];
+  toolTrace.value = []; resetSelfCheck();
   writePlans.value = [];
   autoFixNote.value = '';
   pendingImages.value = [];
@@ -667,7 +673,7 @@ async function onDrop(e: DragEvent) {
 function clearChat() {
   messages.value = []; lastFields.value = null; pendingImages.value = [];
   writePlan.value = null; skillDriven.value = false;
-  writePlans.value = []; autoFixNote.value = ''; missingTables.value = []; toolTrace.value = [];
+  writePlans.value = []; autoFixNote.value = ''; missingTables.value = []; toolTrace.value = []; resetSelfCheck();
 }
 
 // 新会话默认名：本地日期 + 从首条内容自动提取的关键词（纯图片用「图片对账」）。
@@ -758,6 +764,11 @@ async function sendAgent() {
     if (Array.isArray((data as any)?.ledgerFields)) ledgerFields.value = (data as any).ledgerFields;
     toolTrace.value = Array.isArray((data as any)?.toolTrace)
       ? (data as any).toolTrace.filter((x: any) => typeof x === 'string').slice(0, 12) : [];
+    const sc = (data as any)?.selfCheck;
+    selfCheck.value = sc && typeof sc === 'object'
+      ? { ok: !!sc.ok, hasPlan: !!sc.hasPlan, itemCount: Number(sc.itemCount) || 0,
+          problems: Array.isArray(sc.problems) ? sc.problems.filter((x: any) => typeof x === 'string').slice(0, 8) : [] }
+      : { ok: true, hasPlan: false, itemCount: 0, problems: [] };
     const fields = applyAgentResult(data.content || '');
     messages.value.push({ role: 'assistant', content: data.content || '（无返回）', fields: fields || undefined });
     if (fields || writePlan.value) {
